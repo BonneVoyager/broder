@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleExecutable</key><string>Broder</string>
+  <key>CFBundleIdentifier</key><string>org.libred.broder</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleName</key><string>Broder</string>
+  <key>CFBundleDisplayName</key><string>Broder</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSAppTransportSecurity</key>
+  <dict><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
+  <key>NSCameraUsageDescription</key><string>Websites may request access to your camera.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Websites may request access to your microphone.</string>
+  <key>NSLocationUsageDescription</key><string>Websites you allow may request your current location.</string>
+  <key>NSLocationWhenInUseUsageDescription</key><string>Websites you allow may request your current location.</string>
+  <key>CFBundleURLTypes</key>
+  <array><dict>
+    <key>CFBundleURLName</key><string>Web URLs</string>
+    <key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+  </dict></array>
+</dict>
+</plist>
