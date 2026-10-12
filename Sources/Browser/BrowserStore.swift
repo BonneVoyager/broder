@@ -42,7 +42,9 @@ public final class BrowserStore: ObservableObject {
   private var database: BrowserDatabase { context.database }
   private var history: HistoryStore { context.history }
   public var onNewWindow: ((URL?) -> Void)?
-  public var onMoveTabToWindow: ((UUID) -> Void)?
+  /// A nil destination creates a new window; a window ID targets an existing one.
+  public var onMoveTabToWindow: ((UUID, UUID?) -> Void)?
+  public var tabWindowDestinations: (() -> [TabWindowDestination])?
   public var onSelectTabInWindow: ((UUID, UUID) -> Void)?
   private var subscriptions: Set<AnyCancellable> = []
   private var liveTabs: [UUID: BrowserTab] = [:]

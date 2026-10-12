@@ -98,14 +98,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
   func windowDidBecomeKey(_ notification: Notification) {
     guard let window = notification.object as? NSWindow else { return }
+    (window.contentView as? BrowserHostingView<BrowserView>)?.alignWindowControls()
     recentWindow = window
     windows[window]?.activate()
   }
 
   func windowDidResize(_ notification: Notification) { saveWindowFrame(notification) }
   func windowDidMove(_ notification: Notification) { saveWindowFrame(notification) }
+  func windowDidExitFullScreen(_ notification: Notification) { saveWindowFrame(notification) }
   private func saveWindowFrame(_ notification: Notification) {
     guard let window = notification.object as? NSWindow else { return }
+    (window.contentView as? BrowserHostingView<BrowserView>)?.alignWindowControls()
     windows[window]?.setWindowFrame(NSStringFromRect(window.frame))
   }
 
@@ -127,16 +130,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     window.title = "Broder"
     window.titleVisibility = .hidden
     window.titlebarAppearsTransparent = true
+    window.backgroundColor = .windowBackgroundColor
     window.isMovableByWindowBackground = false
     window.minSize = NSSize(width: 680, height: 480)
     window.delegate = self
     window.isReleasedWhenClosed = false
-    window.contentView = NSHostingView(rootView: BrowserView(browser: browser))
+    let content = BrowserHostingView(rootView: BrowserView(browser: browser))
+    content.titleBarHeight = BrowserView.titleBarHeight
+    window.contentView = content
     window.navigationWebView = { [weak browser] in browser?.selectedWebTab?.webView }
     browser.onNewWindow = { [weak self] url in self?.openWindow(url: url) }
-    browser.onMoveTabToWindow = { [weak self, weak browser] id in
+    browser.tabWindowDestinations = { [weak self, weak browser] in
+      guard let self, let browser else { return [] }
+      return TabWindowDestination.ordered(in: self.windows, excluding: browser.windowID,
+        frontToBack: NSApp.orderedWindows)
+    }
+    browser.onMoveTabToWindow = { [weak self, weak browser] id, windowID in
       guard let self, let browser, let context = self.context,
         browser.tabs.contains(where: { $0.id == id }) else { return }
+      if let windowID {
+        guard let target = self.windows.first(where: { $0.value.windowID == windowID }),
+          browser.moveTab(id, to: target.value) else { return }
+        if target.key.isMiniaturized { target.key.deminiaturize(nil) }
+        target.key.makeKeyAndOrderFront(nil)
+        return
+      }
       let destination = BrowserStore(context: context, restoreSession: false, createInitialTab: false)
       guard browser.moveTab(id, to: destination) else { context.unregister(destination); return }
       self.makeWindow(browser: destination)
@@ -160,6 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     browser.setWindowFrame(NSStringFromRect(window.frame))
     recentWindow = window
     window.makeKeyAndOrderFront(nil)
+    content.alignWindowControls()
     return window
   }
 

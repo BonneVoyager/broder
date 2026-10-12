@@ -200,7 +200,8 @@ public final class BrowserDatabase {
       ('forward', 'Go Forward', '⌘]', 'chevron.right'),
       ('reopen', 'Reopen Closed Tab', '⇧⌘T', 'arrow.uturn.backward'),
       ('find', 'Find on Page', '⌘F', 'doc.text.magnifyingglass'),
-      ('inspector', 'Show Web Inspector', '⌥⌘I', 'hammer')
+      ('inspector', 'Show Web Inspector', '⌥⌘I', 'hammer'),
+      ('quit', 'Quit Broder', '⌘Q', 'power')
     ON CONFLICT(id) DO UPDATE SET title=excluded.title, shortcut=excluded.shortcut, symbol=excluded.symbol;
     """
 }

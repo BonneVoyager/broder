@@ -7,6 +7,7 @@ public final class WindowDragView: NSView {
   public var exclusions: [CGRect] = []
   public var enabled = true
   public override var isFlipped: Bool { true }
+  public override var mouseDownCanMoveWindow: Bool { false }
 
   public override func hitTest(_ point: NSPoint) -> NSView? {
     let local = convert(point, from: superview)

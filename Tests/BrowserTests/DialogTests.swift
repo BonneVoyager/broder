@@ -102,18 +102,28 @@ struct DialogTests {
       item.submenu = NSMenu()
       menu.addItem(item)
     }
+    let passwords = NSMenuItem(title: "Passwords", action: nil, keyEquivalent: "")
+    passwords.submenu = NSMenu()
+    menu.addItem(passwords)
     let simplified = EditingContextMenu.simplify(menu)
-    #expect(simplified.items.map(\.title) == ["Localized Copy", "Localized Paste", "Select All"])
+    #expect(simplified.items.map(\.title) == ["Localized Copy", "Localized Paste", "Passwords", "Select All"])
     #expect(simplified.items.first === copy && copy.target === target && !copy.isEnabled && paste.target === target)
-    #expect(!simplified.allowsContextMenuPlugIns)
+    #expect(simplified.allowsContextMenuPlugIns)
     if #available(macOS 15.2, *) { #expect(!simplified.automaticallyInsertsWritingToolsItems) }
     let late = NSMenuItem(title: "Take Photo", action: NSSelectorFromString("importFromDevice:"), keyEquivalent: "")
     simplified.addItem(late)
     simplified.insertItem(NSMenuItem(title: "AutoFill", action: nil, keyEquivalent: ""), at: 0)
-    #expect(simplified.items.map(\.title) == ["Localized Copy", "Localized Paste", "Select All"])
+    #expect(simplified.items.map(\.title) == ["AutoFill", "Localized Copy", "Localized Paste", "Passwords", "Select All"])
     let imageMenu = NSMenu()
     imageMenu.addItem(NSMenuItem(title: "Copy Image", action: nil, keyEquivalent: ""))
     #expect(EditingContextMenu.simplify(imageMenu).items.count == 1)
+    let selection = NSMenu()
+    selection.addItem(NSMenuItem(title: "Copy", action: NSSelectorFromString("copy:"), keyEquivalent: "c"))
+    for title in ["Show Writing Tools", "Summarize"] {
+      let item = NSMenuItem(title: title, action: title == "Show Writing Tools" ? NSSelectorFromString("showWritingTools:") : nil, keyEquivalent: "")
+      selection.addItem(item)
+    }
+    #expect(EditingContextMenu.simplify(selection).items.map(\.title) == ["Copy"])
     #expect(EditingContextMenu.fieldMenu(secure: true).items.map(\.title) == ["Paste", "Select All"])
   }
 }

@@ -4,14 +4,14 @@ A native macOS browser written in Swift, AppKit, SwiftUI, and WebKit. Requires m
 
 ## Build and run
 
-The build follows `~/kbdcmd`: Swift Package Manager builds an executable, then `bundle.sh` packages it into a signed macOS application at `~/Applications/Broder.app`. The bundle includes a macOS icon generated from `Sources/App/Resources/AppIcon.png`.
+The build follows `~/kbdcmd`: Swift Package Manager builds an executable, then `bundle.sh` packages it into a signed macOS application at `~/Applications/Broder.app`. The bundle includes a macOS icon generated from `Sources/App/Resources/AppIcon.png`, cached at `.build/AppIcon.icns` and regenerated only when the source image is newer or the cache is missing or empty.
 
 ```sh
 make build                       # release build → ~/Applications/Broder.app
-make run                         # build and open
-make install                     # build and install to ~/Applications
+make run                         # debug build and open
+make install                     # release build and install to ~/Applications
 make setup                       # install to ~/Applications and open
-TARGET=debug make build           # debug app bundle
+TARGET=debug make build           # debug app bundle without opening it
 make test                        # run the Swift Testing suite
 swift build --product broder-app  # executable only
 ```
@@ -28,7 +28,7 @@ SIGN_IDENTITY="Your Development Identity" make build
 
 ## Browsing
 
-- A compact title bar with boxed tabs and a new-tab button directly after the last tab, aligned with the native window controls. Drag tabs to reorder them; drag empty title-bar space to move the window. The command palette and browser tools are available through keyboard shortcuts and the macOS menus.
+- A 40-point title bar with native macOS transparency, boxed tabs, 13-point text, 16-point favicons, and centered native window controls. The selected website tab shows its full URL in place of its title; other tabs keep their titles. A new-tab button follows the last tab. Drag tabs directly within the strip to reorder them; drag empty title-bar space to move the window. The command palette and browser tools are available through keyboard shortcuts and the macOS menus.
 - A floating command palette replaces the address bar. Cmd-T opens it over the current page in new-tab mode; a tab is created only after submitting an address or search. Click the selected tab or press Cmd-L to edit its address. It searches open tabs across windows, history, and commands; words match across hyphens and accents.
 - Session-only favicons, replaced by a close button on hover and boxed shortcut numbers while holding Cmd. Hover previews show a thumbnail, the full title, and the full URL without changing the page's layout or keyboard focus.
 - Independent WebKit tabs, back/forward navigation, reload/stop, and floating Find on Page.
@@ -36,7 +36,7 @@ SIGN_IDENTITY="Your Development Identity" make build
 - Keep recently viewed pages attached for one minute after leaving them, with at most 10 attached WebKit views per window including the selected page. Switching these tabs changes visibility while preserving their viewport; older or less recently viewed pages detach and remain open.
 - Addresses without a scheme are resolved automatically; other text searches DuckDuckGo.
 - Command-click opens links in background tabs; Shift-Command-click opens and selects a tab. Option-Command-click opens a new window.
-- Right-click links to open a new tab or window. Right-click tabs to move their live page into a new window without reloading. Middle-click a tab to close it.
+- Right-click links to open a new tab or window. Right-click a tab and click **Move to window** to move its live page into a new window without reloading, or hover over it to choose another browser window. The submenu lists windows by their selected tab title and tab count, in front-to-back desktop order, with minimized windows at the end; **New Window** is also available there. Middle-click a tab to close it.
 - Normal links ask before opening a registered app, including Safari web apps and custom protocols. Remembered choices live in SQLite and can be reset in Settings. New-tab links stay in Broder.
 - Default zoom and website overrides are available in Settings. Command-scroll and keyboard zoom changes are remembered per website.
 - The user agent matches desktop Safari, using the installed Safari version.

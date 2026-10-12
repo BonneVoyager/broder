@@ -79,6 +79,7 @@ public final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavig
     geolocation = bridge
     blocker.apply(to: configuration.userContentController)
     let webView = BrowserWebView(frame: .zero, configuration: configuration)
+    webView.useWindowBackground()
     _ = WebInspector.configureWindow(for: webView)
     webView.pageZoom = zoom.defaultLevel
     webView.onCommandScrollZoom = { [weak self] level in

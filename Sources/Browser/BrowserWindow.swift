@@ -6,6 +6,14 @@ import WebKit
 @MainActor
 public final class BrowserWindow: NSWindow {
   public var navigationWebView: (() -> WKWebView?)?
+  /// Set while the title-bar mouse view is in this window. Presses it claims
+  /// must not fall through to the system title-bar drag.
+  weak var tabBarMouse: TabBarMouseView?
+
+  public override func performDrag(with event: NSEvent) {
+    if tabBarMouse?.claims(event) == true { return }
+    super.performDrag(with: event)
+  }
 
   public override func fieldEditor(_ createFlag: Bool, for object: Any?) -> NSText? {
     let editor = super.fieldEditor(createFlag, for: object)

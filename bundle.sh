@@ -61,20 +61,25 @@ fi
 swift build -c "$TARGET" --product broder-app
 BIN_DIR="$(swift build -c "$TARGET" --show-bin-path)"
 
-ICONSET="$BUNDLE_TEMP/AppIcon.iconset"
-mkdir -p "$ICONSET"
-for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" Sources/App/Resources/AppIcon.png \
-    --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
-  sips -z "$((size * 2))" "$((size * 2))" Sources/App/Resources/AppIcon.png \
-    --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$ICONSET" -o "$BUNDLE_TEMP/AppIcon.icns"
+ICON_SOURCE="Sources/App/Resources/AppIcon.png"
+ICON_CACHE=".build/AppIcon.icns"
+if [ ! -s "$ICON_CACHE" ] || [ "$ICON_SOURCE" -nt "$ICON_CACHE" ]; then
+  ICONSET="$BUNDLE_TEMP/AppIcon.iconset"
+  mkdir -p "$ICONSET"
+  for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$ICON_SOURCE" \
+      --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+    sips -z "$((size * 2))" "$((size * 2))" "$ICON_SOURCE" \
+      --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$ICONSET" -o "$BUNDLE_TEMP/AppIcon.icns"
+  mv "$BUNDLE_TEMP/AppIcon.icns" "$ICON_CACHE"
+fi
 
 mkdir -p "$BUNDLE_DIR/Contents/MacOS" "$BUNDLE_DIR/Contents/Resources"
 cp "$BIN_DIR/broder-app" "$BUNDLE_DIR/Contents/MacOS/Broder"
 cp Sources/App/Resources/Info.plist "$BUNDLE_DIR/Contents/Info.plist"
-cp "$BUNDLE_TEMP/AppIcon.icns" "$BUNDLE_DIR/Contents/Resources/AppIcon.icns"
+cp "$ICON_CACHE" "$BUNDLE_DIR/Contents/Resources/AppIcon.icns"
 cp THIRD_PARTY_NOTICES.md "$BUNDLE_DIR/Contents/Resources/THIRD_PARTY_NOTICES.md"
 printf 'APPL????' > "$BUNDLE_DIR/Contents/PkgInfo"
 if [ -n "${PROVISIONING_PROFILE:-}" ]; then

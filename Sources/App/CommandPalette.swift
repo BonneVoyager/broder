@@ -206,6 +206,7 @@ struct CommandPalette: View {
     case "reopen": browser.reopenClosedTab()
     case "find": browser.showFind()
     case "inspector": browser.showWebInspector()
+    case "quit": NSApp.terminate(nil)
     default: break
     }
   }
@@ -235,6 +236,9 @@ private struct PaletteResultRow: View {
   let activate: () -> Void
   @State private var hovered = false
 
+  // Native tabs have no URL, but their subtitle is still descriptive text.
+  private var isCommand: Bool { result.action != "tab" && result.address == nil }
+
   var body: some View {
     Button(action: activate) {
       HStack(spacing: 12) {
@@ -249,20 +253,20 @@ private struct PaletteResultRow: View {
         VStack(alignment: .leading, spacing: 3) {
           Text(result.title).font(.system(size: 14, weight: .medium))
             .foregroundStyle(PaletteStyle.ink).lineLimit(1)
-          if result.address != nil {
+          if !isCommand {
             Text(result.subtitle).font(.system(size: 12))
               .foregroundStyle(PaletteStyle.secondary).lineLimit(1).truncationMode(.middle)
           }
         }
         Spacer(minLength: 8)
-        if result.address == nil, !result.subtitle.isEmpty {
+        if isCommand, !result.subtitle.isEmpty {
           PaletteShortcut(shortcut: result.subtitle)
         } else if selected {
           PaletteKeycap(symbol: "return")
         }
       }
       .padding(.horizontal, 12)
-      .frame(height: result.address == nil ? 40 : 54)
+      .frame(height: isCommand ? 40 : 54)
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(selected ? PaletteStyle.selection : hovered ? PaletteStyle.hover : .clear,
         in: RoundedRectangle(cornerRadius: 10, style: .continuous))

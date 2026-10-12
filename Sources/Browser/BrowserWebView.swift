@@ -4,6 +4,17 @@ import WebKit
 @MainActor
 final class BrowserWebView: WKWebView {
   var onCommandScrollZoom: ((Double) -> Void)?
+
+  /// The web view otherwise paints white until the page's own background arrives.
+  func useWindowBackground() {
+    underPageBackgroundColor = .windowBackgroundColor
+  }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    useWindowBackground()
+  }
+
   override func scrollWheel(with event: NSEvent) {
     guard event.modifierFlags.contains(.command), event.scrollingDeltaY != 0,
       let onCommandScrollZoom else { super.scrollWheel(with: event); return }

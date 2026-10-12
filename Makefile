@@ -3,7 +3,9 @@
 build:
 	./bundle.sh
 
-run: build
+# Debug is the development loop: incremental compile, then open. Release stays on build/install.
+run:
+	TARGET=debug ./bundle.sh
 	open "$(HOME)/Applications/Broder.app"
 
 install: build

@@ -2,19 +2,19 @@ import AppKit
 import Browser
 import SwiftUI
 import WebKit
-import UniformTypeIdentifiers
 
 struct BrowserView: View {
   @ObservedObject var browser: BrowserStore
-  @State private var draggingTabID: UUID?
+  @State private var tabDrag: TabDrag?
   @State private var titleBarControls: [CGRect] = []
+  @State private var newTabFrame: CGRect = .zero
   @State private var commandPressed = false
   @State private var tabFrames: [UUID: CGRect] = [:]
   @State private var tabBarFrame: CGRect = .zero
   @State private var hoveredTabID: UUID?
   @State private var previewTabID: UUID?
   @State private var thumbnail: NSImage?
-  nonisolated private static let tabDragType = UTType(exportedAs: "org.libred.broder.tab")
+  static let titleBarHeight: CGFloat = 40
 
   var body: some View {
     ZStack(alignment: .top) {
@@ -25,33 +25,35 @@ struct BrowserView: View {
             ScrollView(.horizontal, showsIndicators: false) {
               HStack(spacing: 5) {
                 ForEach(browser.tabs) { tab in
-                  TabButton(tab: tab, selected: tab.id == browser.selectedID, commandPressed: commandPressed,
-                    shortcutNumber: shortcutNumber(for: tab.id),
-                    select: { if tab.id == browser.selectedID { browser.focusAddress() } else { browser.selectTab(tab.id) } },
-                    close: { browser.closeTab(tab.id) },
-                    closeOthers: { browser.closeOtherTabs(keeping: tab.id) },
-                    moveToWindow: { browser.onMoveTabToWindow?(tab.id) },
-                    hover: { hovering in
-                      if hovering { hoveredTabID = tab.id }
-                      else if hoveredTabID == tab.id { hoveredTabID = nil }
-                    })
-                    .titleBarControl()
-                    .background(GeometryReader { geometry in
-                      Color.clear.preference(key: TabFrames.self, value: [tab.id: geometry.frame(in: .named("TitleBar"))])
-                    })
-                    .id(tab.id)
-                    .onDrag {
-                      hoveredTabID = nil; previewTabID = nil
-                      draggingTabID = tab.id
-                      return Self.tabProvider(id: tab.id)
-                    }
-                    .onDrop(of: [Self.tabDragType], delegate: TabDropDelegate(
-                      tabID: tab.id, browser: browser, draggingID: $draggingTabID))
+                  ZStack {
+                    TabButton(tab: tab, selected: tab.id == browser.selectedID, commandPressed: commandPressed,
+                      shortcutNumber: shortcutNumber(for: tab.id),
+                      select: { if tab.id == browser.selectedID { browser.focusAddress() } else { browser.selectTab(tab.id) } },
+                      close: { browser.closeTab(tab.id) },
+                      closeOthers: { browser.closeOtherTabs(keeping: tab.id) },
+                      windowDestinations: { browser.tabWindowDestinations?() ?? [] },
+                      moveToWindow: { browser.onMoveTabToWindow?(tab.id, $0) },
+                      hover: { hovering in
+                        if hovering { hoveredTabID = tab.id }
+                        else if hoveredTabID == tab.id { hoveredTabID = nil }
+                      })
+                      .offset(x: dragOffset(for: tab.id))
+                  }
+                  .titleBarControl()
+                  .background(GeometryReader { geometry in
+                    Color.clear.preference(key: TabFrames.self, value: [tab.id: geometry.frame(in: .named("TitleBar"))])
+                  })
+                  .id(tab.id)
+                  .zIndex(tabDrag?.id == tab.id ? 1 : 0)
                 }
                 Button { browser.presentNewTabPalette() } label: {
-                  Image(systemName: "plus").frame(width: 24, height: 24)
+                  Image(systemName: "plus").font(.system(size: 13)).frame(width: 28, height: 30)
                 }.buttonStyle(.plain).help("New Tab (⌘T)").accessibilityLabel("New Tab")
-                  .titleBarControl().id("new-tab-button")
+                  .titleBarControl()
+                  .background(GeometryReader { geometry in
+                    Color.clear.preference(key: NewTabButtonFrame.self, value: geometry.frame(in: .named("TitleBar")))
+                  })
+                  .id("new-tab-button")
               }.padding(.horizontal, 2)
             }
             .background(GeometryReader { geometry in
@@ -72,17 +74,41 @@ struct BrowserView: View {
           }
         }
         .padding(.trailing, 12)
-        .frame(height: 32)
-        .background(.bar)
+        .frame(height: Self.titleBarHeight)
+        .background(TitleBarMaterial().allowsHitTesting(false))
         .coordinateSpace(name: "TitleBar")
         .overlay(WindowDragRegion(exclusions: titleBarControls, enabled: !browser.isCommandPalettePresented && !browser.isDialogPresented))
         .background(CommandKeyObserver(pressed: $commandPressed).allowsHitTesting(false))
         .background(TabBarMouseRegion(tabFrames: tabFrames, visibleTabRect: tabBarFrame,
-          enabled: !browser.isCommandPalettePresented && !browser.isDialogPresented, closeTab: { id in
+          controlFrames: newTabFrame.width > 0 ? [newTabFrame] : [],
+          hoveredTabID: hoveredTabID, commandPressed: commandPressed,
+          enabled: !browser.isCommandPalettePresented && !browser.isDialogPresented,
+          closeTab: { id in
             hoveredTabID = nil; previewTabID = nil
             browser.closeTab(id)
-          }))
+          },
+          closeOtherTabs: { id in
+            hoveredTabID = nil; previewTabID = nil
+            browser.closeOtherTabs(keeping: id)
+          },
+          selectTab: { id in
+            if id == browser.selectedID { browser.focusAddress() } else { browser.selectTab(id) }
+          },
+          controlClick: { _ in browser.presentNewTabPalette() },
+          updateTabDrag: { id, translation in
+            hoveredTabID = nil; previewTabID = nil
+            if tabDrag?.id != id, let frame = tabFrames[id] {
+              tabDrag = TabDrag(id: id, initialCenter: frame.midX)
+            }
+            guard tabDrag?.id == id else { return }
+            tabDrag?.translation = translation
+            if let target = tabDrag?.reorderTarget(in: browser.tabs.map(\.id), frames: tabFrames) {
+              browser.reorderTab(id, to: target)
+            }
+          },
+          endTabDrag: { tabDrag = nil }))
         .onPreferenceChange(TitleBarControlFrames.self) { titleBarControls = $0 }
+        .onPreferenceChange(NewTabButtonFrame.self) { newTabFrame = $0 }
         .onPreferenceChange(TabFrames.self) { tabFrames = $0 }
         .onPreferenceChange(TabBarFrame.self) { tabBarFrame = $0 }
         Divider()
@@ -120,7 +146,7 @@ struct BrowserView: View {
         if !browser.isCommandPalettePresented, !browser.isDialogPresented,
           let id = previewTabID, let tab = browser.tabs.first(where: { $0.id == id }), let rect = tabFrames[id] {
           TabPreview(tab: tab, thumbnail: thumbnail)
-            .offset(x: min(max(8, rect.minX), max(8, geometry.size.width - 328)), y: 38)
+            .offset(x: min(max(8, rect.minX), max(8, geometry.size.width - 328)), y: Self.titleBarHeight + 6)
         }
       }.allowsHitTesting(false)
     }
@@ -145,20 +171,20 @@ struct BrowserView: View {
     return index == browser.tabs.count - 1 ? 9 : nil
   }
 
-  nonisolated private static func tabProvider(id: UUID) -> NSItemProvider {
-    let provider = NSItemProvider()
-    let data = Data(id.uuidString.utf8)
-    provider.registerDataRepresentation(forTypeIdentifier: tabDragType.identifier, visibility: .ownProcess) { completion in
-      Task { @MainActor in completion(data, nil) }
-      return nil
-    }
-    return provider
+  private func dragOffset(for id: UUID) -> CGFloat {
+    guard let tabDrag, tabDrag.id == id, let frame = tabFrames[id] else { return 0 }
+    return tabDrag.center - frame.midX
   }
 }
 
 private struct TitleBarControlFrames: PreferenceKey {
   static let defaultValue: [CGRect] = []
   static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value += nextValue() }
+}
+
+private struct NewTabButtonFrame: PreferenceKey {
+  static let defaultValue: CGRect = .zero
+  static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
 }
 
 private struct TabFrames: PreferenceKey {
@@ -176,14 +202,30 @@ private struct TabBarFrame: PreferenceKey {
 private struct TabBarMouseRegion: NSViewRepresentable {
   let tabFrames: [UUID: CGRect]
   let visibleTabRect: CGRect
+  let controlFrames: [CGRect]
+  let hoveredTabID: UUID?
+  let commandPressed: Bool
   let enabled: Bool
   let closeTab: (UUID) -> Void
+  let closeOtherTabs: (UUID) -> Void
+  let selectTab: (UUID) -> Void
+  let controlClick: (Int) -> Void
+  let updateTabDrag: (UUID, CGFloat) -> Void
+  let endTabDrag: () -> Void
   func makeNSView(context: Context) -> TabBarMouseView { TabBarMouseView() }
   func updateNSView(_ view: TabBarMouseView, context: Context) {
     view.tabFrames = tabFrames
     view.visibleTabRect = visibleTabRect
+    view.controlFrames = controlFrames
+    view.hoveredTabID = hoveredTabID
+    view.commandPressed = commandPressed
     view.enabled = enabled
     view.closeTab = closeTab
+    view.closeOtherTabs = closeOtherTabs
+    view.selectTab = selectTab
+    view.controlClick = controlClick
+    view.updateTabDrag = updateTabDrag
+    view.endTabDrag = endTabDrag
   }
   static func dismantleNSView(_ view: TabBarMouseView, coordinator: ()) { view.stop() }
 }
@@ -196,12 +238,23 @@ private extension View {
   }
 }
 
+private struct TitleBarMaterial: NSViewRepresentable {
+  func makeNSView(context: Context) -> NSVisualEffectView {
+    let view = NSVisualEffectView()
+    view.material = .titlebar
+    view.blendingMode = .behindWindow
+    view.state = .followsWindowActiveState
+    return view
+  }
+  func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
 private struct WindowDragRegion: NSViewRepresentable {
   let exclusions: [CGRect]
   let enabled: Bool
   func makeNSView(context: Context) -> WindowDragView { WindowDragView() }
   func updateNSView(_ view: WindowDragView, context: Context) {
-    view.exclusions = [CGRect(x: 0, y: 0, width: 76, height: 32)] + exclusions
+    view.exclusions = [CGRect(x: 0, y: 0, width: 76, height: BrowserView.titleBarHeight)] + exclusions
     view.enabled = enabled
   }
 }
@@ -214,48 +267,55 @@ private struct TabButton: View {
   let select: () -> Void
   let close: () -> Void
   let closeOthers: () -> Void
-  let moveToWindow: () -> Void
+  let windowDestinations: () -> [TabWindowDestination]
+  let moveToWindow: (UUID?) -> Void
   let hover: (Bool) -> Void
   @State private var hovering = false
 
+  private var label: String {
+    selected && tab.kind == .web && !tab.urlString.isEmpty ? tab.urlString : tab.title
+  }
+
   var body: some View {
-    HStack(spacing: 5) {
+    HStack(spacing: 6) {
       ZStack {
         if commandPressed, let shortcutNumber {
-          Text(String(shortcutNumber)).font(.system(size: 9, weight: .medium, design: .monospaced))
-            .frame(width: 14, height: 14)
+          Text(String(shortcutNumber)).font(.system(size: 11, weight: .medium, design: .monospaced))
+            .frame(width: 18, height: 18)
             .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 3))
             .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(.primary.opacity(0.3)))
             .allowsHitTesting(false)
         } else if hovering {
           Button {
             if NSEvent.modifierFlags.contains(.option) { closeOthers() } else { close() }
-          } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).frame(width: 18, height: 24) }
+          } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).frame(width: 20, height: 30) }
             .buttonStyle(.plain).accessibilityLabel("Close \(tab.title)")
         } else if tab.isLoading {
-          ProgressView().controlSize(.mini).frame(width: 12, height: 12)
+          ProgressView().controlSize(.small).frame(width: 16, height: 16)
         } else if let icon = tab.favicon, tab.kind == .web {
-          Image(nsImage: icon).resizable().frame(width: 14, height: 14).allowsHitTesting(false)
+          Image(nsImage: icon).resizable().scaledToFit().frame(width: 16, height: 16).allowsHitTesting(false)
         } else {
           Image(systemName: tab.kind == .web ? (tab.urlString.isEmpty ? "plus.square" : "globe")
             : tab.kind == .history ? "clock" : tab.kind == .downloads ? "arrow.down.circle" : "gearshape")
+            .font(.system(size: 15)).frame(width: 16, height: 16)
             .foregroundStyle(.secondary).allowsHitTesting(false)
         }
-      }.frame(width: 18, height: 24)
+      }.frame(width: 20, height: 30)
       Button(action: select) {
-        Text(tab.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-          .frame(height: 24).contentShape(Rectangle())
+        Text(label).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+          .frame(height: 30).contentShape(Rectangle())
       }.buttonStyle(.plain)
     }
-    .font(.system(size: 11, weight: .medium))
+    .font(.system(size: 13))
     .padding(.horizontal, 8)
-    .frame(width: 154, height: 24)
-    .background(Color(nsColor: .controlBackgroundColor).opacity(selected ? 1 : 0.35),
+    .frame(width: 180, height: 30)
+    .contentShape(Rectangle())
+    .background(Color.primary.opacity(selected ? 0.10 : 0.035),
       in: RoundedRectangle(cornerRadius: 6))
     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(selected ? 0.14 : 0.06)))
     .onHover { hovering = $0; hover($0) }
     .contextMenu {
-      Button("Move Tab to New Window", action: moveToWindow)
+      MoveTabToWindowMenu(windowDestinations: windowDestinations, move: moveToWindow)
       Button("Close Tab", action: close)
       Button("Close Other Tabs", action: closeOthers)
       Divider()
@@ -263,6 +323,33 @@ private struct TabButton: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(tab.urlString, forType: .string)
       }.disabled(tab.urlString.isEmpty)
+    }
+  }
+}
+
+/// Keep destination lookup in a view body so SwiftUI evaluates it when the
+/// context menu is presented, rather than capturing the order during tab layout.
+private struct MoveTabToWindowMenu: View {
+  let windowDestinations: () -> [TabWindowDestination]
+  let move: (UUID?) -> Void
+
+  var body: some View {
+    Menu("Move to window") {
+      Button("New Window") { move(nil) }
+      let destinations = windowDestinations()
+      if !destinations.isEmpty {
+        Divider()
+        ForEach(Array(destinations.enumerated()), id: \.element.id) { index, destination in
+          Button {
+            move(destination.id)
+          } label: {
+            let tabs = destination.tabCount == 1 ? "1 tab" : "\(destination.tabCount) tabs"
+            Text("\(index + 1). \(destination.title) — \(tabs)\(destination.isMiniaturized ? " (Minimized)" : "")")
+          }
+        }
+      }
+    } primaryAction: {
+      move(nil)
     }
   }
 }
@@ -318,19 +405,6 @@ private struct CommandKeyObserver: NSViewRepresentable {
       monitor = nil; resignObserver = nil
     }
   }
-}
-
-private struct TabDropDelegate: DropDelegate {
-  let tabID: UUID
-  let browser: BrowserStore
-  @Binding var draggingID: UUID?
-  func validateDrop(info: DropInfo) -> Bool { draggingID != nil }
-  func dropEntered(info: DropInfo) {
-    guard let draggingID, draggingID != tabID else { return }
-    withAnimation(.easeOut(duration: 0.15)) { browser.reorderTab(draggingID, to: tabID) }
-  }
-  func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
-  func performDrop(info: DropInfo) -> Bool { draggingID = nil; return true }
 }
 
 private struct TabPage: View {

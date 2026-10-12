@@ -36,14 +36,8 @@ final class LinkMenuBridge: NSObject, WKScriptMessageHandler {
   func makeMenu(for url: URL) -> NSMenu {
     let menu = NSMenu()
     actions = []
-    add("Open Link", to: menu) { [weak self] in self?.webView?.load(URLRequest(url: url)) }
     add("Open Link in New Tab", to: menu) { [weak self] in self?.openTab(url, false) }
     add("Open Link in New Window", to: menu) { [weak self] in self?.openWindow(url) }
-    menu.addItem(.separator())
-    add("Copy Link", to: menu) {
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.setString(url.absoluteString, forType: .string)
-    }
     return menu
   }
 

@@ -210,10 +210,11 @@ struct WebKitTests {
     let bridge = LinkMenuBridge(webView: view,
       openTab: { tabURL = $0; selected = $1 }, openWindow: { windowURL = $0 })
     let menu = bridge.makeMenu(for: url)
-    menu.performActionForItem(at: 1)
+    #expect(menu.items.map(\.title) == ["Open Link in New Tab", "Open Link in New Window"])
+    menu.performActionForItem(at: 0)
     #expect(tabURL == url)
     #expect(!selected)
-    menu.performActionForItem(at: 2)
+    menu.performActionForItem(at: 1)
     #expect(windowURL == url)
   }
 
