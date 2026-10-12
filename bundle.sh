@@ -13,11 +13,14 @@ if [ -z "${SIGN_IDENTITY+x}" ]; then
     SIGN_IDENTITY="kbdcmd-dev"
   fi
 fi
-BUNDLE_DIR="$HOME/Applications/Broder.app"
+BUNDLE_DIR="${BRODER_BUNDLE_DIRECTORY:-$HOME/Applications/Broder.app}"
+BUNDLE_PARENT="$(dirname "$BUNDLE_DIR")"
 ENTITLEMENTS="Sources/App/Resources/Broder.entitlements"
 PASSKEY_STATUS="phone QR flow (no developer account or managed entitlement)"
-mkdir -p .build
-BUNDLE_TEMP="$(mktemp -d .build/broder-bundle.XXXXXX)"
+# Stage on the destination filesystem so publishing can be one atomic rename.
+mkdir -p .build "$BUNDLE_PARENT"
+BUNDLE_TEMP="$(mktemp -d "$BUNDLE_PARENT/.broder-bundle.XXXXXX")"
+STAGED_BUNDLE_DIR="$BUNDLE_TEMP/Broder.app"
 trap 'rm -rf "$BUNDLE_TEMP"' EXIT
 
 if [ -n "${PROVISIONING_PROFILE:-}" ]; then
@@ -76,25 +79,22 @@ if [ ! -s "$ICON_CACHE" ] || [ "$ICON_SOURCE" -nt "$ICON_CACHE" ]; then
   mv "$BUNDLE_TEMP/AppIcon.icns" "$ICON_CACHE"
 fi
 
-mkdir -p "$BUNDLE_DIR/Contents/MacOS" "$BUNDLE_DIR/Contents/Resources"
-cp "$BIN_DIR/broder-app" "$BUNDLE_DIR/Contents/MacOS/Broder"
-cp Sources/App/Resources/Info.plist "$BUNDLE_DIR/Contents/Info.plist"
-cp "$ICON_CACHE" "$BUNDLE_DIR/Contents/Resources/AppIcon.icns"
-cp THIRD_PARTY_NOTICES.md "$BUNDLE_DIR/Contents/Resources/THIRD_PARTY_NOTICES.md"
-printf 'APPL????' > "$BUNDLE_DIR/Contents/PkgInfo"
+mkdir -p "$STAGED_BUNDLE_DIR/Contents/MacOS" "$STAGED_BUNDLE_DIR/Contents/Resources"
+cp "$BIN_DIR/broder-app" "$STAGED_BUNDLE_DIR/Contents/MacOS/Broder"
+cp Sources/App/Resources/Info.plist "$STAGED_BUNDLE_DIR/Contents/Info.plist"
+cp "$ICON_CACHE" "$STAGED_BUNDLE_DIR/Contents/Resources/AppIcon.icns"
+cp THIRD_PARTY_NOTICES.md "$STAGED_BUNDLE_DIR/Contents/Resources/THIRD_PARTY_NOTICES.md"
+printf 'APPL????' > "$STAGED_BUNDLE_DIR/Contents/PkgInfo"
 if [ -n "${PROVISIONING_PROFILE:-}" ]; then
-  cp "$PROVISIONING_PROFILE" "$BUNDLE_DIR/Contents/embedded.provisionprofile"
-else
-  # A local rebuild must not retain a profile from a previous provisioned build.
-  rm -f "$BUNDLE_DIR/Contents/embedded.provisionprofile"
+  cp "$PROVISIONING_PROFILE" "$STAGED_BUNDLE_DIR/Contents/embedded.provisionprofile"
 fi
 
 codesign --force --sign "$SIGN_IDENTITY" --identifier org.libred.broder \
   --entitlements "$ENTITLEMENTS" \
-  --options runtime --timestamp=none "$BUNDLE_DIR"
-codesign --verify --strict "$BUNDLE_DIR"
+  --options runtime --timestamp=none "$STAGED_BUNDLE_DIR"
+codesign --verify --strict "$STAGED_BUNDLE_DIR"
 if [ -n "${PROVISIONING_PROFILE:-}" ]; then
-  codesign --display --extract-certificates "$BUNDLE_TEMP/signer" "$BUNDLE_DIR" 2>/dev/null
+  codesign --display --extract-certificates "$BUNDLE_TEMP/signer" "$STAGED_BUNDLE_DIR" 2>/dev/null
   /usr/bin/python3 - "$BUNDLE_TEMP/profile.plist" "$BUNDLE_TEMP/signer0" <<'PY'
 import plistlib
 import sys
@@ -107,5 +107,25 @@ if signer not in certificates:
     sys.exit("SIGN_IDENTITY is not authorized by this provisioning profile.")
 PY
 fi
+
+# Overwriting a live Mach-O invalidates its signed pages and can kill Broder.
+# Exchange bundles instead; open executable handles keep their original bytes.
+/usr/bin/python3 - "$STAGED_BUNDLE_DIR" "$BUNDLE_DIR" <<'PY'
+import ctypes
+import os
+import sys
+
+staged, installed = map(os.fsencode, sys.argv[1:])
+if os.path.lexists(installed):
+    rename = ctypes.CDLL(None, use_errno=True).renameatx_np
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    # Darwin's AT_FDCWD and RENAME_SWAP; both paths are on the same filesystem.
+    if rename(-2, staged, -2, installed, 0x00000002) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), os.fsdecode(installed))
+else:
+    os.rename(staged, installed)
+PY
 printf 'Built %s (signing identity: %s)\n' "$BUNDLE_DIR" "$SIGN_IDENTITY"
 printf 'Passkeys: %s\n' "$PASSKEY_STATUS"

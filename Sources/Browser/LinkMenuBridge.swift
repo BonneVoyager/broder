@@ -1,44 +1,46 @@
 import AppKit
 import WebKit
 
-/// macOS WKUIDelegate has no public link-context-menu callback. Intercept only
-/// link menus in an isolated content world; all other native menus stay intact.
+/// Add Broder's link-opening actions to WebKit's native context menu while
+/// retaining its Inspect Element action and the original hit-test target.
 @MainActor
-final class LinkMenuBridge: NSObject, WKScriptMessageHandler {
-  private weak var webView: WKWebView?
+final class LinkMenuBridge: NSObject {
   private let openTab: (URL, Bool) -> Void
   private let openWindow: (URL) -> Void
   private var actions: [MenuAction] = []
 
-  init(webView: WKWebView, openTab: @escaping (URL, Bool) -> Void, openWindow: @escaping (URL) -> Void) {
-    self.webView = webView
+  init(openTab: @escaping (URL, Bool) -> Void, openWindow: @escaping (URL) -> Void) {
     self.openTab = openTab
     self.openWindow = openWindow
   }
 
-  func install(in controller: WKUserContentController) {
-    controller.add(self, contentWorld: .defaultClient, name: "broderLinkMenu")
-    if !controller.userScripts.contains(where: { $0.source == Self.script }) {
-      controller.addUserScript(WKUserScript(source: Self.script, injectionTime: .atDocumentStart,
-        forMainFrameOnly: false, in: .defaultClient))
+  static func linkURL(in element: NSObject) -> URL? {
+    let hitTest = NSSelectorFromString("hitTestResult")
+    let linkURL = NSSelectorFromString("absoluteLinkURL")
+    let editable = NSSelectorFromString("isContentEditable")
+    guard element.responds(to: hitTest),
+      let result = element.perform(hitTest)?.takeUnretainedValue() as? NSObject,
+      result.responds(to: linkURL) else { return nil }
+    if let method = class_getInstanceMethod(type(of: result), editable) {
+      typealias Getter = @convention(c) (AnyObject, Selector) -> Bool
+      if unsafeBitCast(method_getImplementation(method), to: Getter.self)(result, editable) { return nil }
     }
+    return result.perform(linkURL)?.takeUnretainedValue() as? URL
   }
 
-  func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-    guard let address = message.body as? String, let url = URL(string: address),
-      ["http", "https", "file"].contains(url.scheme?.lowercased() ?? ""),
-      let webView, let window = webView.window else { return }
-    let menu = makeMenu(for: url)
-    let point = webView.convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
-    menu.popUp(positioning: nil, at: point, in: webView)
-  }
-
-  func makeMenu(for url: URL) -> NSMenu {
+  func makeMenu(for url: URL, proposed: NSMenu? = nil) -> NSMenu {
     let menu = NSMenu()
     actions = []
     add("Open Link in New Tab", to: menu) { [weak self] in self?.openTab(url, false) }
     add("Open Link in New Window", to: menu) { [weak self] in self?.openWindow(url) }
-    return menu
+    if let proposed {
+      for item in proposed.items where EditingContextMenu.isInspectElement(item) {
+        proposed.removeItem(item)
+        menu.addItem(.separator())
+        menu.addItem(item)
+      }
+    }
+    return EditingContextMenu.simplify(menu)
   }
 
   private func add(_ title: String, to menu: NSMenu, perform: @escaping () -> Void) {
@@ -48,22 +50,6 @@ final class LinkMenuBridge: NSObject, WKScriptMessageHandler {
     item.target = action
     menu.addItem(item)
   }
-
-  private static let script = #"""
-    document.addEventListener('contextmenu', event => {
-      const path = event.composedPath();
-      // Keep macOS's editing and AutoFill menus, including fields inside links.
-      if (path.some(node => node instanceof Element &&
-        (node.matches('input, textarea, select') || node.isContentEditable))) return;
-      const link = path.find(node => node instanceof Element && node.matches('a[href], area[href]'));
-      if (!link) return;
-      let url;
-      try { url = new URL(link.getAttribute('href'), document.baseURI); } catch { return; }
-      if (!['http:', 'https:', 'file:'].includes(url.protocol)) return;
-      event.preventDefault();
-      window.webkit.messageHandlers.broderLinkMenu.postMessage(url.href);
-    }, true);
-    """#
 }
 
 @MainActor

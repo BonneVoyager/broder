@@ -92,10 +92,9 @@ public final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavig
     webView.navigationDelegate = self
     webView.uiDelegate = self
     passkeyCoordinator = BrowserPasskeyCoordinator(view: webView, dialogs: dialogs)
-    let linkMenu = LinkMenuBridge(webView: webView,
+    let linkMenu = LinkMenuBridge(
       openTab: { [weak self] url, select in _ = self?.onOpenTab?(url, nil, select) },
       openWindow: { [weak self] url in self?.onOpenWindow?(url) })
-    linkMenu.install(in: controller)
     self.linkMenu = linkMenu
     observations = [
       observe(webView, \.title), observe(webView, \.url), observe(webView, \.isLoading),
@@ -178,7 +177,6 @@ public final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavig
       webView.navigationDelegate = nil
       webView.uiDelegate = nil
       webView.configuration.userContentController.removeScriptMessageHandler(forName: "broderLocation")
-      webView.configuration.userContentController.removeScriptMessageHandler(forName: "broderLinkMenu", contentWorld: .defaultClient)
     }
     observations.removeAll()
     onOpenTab = nil
@@ -372,7 +370,12 @@ public final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavig
   @objc(_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:)
   func webView(_ webView: WKWebView, getContextMenuFromProposedMenu menu: NSMenu,
     forElement element: NSObject, userInfo: NSSecureCoding?, completionHandler: @escaping (NSMenu?) -> Void) {
-    completionHandler(EditingContextMenu.simplify(menu))
+    if let url = LinkMenuBridge.linkURL(in: element),
+      ["http", "https", "file"].contains(url.scheme?.lowercased() ?? ""), let linkMenu {
+      completionHandler(linkMenu.makeMenu(for: url, proposed: menu))
+    } else {
+      completionHandler(EditingContextMenu.pageMenu(menu, for: webView))
+    }
   }
 
   @objc(_webView:runBeforeUnloadConfirmPanelWithMessage:initiatedByFrame:completionHandler:)

@@ -8,6 +8,13 @@ public final class TabWebViewContainer: NSView {
   private weak var selectedView: WKWebView?
   public override var isFlipped: Bool { true }
 
+  public override func keyDown(with event: NSEvent) {
+    // WebKit has already dispatched this key to the page. A scripted editor
+    // can insert text yet report it unhandled; forwarding it into SwiftUI and
+    // NSWindow then plays the system alert sound. Stop that fallback here.
+    // Menu key equivalents and native text fields use their own event paths.
+  }
+
   public func update(tabs: [BrowserTab], selectedID: UUID?) {
     let views = tabs.map(\.webView)
     let selected = tabs.first(where: { $0.id == selectedID })?.webView

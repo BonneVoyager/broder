@@ -308,7 +308,7 @@ private struct TabButton: View {
     }
     .font(.system(size: 13))
     .padding(.horizontal, 8)
-    .frame(width: 180, height: 30)
+    .frame(width: 234, height: 30)
     .contentShape(Rectangle())
     .background(Color.primary.opacity(selected ? 0.10 : 0.035),
       in: RoundedRectangle(cornerRadius: 6))

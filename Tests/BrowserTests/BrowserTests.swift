@@ -206,8 +206,7 @@ struct WebKitTests {
     var tabURL: URL?
     var windowURL: URL?
     var selected = true
-    let view = WKWebView()
-    let bridge = LinkMenuBridge(webView: view,
+    let bridge = LinkMenuBridge(
       openTab: { tabURL = $0; selected = $1 }, openWindow: { windowURL = $0 })
     let menu = bridge.makeMenu(for: url)
     #expect(menu.items.map(\.title) == ["Open Link in New Tab", "Open Link in New Window"])

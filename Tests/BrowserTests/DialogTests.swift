@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import WebKit
 @testable import Browser
 
 @MainActor
@@ -89,6 +90,35 @@ struct DialogTests {
     #expect(dialogs.current == nil)
   }
 
+  @Test func selectionMenusRemoveExternalWebSearchIncludingLocalizedAndLateItems() {
+    let proposed = NSMenu()
+    let copy = NSMenuItem(title: "Copy", action: NSSelectorFromString("copy:"), keyEquivalent: "c")
+    copy.tag = 8
+    proposed.addItem(copy)
+    let search = NSMenuItem(title: "Search with Google", action: nil, keyEquivalent: "")
+    search.identifier = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierSearchWeb")
+    search.tag = 21
+    proposed.addItem(search)
+    // WebKit's identifiers and action tags survive localization and changes
+    // to the system's search provider; neither check should rely on its title.
+    let localized = NSMenuItem(title: "Szukaj w Google", action: nil, keyEquivalent: "")
+    localized.identifier = search.identifier
+    proposed.addItem(localized)
+    let tagged = NSMenuItem(title: "Rechercher avec un autre moteur", action: nil, keyEquivalent: "")
+    tagged.tag = search.tag
+    proposed.addItem(tagged)
+
+    let filtered = EditingContextMenu.simplify(proposed)
+    #expect(filtered.items.map(\.title) == ["Copy"])
+    #expect(filtered.items.first === copy)
+    #expect(!filtered.allowsContextMenuPlugIns)
+    filtered.insertItem(NSMenuItem(title: "Search with Google", action: nil, keyEquivalent: ""), at: 0)
+    let late = NSMenuItem(title: "Localized web search", action: nil, keyEquivalent: "")
+    late.identifier = search.identifier
+    filtered.addItem(late)
+    #expect(filtered.items.map(\.title) == ["Copy"])
+  }
+
   @Test func editingMenusKeepNativeTargetsAndPasswordRestrictions() throws {
     let menu = NSMenu()
     let target = NSObject()
@@ -97,7 +127,7 @@ struct DialogTests {
     let paste = NSMenuItem(title: "Localized Paste", action: NSSelectorFromString("paste:"), keyEquivalent: "v")
     paste.tag = 14; paste.target = target
     menu.addItem(copy); menu.addItem(.separator()); menu.addItem(paste)
-    for title in ["Translate", "Writing Tools", "Proofread", "Rewrite", "Spelling", "Share", "Inspect", "Take Photo"] {
+    for title in ["Translate", "Writing Tools", "Proofread", "Rewrite", "Spelling", "Share", "Take Photo"] {
       let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
       item.submenu = NSMenu()
       menu.addItem(item)
@@ -125,5 +155,29 @@ struct DialogTests {
     }
     #expect(EditingContextMenu.simplify(selection).items.map(\.title) == ["Copy"])
     #expect(EditingContextMenu.fieldMenu(secure: true).items.map(\.title) == ["Paste", "Select All"])
+  }
+
+  @Test func pageAndEditableMenusRetainNativeInspectionAndNavigation() {
+    let view = WKWebView()
+    let nativeTarget = NSObject()
+    for editing in [false, true] {
+      let proposed = NSMenu()
+      if editing {
+        let paste = NSMenuItem(title: "Paste", action: NSSelectorFromString("paste:"), keyEquivalent: "v")
+        paste.tag = 14
+        proposed.addItem(paste)
+      }
+      let inspect = NSMenuItem(title: "Localized Inspect Element", action: NSSelectorFromString("nativeInspect:"), keyEquivalent: "")
+      inspect.identifier = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierInspectElement")
+      inspect.target = nativeTarget
+      proposed.addItem(inspect)
+
+      let menu = EditingContextMenu.pageMenu(proposed, for: view)
+      #expect(menu.items.prefix(2).map(\.title) == ["Back", "Forward"])
+      #expect(!menu.items[0].isHidden && !menu.items[1].isHidden)
+      #expect(!menu.items[0].isEnabled && !menu.items[1].isEnabled)
+      #expect(menu.items.first(where: EditingContextMenu.isInspectElement) === inspect)
+      #expect(inspect.target === nativeTarget && inspect.action == NSSelectorFromString("nativeInspect:"))
+    }
   }
 }

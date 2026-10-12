@@ -14,6 +14,7 @@ setup: install
 	open "$(HOME)/Applications/Broder.app"
 
 test:
+	python3 Tests/BundleTests/test_bundle.py
 	swift run fido-tests
 	swift run broder-tests
 

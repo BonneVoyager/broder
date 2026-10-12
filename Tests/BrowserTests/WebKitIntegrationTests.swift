@@ -66,6 +66,147 @@ private func linkIsGreen(in view: WKWebView) async throws -> Bool {
 @Suite(.serialized)
 @MainActor
 struct WebKitIntegrationTests {
+  @Test func rightClickingALinkOmitsBackAndForwardRegardlessOfHistory() async throws {
+    let server = try FixtureServer()
+    let store = try browser()
+    let tab = try #require(store.selectedWebTab)
+    let view = tab.webView
+    let probe = ContextMenuProbe(tab: tab)
+    view.uiDelegate = probe
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+      styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = view
+    window.orderFront(nil)
+    defer {
+      window.contentView = nil
+      window.close()
+      for tab in store.tabs { tab.dispose() }
+      try? FileManager.default.removeItem(at: store.profile.directory)
+    }
+
+    let linkURL = server.url("link-target")
+    func openLinkMenu(back: Bool, forward: Bool) async throws -> NSMenu {
+      let previousCount = probe.menus.count
+      let rectangle = try await javascript("""
+        (() => {
+          const link = document.querySelector('a');
+          link.href = '\(linkURL.absoluteString)';
+          link.innerHTML = '<span id="link-child">Right-click this link</span>';
+          const rect = document.getElementById('link-child').getBoundingClientRect();
+          return JSON.stringify({x: rect.left + rect.width / 2, y: rect.top + rect.height / 2});
+        })()
+        """, in: view)
+      let point = try #require(JSONSerialization.jsonObject(with: Data(rectangle.utf8)) as? [String: Double])
+      let x = try #require(point["x"]), y = try #require(point["y"])
+      let location = view.convert(NSPoint(x: x, y: view.isFlipped ? y : view.bounds.height - y), to: nil)
+      // Route a native right-click to a child of a link. The probe forwards
+      // WebKit's actual proposed menu and hit test to BrowserTab, then cancels
+      // presentation so the test doesn't leave a popup on the user's desktop.
+      for type: NSEvent.EventType in [.rightMouseDown, .rightMouseUp] {
+        window.sendEvent(try #require(NSEvent.mouseEvent(with: type, location: location,
+          modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+          context: nil, eventNumber: 0, clickCount: 1, pressure: type == .rightMouseDown ? 1 : 0)))
+      }
+      try await waitUntil { probe.menus.count == previousCount + 1 }
+      let menu = try #require(probe.menus.last)
+      menu.update()
+      #expect(view.canGoBack == back && view.canGoForward == forward)
+      #expect(menu.items.prefix(2).map(\.title) == ["Open Link in New Tab", "Open Link in New Window"])
+      #expect(menu.item(withTitle: "Back") == nil && menu.item(withTitle: "Forward") == nil)
+      let inspect = try #require(menu.items.first(where: EditingContextMenu.isInspectElement))
+      #expect(inspect === probe.nativeInspectItem && !inspect.isHidden)
+      return menu
+    }
+
+    view.load(URLRequest(url: server.url("one")))
+    try await waitUntil { view.title == "One" && !view.isLoading }
+    _ = try await openLinkMenu(back: false, forward: false)
+    view.load(URLRequest(url: server.url("two")))
+    try await waitUntil { view.title == "Two" && !view.isLoading }
+    _ = try await openLinkMenu(back: true, forward: false)
+    view.load(URLRequest(url: server.url("ui-check")))
+    try await waitUntil { view.title == "Type-safe UI Check" && !view.isLoading }
+    _ = try await openLinkMenu(back: true, forward: false)
+    view.goBack()
+    try await waitUntil { view.url == server.url("two") && !view.isLoading }
+    _ = try await openLinkMenu(back: true, forward: true)
+    view.goBack()
+    try await waitUntil { view.url == server.url("one") && !view.isLoading }
+    _ = try await openLinkMenu(back: false, forward: true)
+    view.goForward()
+    try await waitUntil { view.url == server.url("two") && !view.isLoading }
+
+    let menu = try await openLinkMenu(back: true, forward: true)
+    let tabCount = store.tabs.count
+    menu.performActionForItem(at: 0)
+    #expect(store.tabs.count == tabCount + 1 && store.tabs.last?.sessionURL == linkURL)
+    #expect(store.selectedID == tab.id)
+    #expect(view.url == server.url("two"))
+  }
+
+  @Test func websiteTypingDoesNotFallThroughToNativeKeyHandling() async throws {
+    let store = try browser()
+    let tab = try #require(store.selectedWebTab)
+    let container = TabWebViewContainer(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+    let window = BrowserWindow(contentRect: container.frame, styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = container
+    container.update(tabs: [tab], selectedID: tab.id)
+    let nativeResponder = KeyRecordingResponder()
+    nativeResponder.nextResponder = container.nextResponder
+    container.nextResponder = nativeResponder
+    NSApp.setActivationPolicy(.regular)
+    window.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
+    defer {
+      window.close()
+      for tab in store.tabs { tab.dispose() }
+      try? FileManager.default.removeItem(at: store.profile.directory)
+    }
+    // A script can insert a character while WebKit reports the key unhandled,
+    // especially while initializing an empty rich-text editor. Subsequent keys
+    // use native contenteditable insertion. Clearing reinitializes the editor.
+    tab.webView.loadHTMLString("""
+      <title>Keyboard Checks</title><input id="plain">
+      <div id="editor" tabindex="0" role="textbox"></div>
+      <script>
+        const editor = document.getElementById('editor');
+        editor.addEventListener('keypress', event => {
+          if (!editor.isContentEditable && event.key.length === 1) editor.textContent += event.key;
+        });
+        editor.addEventListener('keyup', () => {
+          if (editor.textContent && !editor.isContentEditable) {
+            editor.contentEditable = 'true';
+            const range = document.createRange();
+            range.selectNodeContents(editor); range.collapse(false);
+            getSelection().removeAllRanges(); getSelection().addRange(range);
+          }
+        });
+      </script>
+      """, baseURL: nil)
+    try await waitUntil { tab.title == "Keyboard Checks" && !tab.isLoading }
+    #expect(window.makeFirstResponder(tab.webView))
+    _ = try await javascript("document.getElementById('plain').focus(); 'ready'", in: tab.webView)
+    for _ in 0..<2 {
+      _ = try await javascript("document.getElementById('plain').value = ''; 'cleared'", in: tab.webView)
+      try sendKey("a", keyCode: 0, in: window)
+      try await Task.sleep(for: .milliseconds(100))
+      #expect(try await javascript("document.getElementById('plain').value", in: tab.webView) == "a")
+    }
+    _ = try await javascript("document.getElementById('editor').focus(); 'ready'", in: tab.webView)
+    for _ in 0..<2 {
+      _ = try await javascript("editor.contentEditable = 'false'; editor.textContent = ''; 'cleared'", in: tab.webView)
+      try sendKey("a", keyCode: 0, in: window)
+      try await Task.sleep(for: .milliseconds(100))
+      #expect(try await javascript("editor.textContent", in: tab.webView) == "a")
+      try sendKey("b", keyCode: 11, in: window)
+      try await Task.sleep(for: .milliseconds(100))
+      #expect(try await javascript("editor.textContent", in: tab.webView) == "ab")
+    }
+    #expect(nativeResponder.keyDownCount == 0)
+  }
+
   @Test func websiteDialogsReturnTheExpectedJavaScriptValuesWithoutNativePanels() async throws {
     let server = try FixtureServer()
     let store = try browser()
@@ -481,7 +622,7 @@ struct WebKitIntegrationTests {
     try await waitUntil { tab.title == "One" && !tab.isLoading }
     #expect(try await javascript("navigator.userAgent", in: tab.webView) == SafariUserAgent.current)
     #expect(store.historyEntries.first?.title == "One")
-    #expect(try await javascript("document.querySelector('a').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true,cancelable:true}))", in: tab.webView) == "0")
+    #expect(try await javascript("document.querySelector('a').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true,cancelable:true}))", in: tab.webView) == "1")
     #expect(try await javascript("document.querySelector('h1').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true,cancelable:true}))", in: tab.webView) == "1")
     tab.load(server.url("two"))
     try await waitUntil { tab.title == "Two" && !tab.isLoading }
@@ -595,6 +736,42 @@ struct WebKitIntegrationTests {
     #expect(store.blocker.ruleCount > 1_000)
     #expect(store.blocker.enabled)
     #expect(store.blocker.errorMessage == nil)
+  }
+}
+
+@MainActor
+private final class ContextMenuProbe: NSObject, WKUIDelegate {
+  let tab: BrowserTab
+  var menus: [NSMenu] = []
+  var nativeInspectItem: NSMenuItem?
+
+  init(tab: BrowserTab) { self.tab = tab }
+
+  @objc(_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:)
+  func webView(_ webView: WKWebView, getContextMenuFromProposedMenu menu: NSMenu,
+    forElement element: NSObject, userInfo: NSSecureCoding?, completionHandler: @escaping (NSMenu?) -> Void) {
+    nativeInspectItem = menu.items.first(where: EditingContextMenu.isInspectElement)
+    tab.webView(webView, getContextMenuFromProposedMenu: menu, forElement: element, userInfo: userInfo) { result in
+      if let result { self.menus.append(result) }
+      completionHandler(nil)
+    }
+  }
+}
+
+@MainActor
+private final class KeyRecordingResponder: NSResponder {
+  var keyDownCount = 0
+  override func keyDown(with event: NSEvent) { keyDownCount += 1 }
+}
+
+@MainActor
+private func sendKey(_ characters: String, keyCode: UInt16, in window: NSWindow) throws {
+  for type: NSEvent.EventType in [.keyDown, .keyUp] {
+    let event = try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [],
+      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+      context: nil, characters: characters, charactersIgnoringModifiers: characters,
+      isARepeat: false, keyCode: keyCode))
+    window.sendEvent(event)
   }
 }
 
