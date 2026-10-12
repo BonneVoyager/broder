@@ -27,25 +27,14 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 24) {
           GroupBox("Passkeys") {
             VStack(alignment: .leading, spacing: 12) {
-              switch passkeys.state {
-              case .unavailable:
-                Text("This build can’t use saved passkeys.")
-              case .notDetermined:
-                Text("Allow Broder to use your saved passkeys to sign in to websites.")
-                Button("Allow Passkey Access…") { passkeys.requestAccess() }
-                  .disabled(passkeys.isRequesting)
-              case .authorized:
-                Label("Passkey access allowed", systemImage: "checkmark.circle")
-              case .denied:
-                Text("Passkey access is blocked. You can allow Broder in Privacy & Security → Passkeys Access for Web Browsers.")
-                Button("Open Privacy & Security") {
-                  NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security")!)
-                }
+              if passkeys.supportsPhonePasskeys {
+                Label("Use a passkey from your phone", systemImage: "qrcode")
+                Text("Choose a passkey on a website, then scan the QR code with your phone’s camera. Keep Bluetooth enabled on both devices.")
+                  .font(.callout).foregroundStyle(.secondary)
+              } else {
+                Text("Phone passkeys are unavailable on this macOS version.")
               }
-              if passkeys.isRequesting {
-                HStack { ProgressView().controlSize(.small); Text("Waiting for macOS…") }
-              }
-              Text("macOS and your selected credential provider manage your passkeys and authentication.")
+              Text("Your phone manages the passkeys. Broder does not save them in its profile.")
                 .font(.callout).foregroundStyle(.secondary)
             }.padding(12)
           }

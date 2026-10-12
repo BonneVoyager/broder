@@ -4,18 +4,19 @@ A native macOS browser written in Swift, AppKit, SwiftUI, and WebKit. Requires m
 
 ## Build and run
 
-The build follows `~/kbdcmd`: Swift Package Manager builds an executable, then `bundle.sh` packages it into a signed macOS application.
+The build follows `~/kbdcmd`: Swift Package Manager builds an executable, then `bundle.sh` packages it into a signed macOS application at `~/Applications/Broder.app`. The bundle includes a macOS icon generated from `Sources/App/Resources/AppIcon.png`.
 
 ```sh
-make build                       # release build → .build/Broder.app
+make build                       # release build → ~/Applications/Broder.app
 make run                         # build and open
+make install                     # build and install to ~/Applications
 make setup                       # install to ~/Applications and open
 TARGET=debug make build           # debug app bundle
 make test                        # run the Swift Testing suite
 swift build --product broder-app  # executable only
 ```
 
-`BRODER_PROFILE_DIRECTORY=/path/to/profile .build/Broder.app/Contents/MacOS/Broder` runs with an isolated profile for development and UI checks.
+`BRODER_PROFILE_DIRECTORY=/path/to/profile ~/Applications/Broder.app/Contents/MacOS/Broder` runs with an isolated profile for development and UI checks.
 
 Install Apple's Command Line Tools with `xcode-select --install` if needed. `make test` also works with Command Line Tools alone, using a test executable like kbdcmd instead of an XCTest bundle.
 
@@ -83,24 +84,36 @@ Downloads use `WKDownload`, including attachment responses, links with a downloa
 
 ## Passwords and passkeys
 
-Broder leaves website authentication to WebKit and macOS. It does not replace the website's `navigator.credentials` API, implement a credential picker, or store passwords or passkeys in its profile. Native text-field context menus remain available, including fields nested in links, so Broder does not suppress system editing or AutoFill controls. Password filling depends on what macOS exposes to the web view; this is not a claim of Safari's full password suggestion, generation, or save behavior.
+Broder preserves WebKit’s native `navigator.credentials` API and does not store passwords or passkeys in its profile. Native text-field context menus remain available, including fields nested in links, so Broder does not suppress system editing or AutoFill controls. Password filling depends on what macOS exposes to the web view; this is not a claim of Safari's full password suggestion, generation, or save behavior.
 
 A development build on macOS 27.0.1 was verified to expose the system **AutoFill → Passwords…** item when right-clicking a website password field. This uses the operating system's credential-selection flow. No real password was selected or saved during the check.
 
-For passkeys, WebKit handles website WebAuthn requests and the system presents authentication. Settings → Passkeys shows the current system access state and offers **Allow Passkey Access…** when macOS has not yet received a decision. Consent is requested only from this user action. Returning from System Settings refreshes the state, including revocation. Denied access is managed in Privacy & Security → Passkeys Access for Web Browsers.
+Passkeys use a QR-initiated **FIDO hybrid / caBLE v2** connection to a nearby iPhone or Android phone. Choose passkey sign-in or registration on a website, scan Broder's QR with the phone's camera, and confirm on the phone. Both devices need Bluetooth and internet access. Run the bundled app so macOS can show its Bluetooth permission prompt; a bare command-line executable has no Bluetooth usage description.
 
-Passkeys for arbitrary websites require Apple's managed [`com.apple.developer.web-browser.public-key-credential` entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.web-browser.public-key-credential). Apple requires an organization's developer Account Holder to request approval. Broder already declares HTTP and HTTPS URL handling and provides address entry and search. After approval, obtain a macOS provisioning profile for `org.libred.broder` with this capability and build with a signing identity authorized by that profile:
+This path needs no Apple developer account, provisioning profile, associated domain, or managed browser credential entitlement. It does not access passkeys saved on the Mac. Each operation creates fresh QR secrets; there is no saved phone pairing. A request is cancelled on Escape, navigation, tab closure, WebKit abort, or a two-minute deadline. Conditional AutoFill requests remain passive; use the site's explicit passkey button to start the QR flow.
 
-```sh
-SIGN_IDENTITY="Your Apple signing identity" \
-PROVISIONING_PROFILE="/path/to/Broder.provisionprofile" make build
+`FIDO` is an independent Swift library target and package product. It owns QR encoding, authenticated Bluetooth discovery, tunnel addressing, TLS WebSockets, the Noise KNpsk0 handshake, AES-GCM framing, CTAP registration/assertion/account enumeration, PRF outputs, and compressed large-blob extension handling. It imports no Browser, WebKit, AppKit, SwiftUI, or AuthenticationServices code. Hosts supply validated WebAuthn request data, present the QR/progress, and choose an account if the authenticator returns several. Protocol internals stay internal to the module.
+
+```swift
+import FIDO
+
+@MainActor
+func authenticate(_ request: WebAuthnRequest) async throws -> WebAuthnResponse {
+  let authenticator = HybridAuthenticator()
+  return try await authenticator.authenticate(request,
+    presentQRCode: { code in /* present locally; return when visible */ },
+    onStatus: { status in /* update your UI */ },
+    selectAccount: { accounts in /* present an account picker */ 0 })
+}
 ```
 
-The bundler checks the capability, app identifier, team, expiry, and signing certificate, adds the corresponding signed entitlements, and embeds the profile. Normal local builds still work with the existing development identity or ad-hoc signature, omit the restricted entitlement and profile, and show saved passkeys as unavailable. Adding an entitlement to a locally signed build does not grant Apple's approval. [Apple's WebKit integration guidance](https://developer.apple.com/documentation/authenticationservices/passkey-use-in-web-browsers) describes the native flow.
+The host must authorize the RP ID and origin before submitting a request; relying-party servers must still verify challenges, signatures, and attestation. Task cancellation closes discovery and networking. A consuming macOS app needs `NSBluetoothAlwaysUsageDescription` in its Info.plist (and Bluetooth sandbox access if it enables App Sandbox).
 
-A free Apple account / Personal Team cannot request this organization-only managed capability. Local experiments with the browser entitlement on both a `kbdcmd-dev`-signed bundle and an ad-hoc-signed bundle were terminated by macOS before launch. The system log reported **No matching profile found** and **no eligible provisioning profiles found**. Personal use does not remove this requirement; an eligible Account Holder must use [Apple's macOS browser passkey request](https://developer.apple.com/contact/request/macos-browsers-passkeys/) before a working profile can be issued.
+The browser integration is isolated in `BrowserPasskeyCoordinator`, `BrowserPasskeyDialog`, `WebKitPasskeyAdapter`, and the Objective-C `WebKitWebAuthn` target. WebKit performs origin/RP/security-context checks and creates the final native `PublicKeyCredential`; there is no `navigator.credentials` JavaScript replacement. The adapter intercepts AuthenticationServices only for registered WebKit views and uses private native credential constructors. Runtime ABI checks disable the adapter when the expected classes, signatures, or WebKit delegate layout are unavailable. This integration was developed on macOS 27.0.1 and carries OS-version compatibility risk; the core transport does not use those private APIs.
 
-To verify a provisioned build, test an HTTPS WebAuthn site with passkey registration and sign-in, conditional mediation where the system supports it, authentication cancellation, denied/revoked browser access, and an enabled third-party credential provider. Creating or using a real credential and completing Touch ID requires the user. Local automated checks cover consent behavior and preserved native WebAuthn APIs and text-field context menus; they do not establish successful iCloud Keychain authentication without an approved profile.
+The protocol reference is [Chromium's caBLE v2 implementation](https://chromium.googlesource.com/chromium/src/+/23fe46e5561336adbfeb0948f99bcd9d8af22e41/device/fido/cable/), pinned in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The scope is QR-initiated hybrid WebAuthn. Saved-phone linking, digital credentials, USB/NFC authenticators, Mac credential-store access, and conditional credential suggestions are not implemented by this transport. Platform-only registration requests cannot be fulfilled by a phone and produce an explanation.
+
+Run `swift run fido-tests` for core protocol vectors and simulated-authenticator lifecycle tests, or `make test` for both core and browser integration suites. `Tests/FIDOTests/Fixtures/generate-hybrid-vectors.py` regenerates independent crypto vectors; running tests needs no Python packages. Native browser tests use synthetic credential data and never save a passkey. A real iPhone scan and biometric confirmation are still required to establish end-to-end device interoperability.
 
 ## Ad blocking
 

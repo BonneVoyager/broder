@@ -25,7 +25,7 @@ public struct BrowserDialogAction: Identifiable, Sendable {
 public struct BrowserDialogRequest: Identifiable, Sendable {
   public let id = UUID()
   public let title: String
-  public let message: String
+  public var message: String
   public let origin: String?
   public let symbol: String
   public let fields: [BrowserDialogField]
@@ -33,13 +33,18 @@ public struct BrowserDialogRequest: Identifiable, Sendable {
   public let secondary: [BrowserDialogAction]
   public let cancelAction: String
   public let rememberLabel: String?
+  public var qrCode: String?
+  public let choices: [BrowserDialogAction]
 
   public init(title: String, message: String, origin: String? = nil, symbol: String = "text.bubble",
     fields: [BrowserDialogField] = [], primary: BrowserDialogAction = .init("accept", title: "OK"),
-    secondary: [BrowserDialogAction] = [], cancelAction: String = "cancel", rememberLabel: String? = nil) {
+    secondary: [BrowserDialogAction] = [], cancelAction: String = "cancel", rememberLabel: String? = nil,
+    qrCode: String? = nil, choices: [BrowserDialogAction] = []) {
     self.title = title; self.message = message; self.origin = origin; self.symbol = symbol
     self.fields = fields; self.primary = primary; self.secondary = secondary
     self.cancelAction = cancelAction; self.rememberLabel = rememberLabel
+    self.qrCode = qrCode
+    self.choices = choices
   }
 }
 
@@ -60,7 +65,7 @@ public final class BrowserDialogStore: ObservableObject {
   @Published public private(set) var current: BrowserDialogRequest?
   var onChange: (() -> Void)?
   private struct Pending {
-    let request: BrowserDialogRequest
+    var request: BrowserDialogRequest
     let completion: (BrowserDialogResponse) -> Void
   }
   private var pending: [Pending] = []
@@ -87,7 +92,8 @@ public final class BrowserDialogStore: ObservableObject {
 
   public func respond(to id: UUID, with response: BrowserDialogResponse) {
     guard let first = pending.first, first.request.id == id,
-      ([first.request.primary.id, first.request.cancelAction] + first.request.secondary.map(\.id)).contains(response.action)
+      ([first.request.primary.id, first.request.cancelAction] + first.request.secondary.map(\.id)
+        + first.request.choices.map(\.id)).contains(response.action)
     else { return }
     pending.removeFirst()
     publishCurrent()
@@ -99,6 +105,13 @@ public final class BrowserDialogStore: ObservableObject {
     let request = pending.remove(at: index)
     if index == 0 { publishCurrent() }
     request.completion(.init(action: request.request.cancelAction))
+  }
+
+  func update(_ id: UUID, message: String, qrCode: String?) {
+    guard let index = pending.firstIndex(where: { $0.request.id == id }) else { return }
+    pending[index].request.message = message
+    pending[index].request.qrCode = qrCode
+    if index == 0 { publishCurrent() }
   }
 
   public func cancelAll() {

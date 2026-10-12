@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 
 TARGET="${TARGET:-release}"
 if [ -n "${PROVISIONING_PROFILE:-}" ] && { [ -z "${SIGN_IDENTITY:-}" ] || [ "$SIGN_IDENTITY" = "-" ]; }; then
-  printf 'Passkey builds require an explicit SIGN_IDENTITY authorized by the provisioning profile.\n' >&2
+  printf 'Local credential-store builds require an explicit SIGN_IDENTITY authorized by the provisioning profile.\n' >&2
   exit 1
 fi
 if [ -z "${SIGN_IDENTITY+x}" ]; then
@@ -13,16 +13,16 @@ if [ -z "${SIGN_IDENTITY+x}" ]; then
     SIGN_IDENTITY="kbdcmd-dev"
   fi
 fi
-BUNDLE_DIR=".build/Broder.app"
+BUNDLE_DIR="$HOME/Applications/Broder.app"
 ENTITLEMENTS="Sources/App/Resources/Broder.entitlements"
-PASSKEY_STATUS="unavailable (no approved provisioning profile)"
+PASSKEY_STATUS="phone QR flow (no developer account or managed entitlement)"
 mkdir -p .build
-SIGNING_TEMP="$(mktemp -d .build/broder-signing.XXXXXX)"
-trap 'rm -rf "$SIGNING_TEMP"' EXIT
+BUNDLE_TEMP="$(mktemp -d .build/broder-bundle.XXXXXX)"
+trap 'rm -rf "$BUNDLE_TEMP"' EXIT
 
 if [ -n "${PROVISIONING_PROFILE:-}" ]; then
-  security cms -D -i "$PROVISIONING_PROFILE" -o "$SIGNING_TEMP/profile.plist"
-  /usr/bin/python3 - "$SIGNING_TEMP/profile.plist" "$ENTITLEMENTS" "$SIGNING_TEMP/entitlements.plist" <<'PY'
+  security cms -D -i "$PROVISIONING_PROFILE" -o "$BUNDLE_TEMP/profile.plist"
+  /usr/bin/python3 - "$BUNDLE_TEMP/profile.plist" "$ENTITLEMENTS" "$BUNDLE_TEMP/entitlements.plist" <<'PY'
 import datetime
 import plistlib
 import sys
@@ -54,15 +54,28 @@ entitlements.update({key: True, app_key: app_id, "com.apple.developer.team-ident
 with open(sys.argv[3], "wb") as output:
     plistlib.dump(entitlements, output)
 PY
-  ENTITLEMENTS="$SIGNING_TEMP/entitlements.plist"
-  PASSKEY_STATUS="provisioned (macOS consent required)"
+  ENTITLEMENTS="$BUNDLE_TEMP/entitlements.plist"
+  PASSKEY_STATUS="phone QR flow; optional local credential-store entitlement provisioned"
 fi
 
 swift build -c "$TARGET" --product broder-app
 BIN_DIR="$(swift build -c "$TARGET" --show-bin-path)"
+
+ICONSET="$BUNDLE_TEMP/AppIcon.iconset"
+mkdir -p "$ICONSET"
+for size in 16 32 128 256 512; do
+  sips -z "$size" "$size" Sources/App/Resources/AppIcon.png \
+    --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+  sips -z "$((size * 2))" "$((size * 2))" Sources/App/Resources/AppIcon.png \
+    --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$BUNDLE_TEMP/AppIcon.icns"
+
 mkdir -p "$BUNDLE_DIR/Contents/MacOS" "$BUNDLE_DIR/Contents/Resources"
 cp "$BIN_DIR/broder-app" "$BUNDLE_DIR/Contents/MacOS/Broder"
 cp Sources/App/Resources/Info.plist "$BUNDLE_DIR/Contents/Info.plist"
+cp "$BUNDLE_TEMP/AppIcon.icns" "$BUNDLE_DIR/Contents/Resources/AppIcon.icns"
+cp THIRD_PARTY_NOTICES.md "$BUNDLE_DIR/Contents/Resources/THIRD_PARTY_NOTICES.md"
 printf 'APPL????' > "$BUNDLE_DIR/Contents/PkgInfo"
 if [ -n "${PROVISIONING_PROFILE:-}" ]; then
   cp "$PROVISIONING_PROFILE" "$BUNDLE_DIR/Contents/embedded.provisionprofile"
@@ -76,8 +89,8 @@ codesign --force --sign "$SIGN_IDENTITY" --identifier org.libred.broder \
   --options runtime --timestamp=none "$BUNDLE_DIR"
 codesign --verify --strict "$BUNDLE_DIR"
 if [ -n "${PROVISIONING_PROFILE:-}" ]; then
-  codesign --display --extract-certificates "$SIGNING_TEMP/signer" "$BUNDLE_DIR" 2>/dev/null
-  /usr/bin/python3 - "$SIGNING_TEMP/profile.plist" "$SIGNING_TEMP/signer0" <<'PY'
+  codesign --display --extract-certificates "$BUNDLE_TEMP/signer" "$BUNDLE_DIR" 2>/dev/null
+  /usr/bin/python3 - "$BUNDLE_TEMP/profile.plist" "$BUNDLE_TEMP/signer0" <<'PY'
 import plistlib
 import sys
 

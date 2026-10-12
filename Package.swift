@@ -15,11 +15,21 @@ let testingFrameworks = [
 let package = Package(
   name: "broder",
   platforms: [.macOS(.v15)],
-  products: [.executable(name: "broder-app", targets: ["App"])],
+  products: [.executable(name: "broder-app", targets: ["App"]), .library(name: "FIDO", targets: ["FIDO"])],
   targets: [
     .systemLibrary(name: "CSQLite"),
-    .target(name: "Browser", dependencies: ["CSQLite"]),
+    .target(name: "FIDO"),
+    .target(name: "WebKitWebAuthn", publicHeadersPath: "include", cSettings: [.unsafeFlags(["-fobjc-arc"])], linkerSettings: [
+      .linkedFramework("AuthenticationServices"), .linkedFramework("WebKit"),
+    ]),
+    .target(name: "Browser", dependencies: ["CSQLite", "WebKitWebAuthn", "FIDO"]),
     .executableTarget(name: "App", dependencies: ["Browser"], exclude: ["Resources"]),
+    .executableTarget(
+      name: "fido-tests", dependencies: ["FIDO"], path: "Tests/FIDOTests",
+      resources: [.copy("Fixtures")],
+      swiftSettings: [.unsafeFlags(["-F", testingFrameworks, "-Xfrontend", "-disable-cross-import-overlays"])],
+      linkerSettings: [.unsafeFlags(["-F", testingFrameworks, "-Xlinker", "-rpath", "-Xlinker", testingFrameworks])]
+    ),
     .executableTarget(
       name: "broder-tests", dependencies: ["Browser"], path: "Tests/BrowserTests",
       exclude: ["fixture-server.py"],

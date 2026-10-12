@@ -37,6 +37,7 @@ public final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavig
   private let configuration: WKWebViewConfiguration?
   private var geolocation: GeolocationBridge?
   private var linkMenu: LinkMenuBridge?
+  private var passkeyCoordinator: BrowserPasskeyCoordinator?
   private var observations: [NSKeyValueObservation] = []
   private var lastVisitID: Int64?
   private var lastRecordedURL: URL?
@@ -89,6 +90,7 @@ public final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavig
     webView.allowsBackForwardNavigationGestures = true
     webView.navigationDelegate = self
     webView.uiDelegate = self
+    passkeyCoordinator = BrowserPasskeyCoordinator(view: webView, dialogs: dialogs)
     let linkMenu = LinkMenuBridge(webView: webView,
       openTab: { [weak self] url, select in _ = self?.onOpenTab?(url, nil, select) },
       openWindow: { [weak self] url in self?.onOpenWindow?(url) })
@@ -136,6 +138,7 @@ public final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavig
 
   public func load(_ url: URL) {
     guard kind == .web else { return }
+    passkeyCoordinator?.cancel()
     dialogs.cancelAll()
     errorMessage = nil
     isLoading = true
@@ -160,6 +163,7 @@ public final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavig
   }
 
   public func dispose() {
+    passkeyCoordinator?.invalidate(); passkeyCoordinator = nil
     dialogs.invalidate()
     if kind == .web {
       if let inspector { inspector.close() }
@@ -238,6 +242,7 @@ public final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavig
   }
 
   public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+    passkeyCoordinator?.cancel()
     dialogs.cancelAll()
     faviconTask?.cancel()
     if ZoomStore.origin(for: webView.url) != ZoomStore.origin(for: navigationSourceURL) { favicon = nil }
@@ -289,6 +294,7 @@ public final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavig
   }
 
   public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    passkeyCoordinator?.cancel()
     errorMessage = "This page stopped responding. Reload to continue."
     refreshState()
   }

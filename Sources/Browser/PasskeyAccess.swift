@@ -1,10 +1,12 @@
 import AuthenticationServices
 import Combine
+import WebKitWebAuthn
 import Security
 
 /// macOS owns consent and credentials; WebKit owns website WebAuthn requests.
 @MainActor
 public final class PasskeyAccess: ObservableObject {
+  public var supportsPhonePasskeys: Bool { BRWebAuthnIsAvailable() }
   public enum State: Equatable {
     case unavailable, notDetermined, authorized, denied
   }

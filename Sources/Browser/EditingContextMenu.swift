@@ -5,41 +5,24 @@ import AppKit
 /// retain WebKit's behavior; never emulate editing with page JavaScript.
 @MainActor
 enum EditingContextMenu {
-  private static let trackedMenus = NSHashTable<NSMenu>.weakObjects()
-  private static let observer = MenuObserver()
-  private static var observing = false
-
-  private static func track(_ menu: NSMenu) {
-    trackedMenus.add(menu)
-    guard !observing else { return }
-    observing = true
-    NotificationCenter.default.addObserver(observer, selector: #selector(MenuObserver.didBeginTracking(_:)),
-      name: NSMenu.didBeginTrackingNotification, object: nil)
-    NotificationCenter.default.addObserver(observer, selector: #selector(MenuObserver.didAddItem(_:)),
-      name: NSMenu.didAddItemNotification, object: nil)
-  }
-
-  @MainActor
-  private final class MenuObserver: NSObject {
-    // AppKit posts these notifications on the main thread while changing menus.
-    @objc func didBeginTracking(_ notification: Notification) {
-      guard let menu = notification.object as? NSMenu, isTracked(menu) else { return }
-      trim(menu)
-    }
-
-    @objc func didAddItem(_ notification: Notification) {
-      guard let menu = notification.object as? NSMenu, isTracked(menu) else { return }
-      // Wait for AppKit's insertion to finish before changing that menu.
-      DispatchQueue.main.async { [weak menu] in if let menu { trim(menu) } }
+  /// AppKit also inserts items while opening the menu, after WebKit's callback.
+  /// Filter at NSMenu's insertion primitive so those never appear on screen.
+  private final class CoreEditingMenu: NSMenu {
+    override func insertItem(_ item: NSMenuItem, at index: Int) {
+      guard isCoreAction(item) else { return }
+      super.insertItem(item, at: min(index, numberOfItems))
     }
   }
 
-  private static func isTracked(_ menu: NSMenu) -> Bool {
-    trackedMenus.contains(menu) || menu.items.contains { $0.identifier?.rawValue == "WKMenuItemIdentifierPaste" }
+  private static func makeMenu(title: String = "") -> NSMenu {
+    let menu = CoreEditingMenu(title: title)
+    menu.allowsContextMenuPlugIns = false
+    if #available(macOS 15.2, *) { menu.automaticallyInsertsWritingToolsItems = false }
+    return menu
   }
 
   static func fieldMenu(secure: Bool) -> NSMenu {
-    let menu = NSMenu()
+    let menu = makeMenu()
     let items: [(String, String, String)] = secure
       ? [("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")]
       : [("Undo", "undo:", "z"), ("Redo", "redo:", "Z"),
@@ -49,7 +32,6 @@ enum EditingContextMenu {
       item.keyEquivalentModifierMask = selector == "redo:" ? [.command, .shift] : .command
       menu.addItem(item)
     }
-    track(menu)
     return menu
   }
 
@@ -58,24 +40,26 @@ enum EditingContextMenu {
     // carries the stable WKMenuItemIdentifierPaste identifier.
     guard menu.items.contains(where: { $0.identifier?.rawValue == "WKMenuItemIdentifierPaste" || $0.tag == 13 || $0.tag == 14 })
     else { return menu }
-    track(menu)
-    trim(menu)
-    return menu
-  }
-
-  private static func trim(_ menu: NSMenu) {
-    for item in menu.items {
-      let action = item.action.map(NSStringFromSelector)
-      let keep = [8, 13, 14].contains(item.tag)
-        || item.identifier?.rawValue == "WKMenuItemIdentifierCopy"
-        || item.identifier?.rawValue == "WKMenuItemIdentifierPaste"
-        || ["cut:", "copy:", "paste:", "selectAll:", "undo:", "redo:"].contains(action ?? "")
-      if !keep { menu.removeItem(item) }
+    let simplified = makeMenu(title: menu.title)
+    simplified.autoenablesItems = menu.autoenablesItems
+    for item in menu.items where isCoreAction(item) {
+      menu.removeItem(item)
+      simplified.addItem(item)
     }
-    if !menu.items.contains(where: { $0.action == NSSelectorFromString("selectAll:") }) {
+    if !simplified.items.contains(where: { $0.action == NSSelectorFromString("selectAll:") }) {
       let selectAll = NSMenuItem(title: "Select All", action: NSSelectorFromString("selectAll:"), keyEquivalent: "a")
       selectAll.keyEquivalentModifierMask = .command
-      menu.addItem(selectAll)
+      simplified.addItem(selectAll)
     }
+    return simplified
+  }
+
+  nonisolated private static func isCoreAction(_ item: NSMenuItem) -> Bool {
+    guard !item.isSeparatorItem, item.submenu == nil else { return false }
+    let action = item.action.map(NSStringFromSelector)
+    return [8, 13, 14].contains(item.tag)
+      || item.identifier?.rawValue == "WKMenuItemIdentifierCopy"
+      || item.identifier?.rawValue == "WKMenuItemIdentifierPaste"
+      || ["cut:", "copy:", "paste:", "selectAll:", "undo:", "redo:"].contains(action ?? "")
   }
 }

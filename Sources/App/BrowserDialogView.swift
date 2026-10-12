@@ -1,5 +1,6 @@
 import AppKit
 import Browser
+import CoreImage.CIFilterBuiltins
 import SwiftUI
 
 struct BrowserDialogsOverlay: View {
@@ -87,6 +88,13 @@ struct BrowserDialogView: View {
         VStack(alignment: .leading, spacing: 18) {
           Text(request.message).font(.system(size: 14)).lineSpacing(3)
             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+          if let code = request.qrCode, let image = Self.qrImage(code) {
+            Image(nsImage: image).interpolation(.none).resizable().scaledToFit()
+              .frame(width: 240, height: 240).padding(16).background(.white)
+              .clipShape(RoundedRectangle(cornerRadius: 12))
+              .frame(maxWidth: .infinity)
+              .accessibilityLabel("Scan this passkey QR code with your phone’s camera")
+          }
           ForEach(request.fields) { field in
             VStack(alignment: .leading, spacing: 8) {
               Text(field.label).font(.system(size: 12, weight: .medium)).foregroundStyle(PaletteStyle.secondary)
@@ -110,6 +118,13 @@ struct BrowserDialogView: View {
           }
           if let label = request.rememberLabel {
             Toggle(label, isOn: $remember).toggleStyle(.checkbox).font(.system(size: 13))
+          }
+          ForEach(request.choices) { action in
+            Button { finish(action.id) } label: {
+              Label(action.title, systemImage: "person.crop.circle")
+                .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                .background(PaletteStyle.selection, in: RoundedRectangle(cornerRadius: 10))
+            }.buttonStyle(.plain)
           }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -141,6 +156,15 @@ struct BrowserDialogView: View {
 
   private func binding(for field: BrowserDialogField) -> Binding<String> {
     Binding(get: { values[field.id] ?? "" }, set: { values[field.id] = $0 })
+  }
+
+  private static func qrImage(_ value: String) -> NSImage? {
+    let filter = CIFilter.qrCodeGenerator()
+    filter.message = Data(value.utf8)
+    filter.correctionLevel = "M"
+    guard let output = filter.outputImage,
+      let image = CIContext().createCGImage(output, from: output.extent) else { return nil }
+    return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
   }
 
   @ViewBuilder

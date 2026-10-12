@@ -4,15 +4,15 @@ build:
 	./bundle.sh
 
 run: build
-	open .build/Broder.app
+	open "$(HOME)/Applications/Broder.app"
 
 install: build
-	ditto .build/Broder.app "$(HOME)/Applications/Broder.app"
 
 setup: install
 	open "$(HOME)/Applications/Broder.app"
 
 test:
+	swift run fido-tests
 	swift run broder-tests
 
 clean:
