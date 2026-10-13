@@ -6,6 +6,7 @@ const ui = @import("ui.zig");
 const palette = @import("palette.zig");
 const palette_chrome = @import("palette_chrome.zig");
 const tab_cell = @import("tab_cell.zig");
+const tab_strip = @import("tab_strip.zig");
 const favicons = @import("favicons.zig");
 var icon_cache = favicons.Cache{ .changed = iconsChanged };
 const a = @import("address.zig");
@@ -116,6 +117,8 @@ const Window = struct {
     bar: Id,
     strip: Id,
     strip_doc: Id,
+    strip_tabs: Id,
+    strip_fades: tab_strip.Fades,
     new_tab_button: ?ui.Button = null,
     content: Id,
     native_page: Id = null,
@@ -258,7 +261,7 @@ const Window = struct {
         const current = self.selected();
         for (self.tabs.items, 0..) |tab, i| {
             if (tab.cell == null) {
-                tab.cell = tab_cell.Cell.init(&self.ui_scope, v(self.strip_doc), self, tabCallback, tabCloseCallback, tab.kind.symbol());
+                tab.cell = tab_cell.Cell.init(&self.ui_scope, v(self.strip_tabs), self, tabCallback, tabCloseCallback, tab.kind.symbol());
                 const menu = o.new("NSMenu");
                 _ = menuItem(menu, "Close Tab", "closeTabItem:", "", 0, @intCast(i));
                 _ = menuItem(menu, "Close Other Tabs", "closeOthersItem:", "", 0, @intCast(i));
@@ -268,14 +271,23 @@ const Window = struct {
                 o.release(menu);
             }
             self.updateTab(tab, i, current);
+            const cell = ui.native.id(tab.cell.?.root);
+            const parent = if (tab == current) self.strip_doc else self.strip_tabs;
+            if (send(cell, "superview", Id, .{}) != parent) native_ui.add(parent, cell);
         }
         if (self.new_tab_button == null) {
-            const button = self.ui_scope.button(v(self.strip_doc), .{ .accessibility_label = "New Tab", .on_click = ui.onClick(WindowAction{ .window = self, .action = Action.new_tab }, commandClicked) });
+            const button = self.ui_scope.button(v(self.strip_tabs), .{ .accessibility_label = "New Tab", .on_click = ui.onClick(WindowAction{ .window = self, .action = Action.new_tab }, commandClicked) });
             const icon = ui.image(button.view(), .{ .symbol = "plus", .point_size = 16, .frame = o.rect(6, 7, 16, 16) });
             send(ui.native.id(icon), "setImageScaling:", void, .{@as(usize, 3)}); // Fit the favicon-sized slot, including upscaling.
             self.new_tab_button = button;
         }
         self.layoutTabs();
+        if (current) |tab| {
+            const cell = ui.native.id(tab.cell.?.root);
+            const last = send(send(self.strip_doc, "subviews", Id, .{}), "lastObject", Id, .{});
+            // Native sibling order governs both painting and hit testing.
+            if (last != cell) send(self.strip_doc, "addSubview:positioned:relativeTo:", void, .{ cell, @as(isize, 1), @as(Id, null) });
+        }
     }
     fn updateTab(self: *Window, tab: *Tab, index: usize, current: ?*Tab) void {
         _ = self;
@@ -289,13 +301,39 @@ const Window = struct {
         };
     }
     fn layoutTabs(self: *Window) void {
-        const x = 2 + @as(f64, @floatFromInt(self.tabs.items.len)) * 239;
+        const x = tab_cell.naturalX(self.tabs.items.len);
         if (self.new_tab_button) |button| {
             const frame = o.rect(x, 5, 28, 30);
             if (!std.meta.eql(button.view().frame(), frame)) button.view().setFrame(frame);
         }
         const frame = o.rect(0, 0, @max(x + 30, native_ui.bounds(self.strip).size.width), 40);
         if (!std.meta.eql(v(self.strip_doc).frame(), frame)) native_ui.frame(self.strip_doc, frame);
+        if (!std.meta.eql(v(self.strip_tabs).frame(), frame)) native_ui.frame(self.strip_tabs, frame);
+        const viewport = native_ui.bounds(send(self.strip, "contentView", Id, .{}));
+        for (self.tabs.items) |tab| if (tab.cell) |*cell| cell.layout(viewport);
+        self.updateTabFades(viewport);
+    }
+    fn updateTabFades(self: *Window, viewport: o.Rect) void {
+        var left: ?tab_strip.Edge = null;
+        var right: ?tab_strip.Edge = null;
+        for (self.tabs.items) |tab| if (tab.cell) |cell| {
+            if (!(cell.selected orelse false) or !cell.sticky) continue;
+            const frame = cell.root.frame();
+            const natural = tab_cell.naturalX(cell.index.?);
+            // Ease into the separation as the tab sticks, without a sudden full-width fade.
+            const fade = @min(tab_strip.fade_width, @abs(frame.origin.x - natural));
+            const gap = tab_strip.sticky_gap * fade / tab_strip.fade_width;
+            if (frame.origin.x > natural) {
+                left = .{ .position = frame.origin.x + frame.size.width + gap, .fade = fade };
+            } else {
+                right = .{ .position = frame.origin.x - gap, .fade = fade };
+            }
+        };
+        self.strip_fades.update(viewport, native_ui.bounds(self.strip_doc).size.width, left, right);
+    }
+    fn stopObservingTabs(self: *Window) void {
+        const center = send(o.cls("NSNotificationCenter"), "defaultCenter", Id, .{});
+        send(center, "removeObserver:name:object:", void, .{ delegate, str("NSViewBoundsDidChangeNotification"), send(self.strip, "contentView", Id, .{}) });
     }
     fn renderEmpty(self: *Window) void {
         const size = native_ui.bounds(self.content).size;
@@ -926,11 +964,20 @@ fn makeWindowWithInitial(existing: Id, url: Id, create_initial: bool) !*Window {
     const doc = native_ui.view("BroderView", o.rect(0, 0, 1000, 40));
     const strip = ui.native.id(ui.scroll(v(root), v(doc), .{ .frame = o.rect(82, 0, 1086, 40), .axis = .none }));
     o.release(doc);
+    const tabs = native_ui.view("BroderView", native_ui.bounds(doc));
+    native_ui.add(doc, tabs);
+    o.release(tabs);
+    const fades = tab_strip.Fades.init(tabs);
     const content = native_ui.view("BroderView", o.rect(0, 41, 1180, 759));
     native_ui.add(root, content);
     o.release(content);
-    w.* = .{ .ui_scope = ui.Scope.init(), .native = native, .root = root, .bar = bar, .strip = strip, .strip_doc = doc, .content = content, .store = try model.Store.init(db, existing) };
+    w.* = .{ .ui_scope = ui.Scope.init(), .native = native, .root = root, .bar = bar, .strip = strip, .strip_doc = doc, .strip_tabs = tabs, .strip_fades = fades, .content = content, .store = try model.Store.init(db, existing) };
     try windows.append(alloc, w);
+    const clip = send(strip, "contentView", Id, .{});
+    send(clip, "setPostsBoundsChangedNotifications:", void, .{true});
+    send(strip, "setHorizontalScrollElasticity:", void, .{@as(isize, 1)}); // No rubber-band clipping at either edge.
+    const center = send(o.cls("NSNotificationCenter"), "defaultCenter", Id, .{});
+    send(center, "addObserver:selector:name:object:", void, .{ delegate, o.sel("tabStripScrolled:"), str("NSViewBoundsDidChangeNotification"), clip });
     if (try w.store.count() == 0 and create_initial) {
         _ = try w.store.add(.web, url, true);
     } else if (url != null) {
@@ -1249,6 +1296,18 @@ fn rootResize(self: Id, _: o.Sel, _: o.Size) callconv(.c) void {
     for (windows.items) |w| if (!w.closed and w.root == self) {
         w.layout();
     };
+}
+fn tabStripScrolled(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
+    const clip = send(notification, "object", Id, .{});
+    for (windows.items) |w| {
+        if (w.closed or send(w.strip, "contentView", Id, .{}) != clip) continue;
+        // Scrolling only moves the selected cell; other cells keep their list positions.
+        for (w.tabs.items) |tab| if (tab.cell) |*cell| {
+            if (cell.selected orelse false) cell.layout(native_ui.bounds(clip));
+        };
+        w.updateTabFades(native_ui.bounds(clip));
+        return;
+    }
 }
 fn overlayDown(_: Id, _: o.Sel, _: Id) callconv(.c) void {
     if (active()) |w| w.dismissPalette();
@@ -1789,6 +1848,7 @@ fn resized(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
 }
 fn closing(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
     const w = forNative(send(notification, "object", Id, .{})) orelse return;
+    w.stopObservingTabs();
     if (w.dialog != null) w.finishDialog(false);
     w.ui_scope.cancel();
     if (w.palette_rows) |*rows| rows.deinit();
@@ -1902,6 +1962,7 @@ pub fn register() void {
     o.method(web, "scrollWheel:", &webScroll, "v@:@");
     o.objc_registerClassPair(web);
     const d = o.objc_allocateClassPair(o.cls("NSObject"), "BroderDelegate", 0);
+    o.method(d, "tabStripScrolled:", &tabStripScrolled, "v@:@");
     o.method(d, "application:openURLs:", &openURLs, "v@:@@");
     o.method(d, "_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:", &contextMenu, "v@:@@@@@?");
     o.method(d, "openLinkTab:", &openLinkTab, "v@:@");
@@ -1952,6 +2013,7 @@ test "AppKit window palette and live WebKit tab identity" {
         icon_cache.deinit();
         terminating = true;
         for (windows.items) |w| {
+            w.stopObservingTabs();
             w.ui_scope.cancel();
             if (w.palette_rows) |*rows| rows.deinit();
             w.palette_rows = null;
@@ -2215,6 +2277,239 @@ test "AppKit window palette and live WebKit tab identity" {
     send(delegate, "application:openURLs:", void, .{ application, incoming });
     try std.testing.expectEqual(count_before + 2, w.tabs.items.len);
     try testWebMenus(w);
+    try testStickyTabs();
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn CGColorGetAlpha(Id) f64;
+extern "c" fn broder_test_layer_alpha(Id, f64) f64;
+
+fn expectTabFades(w: *Window, cell: tab_cell.Cell, viewport: o.Rect) !void {
+    const mask = send(send(w.strip_tabs, "layer", Id, .{}), "mask", Id, .{});
+    try std.testing.expectEqual(w.strip_fades.layer, mask);
+    const frame = send(mask, "frame", o.Rect, .{});
+    const selected_frame = cell.root.frame();
+    const natural = 2 + @as(f64, @floatFromInt(cell.index.?)) * 239;
+    const displacement = @abs(selected_frame.origin.x - natural);
+    const strength = @min(1, displacement / 24);
+    const pinned_left = selected_frame.origin.x > natural;
+    const pinned_right = selected_frame.origin.x < natural;
+    try std.testing.expectApproxEqAbs(if (pinned_left) selected_frame.origin.x + 234 + 4 * strength else viewport.origin.x, frame.origin.x, 0.000001);
+    try std.testing.expectApproxEqAbs(if (pinned_right) selected_frame.origin.x - 4 * strength else viewport.origin.x + viewport.size.width, frame.origin.x + frame.size.width, 0.000001);
+    const selected_layer = send(ui.native.id(cell.root), "layer", Id, .{});
+    try std.testing.expect(send(selected_layer, "mask", Id, .{}) == null);
+    try std.testing.expect(send(send(w.strip_doc, "layer", Id, .{}), "mask", Id, .{}) == null);
+    // Separation comes entirely from the inactive tabs' horizontal mask.
+    try std.testing.expectEqual(@as(f32, 0), send(selected_layer, "shadowOpacity", f32, .{}));
+    try std.testing.expect(send(selected_layer, "shadowPath", Id, .{}) == null);
+    try std.testing.expectEqual(@as(f64, 1), broder_test_layer_alpha(mask, frame.size.width / 2));
+    const overflow = [_]f64{ viewport.origin.x, native_ui.bounds(w.strip_doc).size.width - viewport.origin.x - viewport.size.width };
+    for ([_]bool{ pinned_left, pinned_right }, overflow, 0..) |pinned, remaining, side| {
+        const edge = if (side == 0) @as(f64, 0) else frame.size.width - 1;
+        const edge_alpha = broder_test_layer_alpha(mask, edge);
+        try std.testing.expect(edge_alpha >= 0);
+        if (!pinned and remaining <= 0) {
+            try std.testing.expectEqual(@as(f64, 1), edge_alpha);
+        } else if (if (pinned) displacement >= 24 else remaining >= 24) {
+            // Four native samples prove a gradual ramp, not just a transparent margin.
+            const sign: f64 = if (side == 0) 1 else -1;
+            const quarter = broder_test_layer_alpha(mask, edge + sign * 6);
+            const middle = broder_test_layer_alpha(mask, edge + sign * 12);
+            const inside = broder_test_layer_alpha(mask, edge + sign * 24);
+            // Fractional mask bounds can place the last sample up to 1.5 pt inward.
+            try std.testing.expect(edge_alpha < 0.08 and quarter > edge_alpha and quarter < middle and middle < inside);
+            try std.testing.expect(quarter > 0.15 and quarter < 0.4 and middle > 0.4 and middle < 0.65);
+            try std.testing.expectEqual(@as(f64, 1), inside);
+        }
+    }
+}
+
+fn expectStickyTab(w: *Window, selected_index: usize) !void {
+    const tab = w.tabs.items[selected_index];
+    try std.testing.expect(w.selected() == tab);
+    const cell = tab.cell.?;
+    const viewport = native_ui.bounds(send(w.strip, "contentView", Id, .{}));
+    const frame = cell.root.frame();
+    const left = viewport.origin.x + 2;
+    const right = viewport.origin.x + viewport.size.width - 2;
+    try std.testing.expectEqual(@as(f64, 234), frame.size.width);
+    try std.testing.expect(frame.origin.x >= left and frame.origin.x + frame.size.width <= right);
+    try std.testing.expectEqual(native_ui.bounds(ui.native.id(cell.root)), send(ui.native.id(cell.root), "visibleRect", o.Rect, .{}));
+    const natural = 2 + @as(f64, @floatFromInt(selected_index)) * 239;
+    if (natural < left) {
+        try std.testing.expectEqual(left, frame.origin.x);
+    } else if (natural + 234 > right) {
+        try std.testing.expectEqual(right, frame.origin.x + frame.size.width);
+    } else try std.testing.expectEqual(natural, frame.origin.x);
+    try std.testing.expectEqual(ui.native.id(cell.root), send(send(w.strip_doc, "subviews", Id, .{}), "lastObject", Id, .{}));
+    const layer = send(ui.native.id(cell.root), "layer", Id, .{});
+    try std.testing.expectEqual(@as(f64, 1), CGColorGetAlpha(send(layer, "backgroundColor", Id, .{})));
+    try expectTabFades(w, cell, viewport);
+    for (w.tabs.items, 0..) |other, i| {
+        if (i == selected_index) continue;
+        try std.testing.expectEqual(@as(f64, 2) + @as(f64, @floatFromInt(i)) * 239, other.cell.?.root.frame().origin.x);
+        try std.testing.expectEqual(@as(?bool, false), other.cell.?.selected);
+        try std.testing.expectEqual(w.strip_tabs, send(ui.native.id(other.cell.?.root), "superview", Id, .{}));
+        try std.testing.expectEqual(@as(f32, 0), send(send(ui.native.id(other.cell.?.root), "layer", Id, .{}), "shadowOpacity", f32, .{}));
+    }
+    // Check real native hit testing across the selected face, including overlaps.
+    for ([_]f64{ 40, 120, 224 }) |x| {
+        try std.testing.expect(broder_test_click(ui.native.id(cell.root), x, 15, ui.native.id(cell.button), 0));
+        try std.testing.expect(w.selected() == tab);
+        try std.testing.expectEqual(cell.button, tab.cell.?.button);
+        try std.testing.expect(w.input != null); // Clicking the selected tab edits its address.
+        w.dismissPalette();
+    }
+    send(ui.native.id(cell.root), "mouseExited:", void, .{@as(Id, null)});
+}
+
+fn tabSnapshot(w: *Window, appearance: []const u8, name: []const u8) !void {
+    const directory = getenv("BRODER_TAB_SNAPSHOTS") orelse return;
+    var filename: [4096]u8 = undefined;
+    const path = try std.fmt.bufPrint(&filename, "{s}/{s}-{s}.png", .{ std.mem.span(directory), appearance, name });
+    try snapshotRegion(w.root, o.rect(0, 0, native_ui.bounds(w.root).size.width, 112), path);
+}
+
+fn testStickyTabs() !void {
+    const w = try makeWindowWithInitial(null, null, false);
+    defer send(w.native, "performClose:", void, .{@as(Id, null)});
+    const titles = [_][]const u8{
+        "Even as the motor is changing direction — a very long research article",
+        "PDB-101: Molecule of the Month — bacterial flagellar motor",
+        "James Somers — collected essays on science and software",
+        "Bracket City — The Atlantic — today's daily word puzzle",
+        "A Journey to the Center of Our Cells — notes and references",
+        "Very long selected tab title — sticky in its original list position",
+        "Documentation — understanding native window and tab behavior",
+        "Downloads — conference recordings and supplementary material",
+        "History — recently visited pages from several browser windows",
+        "Settings — appearance, keyboard shortcuts and browser preferences",
+        "Unicode titles — Café, 日本語, Ελληνικά and more research notes",
+        "The final tab has a very long title that must stay fully on screen",
+    };
+    for (titles) |title| {
+        const id = try w.store.add(.web, null, false);
+        try w.store.db.execute("UPDATE tabs SET title=? WHERE id=?", &.{ .{ .text = title }, value(id) });
+    }
+    try w.sync();
+    // Populate long address fixtures after construction so no network load is started.
+    for ([_]usize{ 0, 11 }) |index| {
+        const tab = w.tabs.items[index];
+        o.release(tab.url);
+        tab.url = o.retain(str(if (index == 0) "https://isomers.net/e-coli-changes-direction/a-very-long-article-address" else "https://example.test/research/a-very-long-address-in-the-final-tab"));
+    }
+    const original_button = w.tabs.items[5].cell.?.button;
+    const original_web = w.tabs.items[5].web;
+    const old_appearance = o.retain(send(application, "appearance", Id, .{}));
+    const old_current = o.retain(send(o.cls("NSAppearance"), "currentAppearance", Id, .{}));
+    defer {
+        send(application, "setAppearance:", void, .{old_appearance});
+        send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{old_current});
+        o.release(old_current);
+        o.release(old_appearance);
+    }
+    // Captions belong only to this fixture, below the actual production tab strip.
+    const caption_box = native_ui.view("BroderView", o.rect(0, 41, 1180, 71));
+    native_ui.add(w.root, caption_box);
+    o.release(caption_box);
+    const caption = ui.label(v(caption_box), .{ .frame = o.rect(20, 10, 1100, 22), .font_size = 14, .weight = .medium });
+    const detail = ui.label(v(caption_box), .{ .frame = o.rect(20, 36, 1100, 20), .font_size = 12, .color = .secondary });
+    const Case = struct { name: []const u8, caption: []const u8, index: usize, scroll: f64, width: f64 = 1180 };
+    const cases = [_]Case{
+        .{ .name = "start", .caption = "Scroll start · only the overflowing right edge fades", .index = 0, .scroll = 0 },
+        .{ .name = "end", .caption = "Scroll end · only the overflowing left edge fades", .index = 11, .scroll = 100000 },
+        .{ .name = "left", .caption = "First tab pinned left · later tabs scroll behind it", .index = 0, .scroll = 1000 },
+        .{ .name = "right", .caption = "Last tab pinned right · earlier tabs scroll behind it", .index = 11, .scroll = 0 },
+        .{ .name = "middle-right", .caption = "Middle tab pinned right · its list position is ahead of the viewport", .index = 5, .scroll = 100 },
+        .{ .name = "middle-inline", .caption = "Middle tab in its normal position · fully visible between its neighbors", .index = 5, .scroll = 850 },
+        .{ .name = "middle-left", .caption = "Same middle tab pinned left · its list position is behind the viewport", .index = 5, .scroll = 1450 },
+        .{ .name = "partial-left", .caption = "Even a partially scrolled tab stays completely visible", .index = 0, .scroll = 120 },
+        .{ .name = "narrow-left", .caption = "Narrow window · selected tab pinned left", .index = 0, .scroll = 1000, .width = 680 },
+        .{ .name = "narrow-right", .caption = "Narrow window · selected tab pinned right", .index = 11, .scroll = 500, .width = 680 },
+    };
+    for ([_][]const u8{ "dark", "light" }) |appearance_name| {
+        const appearance = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str(if (std.mem.eql(u8, appearance_name, "dark")) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua")});
+        send(application, "setAppearance:", void, .{appearance});
+        send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{appearance});
+        native_ui.background(caption_box, native_ui.color("windowBackgroundColor"), 0);
+        // Refresh the fixture's CGColors after changing its explicit appearance.
+        for (w.tabs.items) |tab| tab.cell.?.selected = null;
+        for (cases) |case| {
+            const pool = o.pool();
+            defer o.release(pool);
+            try w.store.select(w.tabs.items[case.index].id);
+            try w.sync();
+            send(w.native, "setContentSize:", void, .{o.Size{ .width = case.width, .height = 480 }});
+            native_ui.frame(caption_box, o.rect(0, 41, case.width, 71));
+            // No manual layout call after scrolling: the clip notification must do it.
+            (ui.Scroll{ .node = v(w.strip) }).scrollTo(.{ .x = case.scroll });
+            try expectStickyTab(w, case.index);
+            caption.setText(case.caption);
+            var description: [256]u8 = undefined;
+            detail.setText(try std.fmt.bufPrint(&description, "12 long titles · selected tab {d} of 12 · {d:.0} pt window · {s} appearance", .{ case.index + 1, case.width, appearance_name }));
+            try tabSnapshot(w, appearance_name, case.name);
+            const selected_layer = send(ui.native.id(w.selected().?.cell.?.root), "layer", Id, .{});
+            try std.testing.expectEqual(@as(f32, 0), send(selected_layer, "shadowOpacity", f32, .{}));
+            try std.testing.expect(send(selected_layer, "shadowPath", Id, .{}) == null);
+        }
+    }
+    try std.testing.expectEqual(original_button, w.tabs.items[5].cell.?.button);
+    try std.testing.expectEqual(original_web, w.tabs.items[5].web);
+
+    // Cross both sticking thresholds in both directions without changing selection.
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 1180, .height = 480 }});
+    native_ui.frame(caption_box, o.rect(0, 41, 1180, 71));
+    try w.store.select(w.tabs.items[5].id);
+    try w.sync();
+    for ([_]f64{ 0, 346, 347, 348, 850, 1194, 1195, 1196, 1800, 1196, 1195, 850, 347, 0 }) |offset| {
+        const pool = o.pool();
+        defer o.release(pool);
+        (ui.Scroll{ .node = v(w.strip) }).scrollTo(.{ .x = offset });
+        try expectStickyTab(w, 5);
+    }
+
+    // A newly appended background tab must stay below the selected cell as well.
+    const background = o.retain(try w.store.add(.web, null, false));
+    defer o.release(background);
+    try w.sync();
+    try expectStickyTab(w, 5);
+    try w.store.close(background);
+    try w.sync();
+
+    // Close an overlapped sticky cell through its real favicon/close slot.
+    const removed = o.retain(w.selected().?.id);
+    defer o.release(removed);
+    const close_cell = w.selected().?.cell.?;
+    try std.testing.expect(broder_test_click(ui.native.id(close_cell.root), 18, 15, ui.native.id(close_cell.close), 0));
+    try std.testing.expectEqual(@as(usize, 11), w.tabs.items.len);
+    for (w.tabs.items, 0..) |tab, i| {
+        try std.testing.expect(!eq(removed, tab.id));
+        if (tab == w.selected()) try expectStickyTab(w, i);
+    }
+
+    // Selection through an exposed, unselected tab restores the previous slot.
+    (ui.Scroll{ .node = v(w.strip) }).scrollTo(.{});
+    try testClick(ui.native.id(w.tabs.items[1].cell.?.button));
+    try expectStickyTab(w, 1);
+
+    // Removing overflow restores normal layout and leaves New Tab reachable.
+    (ui.Scroll{ .node = v(w.strip) }).scrollTo(.{ .x = 100000 });
+    try expectStickyTab(w, 1);
+    try testClick(ui.native.id(w.new_tab_button.?));
+    try std.testing.expect(w.input != null and w.store.new_tab);
+    w.dismissPalette();
+    while (w.tabs.items.len > 2) {
+        try w.store.close(w.tabs.items[w.tabs.items.len - 1].id);
+        try w.sync();
+    }
+    try expectStickyTab(w, 1);
+    try std.testing.expectEqual(@as(f64, 0), (ui.Scroll{ .node = v(w.strip) }).position().x);
+    caption.setText("Two tabs · no overflow · selected tab keeps its normal position");
+    detail.setText("The other tabs return to their original slots when selection changes.");
+    try tabSnapshot(w, "light", "no-overflow");
+    try testClick(ui.native.id(w.new_tab_button.?));
+    try std.testing.expect(w.input != null and w.store.new_tab);
+    w.dismissPalette();
     try std.testing.expect(broder_test_desktop_isolated());
 }
 
@@ -2407,8 +2702,13 @@ fn waitForPath(web: Id, path: []const u8) !void {
 
 fn snapshot(w: *Window, path: []const u8) !void {
     send(w.native, "displayIfNeeded", void, .{});
-    const bitmap = send(w.root, "bitmapImageRepForCachingDisplayInRect:", Id, .{native_ui.bounds(w.root)});
-    send(w.root, "cacheDisplayInRect:toBitmapImageRep:", void, .{ native_ui.bounds(w.root), bitmap });
+    try snapshotRegion(w.root, native_ui.bounds(w.root), path);
+}
+
+fn snapshotRegion(view: Id, rect: o.Rect, path: []const u8) !void {
+    send(view, "displayIfNeeded", void, .{});
+    const bitmap = send(view, "bitmapImageRepForCachingDisplayInRect:", Id, .{rect});
+    send(view, "cacheDisplayInRect:toBitmapImageRep:", void, .{ rect, bitmap });
     const properties = o.new("NSDictionary");
     defer o.release(properties);
     const data = send(bitmap, "representationUsingType:properties:", Id, .{ @as(usize, 4), properties });

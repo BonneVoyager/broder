@@ -92,7 +92,16 @@ The palette reuses native rows and controls during filtering. SQLite filters
 history through a pure Zig Unicode matcher with SIMD fast paths; no FTS index
 or normalized history copy is stored. Tabs update changed properties and reuse
 a bounded memory favicon cache. Hovering replaces a favicon with the close
-button. The typed UI API checks properties and handlers at compile time.
+button. The selected tab stays fully visible as the strip scrolls, sticking to
+the left or right edge according to its place in the list while other tabs pass
+behind it. A shared horizontal mask fades overflowing edges and leaves a small
+gap beside the sticky tab, which stays fully opaque. The typed UI API checks
+properties and handlers at compile time.
+
+Page context menus start with Back and Forward, disabled when unavailable.
+Link menus contain Open Link in New Tab and Open Link in New Window. Use
+**Develop → Show Web Inspector** (`⌥⌘I`) or a non-link menu's **Inspect Element**
+to inspect a page in WebKit's separate inspector window.
 
 The Zig implementation is now the default, but full parity with the former
 Swift app is **not established**. Phone passkeys and several other features

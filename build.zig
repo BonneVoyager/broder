@@ -33,6 +33,10 @@ pub fn build(b: *std.Build) void {
         run_tests.setEnvironmentVariable("BRODER_SNAPSHOT", path);
         run_tests.has_side_effects = true;
     }
+    if (b.option([]const u8, "tab-snapshots", "Directory for native sticky-tab PNGs in light and dark appearances")) |path| {
+        run_tests.setEnvironmentVariable("BRODER_TAB_SNAPSHOTS", path);
+        run_tests.has_side_effects = true;
+    }
     if (b.option(bool, "palette-benchmark", "Measure live palette filtering and drawing") orelse false) {
         run_tests.setEnvironmentVariable("BRODER_PALETTE_BENCHMARK", "1");
         run_tests.has_side_effects = true;

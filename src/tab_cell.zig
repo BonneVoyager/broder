@@ -4,6 +4,14 @@ const ui = @import("ui.zig");
 const o = @import("objc.zig");
 const n = @import("ui_native.zig");
 extern "c" fn broder_ui_hover_swap(o.Id, o.Id, o.Id) void;
+pub const width: f64 = 234;
+pub const stride: f64 = 239;
+pub const inset: f64 = 2;
+
+pub fn naturalX(index: usize) f64 {
+    return inset + @as(f64, @floatFromInt(index)) * stride;
+}
+
 pub const Cell = struct {
     root: ui.View,
     button: ui.Button,
@@ -11,6 +19,7 @@ pub const Cell = struct {
     icon: ui.Image,
     title: ui.Label,
     selected: ?bool = null,
+    sticky: bool = false,
     image: o.Id = null, // Borrowed from the NSImageView, which owns it.
     index: ?usize = null,
     pub fn init(scope: *ui.Scope, parent: ui.View, context: anytype, comptime select: anytype, comptime close: anytype, symbol: []const u8) Cell {
@@ -28,10 +37,19 @@ pub const Cell = struct {
     pub fn remove(self: *Cell) void {
         self.root.remove();
     }
+    pub fn layout(self: *Cell, viewport: o.Rect) void {
+        const natural = naturalX(self.index orelse return);
+        const x = if (self.selected orelse false)
+            std.math.clamp(natural, viewport.origin.x + inset, @max(viewport.origin.x + inset, viewport.origin.x + viewport.size.width - width - inset))
+        else
+            natural;
+        const frame = o.rect(x, 5, width, 30);
+        if (!std.meta.eql(self.root.frame(), frame)) self.root.setFrame(frame);
+        self.sticky = (self.selected orelse false) and x != natural;
+    }
     pub fn update(self: *Cell, index: usize, title: []const u8, selected: bool, image: o.Id, symbol: []const u8) void {
         if (self.index != index) {
             self.index = index;
-            self.root.setFrame(o.rect(2 + @as(f64, @floatFromInt(index)) * 239, 5, 234, 30));
             o.send(ui.native.id(self.button), "setTag:", void, .{@as(isize, @intCast(index))});
             o.send(ui.native.id(self.close), "setTag:", void, .{@as(isize, @intCast(index))});
             const menu = o.send(ui.native.id(self.button), "menu", o.Id, .{});
@@ -47,7 +65,12 @@ pub const Cell = struct {
         }
         if (self.selected != selected) {
             self.selected = selected;
-            n.background(ui.native.id(self.root), n.alpha(n.color("labelColor"), if (selected) 0.10 else 0.035), 6);
+            // An opaque selected surface hides the titles and icons scrolling below it.
+            const background = if (selected)
+                n.alpha(o.send(n.color("windowBackgroundColor"), "blendedColorWithFraction:ofColor:", o.Id, .{ @as(f64, 0.10), n.color("labelColor") }), 1)
+            else
+                n.alpha(n.color("labelColor"), 0.035);
+            n.background(ui.native.id(self.root), background, 6);
             n.border(ui.native.id(self.root), if (selected) 0.14 else 0.06);
         }
         if (self.image != image) {

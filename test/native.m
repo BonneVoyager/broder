@@ -1,6 +1,22 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 #import <WebKit/WebKit.h>
+#import <QuartzCore/QuartzCore.h>
+
+// Sample the actual Core Animation gradient raster, independently of its stop values.
+double broder_test_layer_alpha(void *value, double x) {
+    CALayer *layer = (__bridge CALayer *)value;
+    unsigned char pixel[4] = {0};
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate(pixel, 1, 1, 8, 4, space,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    if (!context) return -1;
+    CGContextTranslateCTM(context, -floor(x), -floor(CGRectGetMidY(layer.bounds)));
+    [layer renderInContext:context];
+    CGContextRelease(context);
+    return pixel[3] / 255.0;
+}
 
 static BOOL hiddenTests;
 static BOOL presentationGuardInstalled;
