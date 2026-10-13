@@ -198,6 +198,7 @@ const Window = struct {
     fn configureWeb(self: *Window, config: Id) void {
         std.debug.assert(!self.closed);
         if (self.mode == .private) send(config, "setWebsiteDataStore:", void, .{self.storage_owner.?.website_data});
+        send(send(config, "preferences", Id, .{}), "setElementFullscreenEnabled:", void, .{true});
         _ = web_inspector.configure(send(config, "preferences", Id, .{}));
         if (blocker) |*b| b.apply(send(config, "userContentController", Id, .{}));
     }
@@ -298,7 +299,7 @@ const Window = struct {
             }
         }
         self.layout();
-        if (!self.store.palette and self.dialog == null) _ = send(self.native, "makeFirstResponder:", bool, .{self.web()});
+        if (!self.store.palette and self.dialog == null and !webFullscreen(self.web())) _ = send(self.native, "makeFirstResponder:", bool, .{self.web()});
     }
     fn attach(self: *Window) !void {
         const current = self.selected();
@@ -311,7 +312,9 @@ const Window = struct {
             n += 1;
         }
         for (self.tabs.items) |tab| {
-            if (tab.web == null) continue;
+            // WebKit temporarily replaces this view with a placeholder and owns
+            // its parent/frame throughout entry, presentation and exit.
+            if (tab.web == null or webFullscreen(tab.web)) continue;
             var keep = false;
             for (ids[0..n]) |id| {
                 if (eq(id, tab.id)) {
@@ -466,7 +469,7 @@ const Window = struct {
         self.layoutTabs();
         native_ui.frame(self.content, o.rect(0, 41, size.width, @max(0, size.height - 41)));
         native_ui.background(self.content, self.contentBackground(), 0);
-        for (self.tabs.items) |tab| if (tab.web != null) {
+        for (self.tabs.items) |tab| if (tab.web != null and !webFullscreen(tab.web)) {
             native_ui.frame(tab.web, native_ui.bounds(self.content));
         };
         if (self.native_page != null) {
@@ -508,7 +511,7 @@ const Window = struct {
         self.store.palette = false;
         for (self.results.items) |r| r.deinit();
         self.results.clearRetainingCapacity();
-        _ = send(self.native, "makeFirstResponder:", bool, .{self.web()});
+        if (!webFullscreen(self.web())) _ = send(self.native, "makeFirstResponder:", bool, .{self.web()});
     }
     fn presentPalette(self: *Window, new_tab: bool, edit: bool) !void {
         if (self.dialog != null) return;
@@ -1008,9 +1011,15 @@ fn active() ?*Window {
         return w;
     };
     for (windows.items) |w| if (!w.closed) {
+        for (w.tabs.items) |tab| if (webFullscreen(tab.web) and send(tab.web, "window", Id, .{}) == key) return w;
+    };
+    for (windows.items) |w| if (!w.closed) {
         return w;
     };
     return null;
+}
+fn webFullscreen(web: Id) bool {
+    return send(web, "fullscreenState", usize, .{}) != 0;
 }
 fn forWeb(web: Id) ?struct { window: *Window, tab: *Tab } {
     for (windows.items) |w| {
@@ -2615,6 +2624,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try testStickyTabs();
     try testTabInsertion();
     try testTabDragging();
+    try testPageFullscreenOwnership();
     try testPrivateWindows(w);
     try testTabSelectionPreviews();
     try std.testing.expect(broder_test_desktop_isolated());
@@ -3706,4 +3716,41 @@ fn testTabDragging() !void {
     try testClick(ui.native.id(first.cell.?.close));
     try std.testing.expectEqual(count + 1, w.tabs.items.len);
     try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn broder_test_web_fullscreen_state(Id, isize) void;
+fn testPageFullscreenOwnership() !void {
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer send(w.native, "performClose:", void, .{@as(Id, null)});
+        w.dismissPalette();
+        const web = w.web();
+        const preferences = send(send(web, "configuration", Id, .{}), "preferences", Id, .{});
+        try std.testing.expect(send(preferences, "isElementFullscreenEnabled", bool, .{}));
+        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(@embedFile("fixtures/fullscreen.html")), a.url("about:blank") });
+        const deadline = model.now() + 8;
+        while (!eqText(send(web, "title", Id, .{}), "Page fullscreen test") and model.now() < deadline) pump();
+        const enabled = try testJavaScript(web, "String(document.fullscreenEnabled)");
+        defer o.release(enabled);
+        try std.testing.expectEqualStrings("true", o.text(enabled));
+        const host = native_ui.view("BroderView", o.rect(0, 0, 1920, 1080));
+        defer o.release(host);
+        const fullscreen_frame = o.rect(0, 0, 1920, 1080);
+        native_ui.add(host, web);
+        native_ui.frame(web, fullscreen_frame);
+        defer broder_test_web_fullscreen_state(web, 0);
+        for ([_]isize{ 1, 2, 3 }) |state| {
+            broder_test_web_fullscreen_state(web, state);
+            try w.sync(); // Includes attach, layout and focus restoration.
+            timerCallback(null, o.sel("tick:"), null);
+            try std.testing.expect(send(web, "superview", Id, .{}) == host);
+            try std.testing.expectEqual(fullscreen_frame, send(web, "frame", o.Rect, .{}));
+            try std.testing.expect(!send(web, "isHidden", bool, .{}));
+        }
+        broder_test_web_fullscreen_state(web, 0);
+        try w.sync();
+        try std.testing.expect(send(web, "superview", Id, .{}) == w.content);
+        try std.testing.expectEqual(native_ui.bounds(w.content), send(web, "frame", o.Rect, .{}));
+        try std.testing.expect(w.web() == web);
+    }
 }

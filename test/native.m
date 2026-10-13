@@ -373,3 +373,19 @@ bool broder_test_tab_drag_start(void *value) {
     object_setClass(button, original);
     return tabDragStarts == before + 1 && broder_test_desktop_isolated();
 }
+
+static char fullscreenStateKey;
+static NSInteger testFullscreenState(id web, SEL selector) {
+    return [objc_getAssociatedObject(web, &fullscreenStateKey) integerValue];
+}
+void broder_test_web_fullscreen_state(void *value, NSInteger state) {
+    WKWebView *web = (__bridge WKWebView *)value;
+    Class testClass = NSClassFromString(@"BroderTestFullscreenWebView");
+    if (!testClass) {
+        testClass = objc_allocateClassPair(object_getClass(web), "BroderTestFullscreenWebView", 0);
+        class_addMethod(testClass, @selector(fullscreenState), (IMP)testFullscreenState, "q@:");
+        objc_registerClassPair(testClass);
+    }
+    objc_setAssociatedObject(web, &fullscreenStateKey, state ? @(state) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    object_setClass(web, state ? testClass : class_getSuperclass(testClass));
+}
