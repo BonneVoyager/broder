@@ -50,7 +50,7 @@ static NSImage *decode(NSData *data) {
     [session finishTasksAndInvalidate];
 }
 @end
-void broder_icon_fetch_protocol(void *url, void *context, void (*done)(void *, void *), void *protocol) {
+void *broder_icon_fetch_protocol(void *url, void *context, void (*done)(void *, void *), void *protocol) {
     BroderIconRequest *delegate = [BroderIconRequest new];
     delegate.context = context;
     delegate.done = done;
@@ -59,13 +59,15 @@ void broder_icon_fetch_protocol(void *url, void *context, void (*done)(void *, v
     if (protocol) configuration.protocolClasses = @[(__bridge Class)protocol];
     configuration.URLCache = nil;
     configuration.HTTPCookieStorage = nil;
+    configuration.URLCredentialStorage = nil;
     configuration.HTTPShouldSetCookies = NO;
     configuration.timeoutIntervalForRequest = 10;
     configuration.timeoutIntervalForResource = 15;
     NSURLSession *session = [NSURLSession sessionWithConfiguration:configuration delegate:delegate delegateQueue:nil];
     [[session dataTaskWithURL:(__bridge NSURL *)url] resume];
+    return (__bridge_retained void *)session;
 }
-void broder_icon_fetch(void *url, void *context, void (*done)(void *, void *)) {
-    broder_icon_fetch_protocol(url, context, done, NULL);
+void *broder_icon_fetch(void *url, void *context, void (*done)(void *, void *)) {
+    return broder_icon_fetch_protocol(url, context, done, NULL);
 }
 void *broder_icon_decode(void *data) { return (__bridge_retained void *)decode((__bridge NSData *)data); }

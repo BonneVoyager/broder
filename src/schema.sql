@@ -8,6 +8,11 @@ CREATE TABLE IF NOT EXISTS tabs (
 );
 CREATE INDEX IF NOT EXISTS tabs_by_url ON tabs(url);
 CREATE INDEX IF NOT EXISTS tabs_by_window ON tabs(window_id, position);
+CREATE TABLE IF NOT EXISTS tab_sources (
+  tab_id TEXT PRIMARY KEY REFERENCES tabs(id) ON DELETE CASCADE,
+  source_tab_id TEXT NOT NULL REFERENCES tabs(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS tabs_by_source ON tab_sources(source_tab_id);
 CREATE TABLE IF NOT EXISTS tab_focus (
   tab_id TEXT PRIMARY KEY REFERENCES tabs(id) ON DELETE CASCADE,
   window_id TEXT NOT NULL REFERENCES windows(id) ON DELETE CASCADE,

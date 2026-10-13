@@ -3,18 +3,20 @@ const std = @import("std");
 const o = @import("objc.zig");
 const a = @import("address.zig");
 const allocator = std.heap.c_allocator;
-extern "c" fn broder_icon_fetch(o.Id, ?*anyopaque, *const fn (?*anyopaque, o.Id) callconv(.c) void) void;
+extern "c" fn broder_icon_fetch(o.Id, ?*anyopaque, *const fn (?*anyopaque, o.Id) callconv(.c) void) o.Id;
 pub const max_entries = 128; // 128 × 32 × 32 × 4 = 512 KiB of cached pixels.
 pub const max_concurrent = 4;
 pub const Result = union(enum) { pending, ready: o.Id };
 const Entry = struct {
     owner: ?*Cache,
+    request: o.Id = null,
     key: o.Id,
     image: o.Id = null,
     state: enum { queued, loading, ready } = .queued,
     touched: u64 = 0,
     expiry: f64 = std.math.inf(f64),
     fn destroy(self: *Entry) void {
+        o.release(self.request);
         o.release(self.key);
         o.release(self.image);
         allocator.destroy(self);
@@ -25,11 +27,14 @@ pub const Cache = struct {
     active: usize = 0,
     clock: u64 = 0,
     changed: ?*const fn () void = null,
-    fetch: *const fn (o.Id, ?*anyopaque, *const fn (?*anyopaque, o.Id) callconv(.c) void) callconv(.c) void = broder_icon_fetch,
+    fetch: *const fn (o.Id, ?*anyopaque, *const fn (?*anyopaque, o.Id) callconv(.c) void) callconv(.c) o.Id = broder_icon_fetch,
     pub fn deinit(self: *Cache) void {
         for (self.entries.items) |entry| {
             // In-flight callbacks own their entry until they return; never retain a Tab/Window.
-            if (entry.state == .loading) entry.owner = null else entry.destroy();
+            if (entry.state == .loading) {
+                entry.owner = null;
+                o.send(entry.request, "invalidateAndCancel", void, .{});
+            } else entry.destroy();
         }
         self.entries.deinit(allocator);
         self.entries = .empty;
@@ -73,7 +78,7 @@ pub const Cache = struct {
             if (entry.state != .queued) continue;
             entry.state = .loading;
             self.active += 1;
-            self.fetch(a.url(o.text(entry.key)), entry, completed);
+            entry.request = self.fetch(a.url(o.text(entry.key)), entry, completed);
         }
     }
 };
@@ -83,6 +88,8 @@ fn completed(context: ?*anyopaque, image: o.Id) callconv(.c) void {
         entry.destroy();
         return;
     };
+    o.release(entry.request);
+    entry.request = null;
     entry.image = o.retain(image);
     entry.state = .ready;
     entry.expiry = if (image == null) @import("store.zig").now() + 60 else std.math.inf(f64);
@@ -94,9 +101,10 @@ fn completed(context: ?*anyopaque, image: o.Id) callconv(.c) void {
 const Fake = struct {
     var contexts: [512]?*anyopaque = undefined;
     var count: usize = 0;
-    fn fetch(_: o.Id, context: ?*anyopaque, _: *const fn (?*anyopaque, o.Id) callconv(.c) void) callconv(.c) void {
+    fn fetch(_: o.Id, context: ?*anyopaque, _: *const fn (?*anyopaque, o.Id) callconv(.c) void) callconv(.c) o.Id {
         contexts[count] = context;
         count += 1;
+        return null;
     }
 };
 test "favicon cache coalesces in-flight requests bounds concurrency and memory and expires failures" {

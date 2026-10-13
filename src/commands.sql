@@ -1,5 +1,6 @@
 INSERT INTO commands(id, title, shortcut, symbol) VALUES
   ('newTab', 'New Tab', '⌘T', 'plus'),
+  ('newPrivateWindow', 'New Private Window', '⇧⌘N', 'lock.shield'),
   ('newWindow', 'New Window', '⌘N', 'macwindow.badge.plus'),
   ('history', 'Show History', '⌘Y', 'clock'),
   ('downloads', 'Show Downloads', '⌥⌘L', 'arrow.down.circle'),

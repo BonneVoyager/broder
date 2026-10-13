@@ -59,6 +59,12 @@ pub const Query = struct {
 /// Confined to the AppKit main thread. SQL rows borrow statement storage.
 pub const Database = struct {
     handle: *Connection,
+    pub fn openEphemeral() !Database {
+        const db = try open(":memory:");
+        errdefer db.deinit();
+        try db.exec("PRAGMA temp_store=MEMORY");
+        return db;
+    }
     pub fn open(path: [:0]const u8) !Database {
         var connection: ?*Connection = null;
         if (sqlite3_open_v2(path, &connection, 2 | 4 | 0x10000, null) != 0) {
@@ -70,7 +76,7 @@ pub const Database = struct {
         _ = sqlite3_busy_timeout(self.handle, 2000);
         try self.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON");
         const version = try self.scalar("PRAGMA user_version", &.{});
-        if (version > 5) return error.NewerProfileVersion;
+        if (version > 6) return error.NewerProfileVersion;
         try @import("search_sqlite.zig").register(@ptrCast(self.handle));
         const had_fts = version < 5 and try self.scalar("SELECT count(*) FROM sqlite_master WHERE name='visits_search'", &.{}) > 0;
         try self.exec("BEGIN IMMEDIATE");
@@ -89,7 +95,7 @@ pub const Database = struct {
         if (version < 3 and !try self.hasColumn("tab_focus", "last_active_at")) try self.exec("ALTER TABLE tab_focus ADD COLUMN last_active_at REAL NOT NULL DEFAULT 0");
         if (version < 5) try self.exec(@embedFile("remove_fts.sql"));
         try self.exec(@embedFile("commands.sql"));
-        try self.exec("PRAGMA user_version=5; COMMIT");
+        try self.exec("PRAGMA user_version=6; COMMIT");
         // Reclaim the experimental index pages once, after the migration transaction.
         if (had_fts) try self.exec("VACUUM");
         return self;
@@ -202,9 +208,42 @@ test "on-disk persistence across connections version-one migration and newer-pro
         try std.testing.expectEqual(@as(f64, 1.4), rows.real(1));
         try std.testing.expect(!try migrated.hasColumn("tabs", "zoom"));
         try std.testing.expectEqual(@as(i64, 1), try migrated.scalar("SELECT count(*) FROM tabs WHERE broder_matches('legacy',title,url)", &.{}));
-        try migrated.exec("PRAGMA user_version=6");
+        try migrated.exec("PRAGMA user_version=7");
     }
     try std.testing.expectError(error.NewerProfileVersion, Database.open(z));
+}
+
+test "version-five migration adds persistent tab sources without rewriting tabs" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const id = o.send(o.send(o.cls("NSUUID"), "UUID", o.Id, .{}), "UUIDString", o.Id, .{});
+    const path = o.send(o.string("/tmp/broder-tab-sources-"), "stringByAppendingString:", o.Id, .{id});
+    const z = std.mem.span(o.send(path, "UTF8String", [*:0]const u8, .{}));
+    defer _ = o.send(o.send(o.cls("NSFileManager"), "defaultManager", o.Id, .{}), "removeItemAtPath:error:", bool, .{ path, @as(o.Id, null) });
+    {
+        const db = try Database.open(z);
+        defer db.deinit();
+        try db.exec("DROP TABLE tab_sources; PRAGMA user_version=5; INSERT INTO windows(id,position,selected_tab_id) VALUES ('w',0,'source'); INSERT INTO tabs VALUES ('source','w',2,'web','about:blank','Source'),('child','w',7,'web',NULL,'Child')");
+    }
+    {
+        const db = try Database.open(z);
+        defer db.deinit();
+        try std.testing.expectEqual(@as(i64, 6), try db.scalar("PRAGMA user_version", &.{}));
+        try std.testing.expectEqual(@as(i64, 2), try db.scalar("SELECT count(*) FROM tabs", &.{}));
+        try std.testing.expectEqual(@as(i64, 2), try db.scalar("SELECT position FROM tabs WHERE id='source'", &.{}));
+        try std.testing.expectEqual(@as(i64, 7), try db.scalar("SELECT position FROM tabs WHERE id='child'", &.{}));
+        try std.testing.expectEqualStrings("source", o.text(try db.string("SELECT selected_tab_id FROM windows WHERE id='w'", &.{})));
+        try db.exec("INSERT INTO tab_sources VALUES ('child','source')");
+    }
+    {
+        const db = try Database.open(z);
+        defer db.deinit();
+        try std.testing.expectEqualStrings("source", o.text(try db.string("SELECT source_tab_id FROM tab_sources WHERE tab_id='child'", &.{})));
+        try db.exec("DELETE FROM tabs WHERE id='source'");
+        try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM tab_sources", &.{}));
+        try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM tabs", &.{}));
+        try std.testing.expectEqualStrings("ok", o.text(try db.string("PRAGMA integrity_check", &.{})));
+    }
 }
 
 test "binary values distinguish empty blobs null and embedded NUL text" {
@@ -260,7 +299,7 @@ test "original Broder version-three profile preserves every persisted table" {
     }
     const migrated = try Database.open(z);
     defer migrated.deinit();
-    try std.testing.expectEqual(@as(i64, 5), try migrated.scalar("PRAGMA user_version", &.{}));
+    try std.testing.expectEqual(@as(i64, 6), try migrated.scalar("PRAGMA user_version", &.{}));
     try migrated.execute("ATTACH DATABASE ? AS previous", &.{.{ .text = o.text(original) }});
     inline for (.{ "settings", "windows", "tabs", "tab_focus", "closed_tabs", "permission_sites", "permission_overrides", "downloads", "visits", "visit_links", "commands", "filters", "site_zoom", "link_preferences" }) |table| {
         try std.testing.expectEqual(@as(i64, 0), try migrated.scalar("SELECT count(*) FROM (SELECT * FROM main." ++ table ++ " EXCEPT SELECT * FROM previous." ++ table ++ ")", &.{}));
@@ -313,11 +352,45 @@ test "version-four FTS migration preserves history and reclaims index pages" {
     {
         const db = try Database.open(z);
         defer db.deinit();
-        try std.testing.expectEqual(@as(i64, 5), try db.scalar("PRAGMA user_version", &.{}));
+        try std.testing.expectEqual(@as(i64, 6), try db.scalar("PRAGMA user_version", &.{}));
         try std.testing.expectEqual(@as(i64, 1000), try db.scalar("SELECT count(*) FROM visits", &.{}));
         try std.testing.expectEqual(@as(i64, 1000), try db.scalar("SELECT count(*) FROM visits WHERE broder_matches('cafe',title,url)", &.{}));
         try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM sqlite_master WHERE name LIKE '%_search%'", &.{}));
         try std.testing.expect(try db.scalar("PRAGMA page_count", &.{}) < before);
         try std.testing.expectEqual(@as(i64, 0), try db.scalar("PRAGMA freelist_count", &.{}));
+    }
+}
+
+test "ephemeral profile runs normal features without changing an on-disk profile" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const model = @import("store.zig");
+    const path = o.send(o.string("/tmp/broder-private-isolation-"), "stringByAppendingString:", o.Id, .{model.uuid()});
+    const z = std.mem.span(o.send(path, "UTF8String", [*:0]const u8, .{}));
+    defer _ = o.send(o.send(o.cls("NSFileManager"), "defaultManager", o.Id, .{}), "removeItemAtPath:error:", bool, .{ path, @as(o.Id, null) });
+    {
+        const disk = try Database.open(z);
+        defer disk.deinit();
+        try disk.setSetting("sentinel", "regular");
+        const memory = try Database.openEphemeral();
+        defer memory.deinit();
+        var window = try model.Store.init(memory, null);
+        defer window.deinit();
+        const tab = try window.add(.web, address.url("https://private.test/secret"), true);
+        _ = try model.record(memory, address.url("https://private.test/secret"), "Private", 1, &.{});
+        try window.close(tab);
+        try std.testing.expect(try window.reopen() != null);
+        try memory.setSetting("sentinel", "private");
+        try @import("policies.zig").set(memory, .camera, "https://private.test", .allow);
+        try model.setZoom(memory, address.url("https://private.test"), 1.5);
+        try memory.exec("INSERT INTO downloads(id,source,name,status,started_at) VALUES ('private','https://private.test/file','file','completed',1)");
+        try std.testing.expectEqual(@as(i64, 1), try memory.scalar("SELECT count(*) FROM visits", &.{}));
+    }
+    // Reopening the actual disk file also checks what could be restored next launch.
+    const disk = try Database.open(z);
+    defer disk.deinit();
+    try std.testing.expectEqualStrings("regular", o.text(try disk.setting("sentinel")));
+    inline for (.{ "windows", "tabs", "closed_tabs", "visits", "downloads", "permission_sites", "site_zoom" }) |table| {
+        try std.testing.expectEqual(@as(i64, 0), try disk.scalar("SELECT count(*) FROM " ++ table, &.{}));
     }
 }

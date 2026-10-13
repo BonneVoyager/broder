@@ -64,10 +64,31 @@ pub const Store = struct {
         return self.db.query("SELECT id,kind,url,title FROM tabs WHERE window_id=? ORDER BY position", &.{obj(self.window)});
     }
     pub fn add(self: *Store, kind: Kind, url: o.Id, select_tab: bool) !o.Id {
+        return self.insert(kind, url, select_tab, null);
+    }
+    pub fn addFrom(self: *Store, source: o.Id, url: o.Id, select_tab: bool) !o.Id {
+        if (source == null) return error.TabNotFound;
+        return self.insert(.web, url, select_tab, source);
+    }
+    fn insert(self: *Store, kind: Kind, url: o.Id, select_tab: bool, source: o.Id) !o.Id {
         const id = uuid();
         try self.db.exec("BEGIN IMMEDIATE");
         errdefer self.db.exec("ROLLBACK") catch {};
-        try self.db.execute("INSERT INTO tabs(id,window_id,position,kind,url,title) VALUES (?,?,(SELECT COALESCE(MAX(position),-1)+1 FROM tabs WHERE window_id=?),?,?,?)", &.{ obj(id), obj(self.window), obj(self.window), t(@tagName(kind)), if (url == null) .null else t(a.absolute(url)), t(kind.title()) });
+        const position = if (source != null) position: {
+            if (try self.db.scalar("SELECT count(*) FROM tabs WHERE id=? AND window_id=?", &.{ obj(source), obj(self.window) }) == 0) return error.TabNotFound;
+            // Keep repeated opens in creation order, including nested link tabs.
+            // Manual reordering/moving detaches the affected tab from its group.
+            const next = try self.db.scalar(
+                \\WITH RECURSIVE related(id) AS (
+                \\  SELECT ? UNION SELECT tab_id FROM tab_sources JOIN related ON source_tab_id=related.id
+                \\)
+                \\SELECT MAX(position)+1 FROM tabs JOIN related ON tabs.id=related.id WHERE window_id=?
+            , &.{ obj(source), obj(self.window) });
+            try self.db.execute("UPDATE tabs SET position=position+1 WHERE window_id=? AND position>=?", &.{ obj(self.window), .{ .integer = next } });
+            break :position next;
+        } else try self.db.scalar("SELECT COALESCE(MAX(position),-1)+1 FROM tabs WHERE window_id=?", &.{obj(self.window)});
+        try self.db.execute("INSERT INTO tabs(id,window_id,position,kind,url,title) VALUES (?,?,?,?,?,?)", &.{ obj(id), obj(self.window), .{ .integer = position }, t(@tagName(kind)), if (url == null) .null else t(a.absolute(url)), t(kind.title()) });
+        if (source != null) try self.db.execute("INSERT INTO tab_sources(tab_id,source_tab_id) VALUES (?,?)", &.{ obj(id), obj(source) });
         if (select_tab or try self.selected() == null) try self.selectRow(id);
         try self.db.exec("COMMIT");
         if (select_tab) {
@@ -132,6 +153,7 @@ pub const Store = struct {
         if (try self.db.scalar("SELECT count(*) FROM tabs WHERE id=? AND window_id=?", &.{ obj(id), obj(self.window) }) == 0) return;
         try self.db.exec("BEGIN IMMEDIATE");
         errdefer self.db.exec("ROLLBACK") catch {};
+        try self.detachSource(id);
         try self.db.execute("UPDATE tabs SET window_id=?,position=(SELECT COALESCE(MAX(position),-1)+1 FROM tabs WHERE window_id=?) WHERE id=?", &.{ obj(destination.window), obj(destination.window), obj(id) });
         try self.selectAfterRemoval(id);
         try destination.selectRow(id);
@@ -148,9 +170,13 @@ pub const Store = struct {
         if (from == to) return;
         try self.db.exec("BEGIN IMMEDIATE");
         errdefer self.db.exec("ROLLBACK") catch {};
+        try self.detachSource(id);
         if (from < to) try self.db.execute("UPDATE tabs SET position=position-1 WHERE window_id=? AND position>? AND position<=?", &.{ obj(self.window), .{ .integer = from }, .{ .integer = to } }) else try self.db.execute("UPDATE tabs SET position=position+1 WHERE window_id=? AND position>=? AND position<?", &.{ obj(self.window), .{ .integer = to }, .{ .integer = from } });
         try self.db.execute("UPDATE tabs SET position=? WHERE id=? AND window_id=?", &.{ .{ .integer = to }, obj(id), obj(self.window) });
         try self.db.exec("COMMIT");
+    }
+    fn detachSource(self: Store, id: o.Id) !void {
+        try self.db.execute("DELETE FROM tab_sources WHERE tab_id=? OR source_tab_id=?", &.{ obj(id), obj(id) });
     }
     pub fn present(self: *Store, new_tab: bool) void {
         self.palette = true;
@@ -235,6 +261,82 @@ test "new-tab palette defers creation; native reuse; MRU close; reorder and reop
     _ = try s.reopen();
     try std.testing.expectEqualStrings("https://example.test/original", o.text(try db.string("SELECT url FROM tabs WHERE id=?", &.{obj(try s.selected())})));
 }
+fn expectTabOrder(s: Store, expected: []const o.Id) !void {
+    const rows = try s.rows();
+    defer rows.deinit();
+    for (expected) |id| {
+        try std.testing.expect(try rows.next());
+        try std.testing.expectEqualStrings(o.text(id), rows.text(0));
+    }
+    try std.testing.expect(!try rows.next());
+    try std.testing.expectEqual(try s.count(), @as(usize, @intCast(try s.db.scalar("SELECT count(DISTINCT position) FROM tabs WHERE window_id=?", &.{obj(s.window)}))));
+}
+
+test "link tabs follow their source in opening order across selection changes and closes" {
+    const p = o.pool();
+    defer o.release(p);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var s = try Store.init(db, null);
+    defer s.deinit();
+    const before = try s.add(.web, null, false);
+    const source = try s.add(.web, null, true);
+    const after = try s.add(.web, null, false);
+    const first = try s.addFrom(source, a.url("https://example.test/first"), false);
+    const second = try s.addFrom(source, a.url("https://example.test/second"), false);
+    try expectTabOrder(s, &.{ before, source, first, second, after });
+    try std.testing.expectEqualStrings(o.text(source), o.text(try s.selected()));
+    try s.select(after);
+    const third = try s.addFrom(source, null, true);
+    try expectTabOrder(s, &.{ before, source, first, second, third, after });
+    try std.testing.expectEqualStrings(o.text(third), o.text(try s.selected()));
+    const nested = try s.addFrom(third, null, false);
+    const fourth = try s.addFrom(source, null, false);
+    try expectTabOrder(s, &.{ before, source, first, second, third, nested, fourth, after });
+    try s.close(fourth);
+    try s.close(second);
+    const fifth = try s.addFrom(source, null, false);
+    try expectTabOrder(s, &.{ before, source, first, third, nested, fifth, after });
+    try s.close(source);
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM tab_sources WHERE source_tab_id=?", &.{obj(source)}));
+    try expectTabOrder(s, &.{ before, first, third, nested, fifth, after });
+    const sixth = try s.addFrom(third, null, false);
+    try expectTabOrder(s, &.{ before, first, third, nested, sixth, fifth, after });
+    try std.testing.expectError(error.TabNotFound, s.addFrom(source, null, false));
+    try std.testing.expectError(error.TabNotFound, s.addFrom(null, null, false));
+    try expectTabOrder(s, &.{ before, first, third, nested, sixth, fifth, after });
+}
+
+test "manually moved tabs detach from source groups and cannot cross window insertion boundaries" {
+    const p = o.pool();
+    defer o.release(p);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var s = try Store.init(db, null);
+    defer s.deinit();
+    var other = try Store.init(db, null);
+    defer other.deinit();
+    const source = try s.add(.web, null, true);
+    const after = try s.add(.web, null, false);
+    const first = try s.addFrom(source, null, false);
+    const second = try s.addFrom(source, null, false);
+    try s.reorder(second, after);
+    const third = try s.addFrom(source, null, false);
+    try expectTabOrder(s, &.{ source, first, third, after, second });
+    const nested = try s.addFrom(first, null, false);
+    try s.move(first, &other);
+    const fourth = try s.addFrom(source, null, false);
+    try expectTabOrder(s, &.{ source, nested, third, fourth, after, second });
+    try expectTabOrder(other, &.{first});
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM tab_sources WHERE tab_id=? OR source_tab_id=?", &.{ obj(first), obj(first) }));
+    try std.testing.expectError(error.TabNotFound, s.addFrom(first, null, false));
+    const moved_child = try other.addFrom(first, null, false);
+    try expectTabOrder(other, &.{ first, moved_child });
+    try s.reorder(source, second);
+    const new_child = try s.addFrom(source, null, false);
+    try expectTabOrder(s, &.{ nested, third, fourth, after, second, source, new_child });
+}
+
 test "cross-window move preserves identity and focus; SQL search spans windows" {
     const p = o.pool();
     defer o.release(p);

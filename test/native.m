@@ -106,6 +106,25 @@ void *broder_test_context_menu(void *webValue, void *proposed, void *url, bool e
     return calls == 1 ? (__bridge_retained void *)result : NULL;
 }
 
+@interface BroderTestNavigationAction : NSObject
+@property(nonatomic, strong) NSURLRequest *request;
+@property(nonatomic) NSEventModifierFlags modifierFlags;
+@property(nonatomic) WKNavigationType navigationType;
+@end
+@implementation BroderTestNavigationAction @end
+bool broder_test_link_policy(void *webValue, void *url, NSUInteger modifiers) {
+    WKWebView *web = (__bridge WKWebView *)webValue;
+    BroderTestNavigationAction *action = [BroderTestNavigationAction new];
+    action.request = [NSURLRequest requestWithURL:(__bridge NSURL *)url];
+    action.modifierFlags = modifiers;
+    action.navigationType = WKNavigationTypeLinkActivated;
+    __block NSUInteger calls = 0;
+    __block WKNavigationActionPolicy result = WKNavigationActionPolicyAllow;
+    [web.navigationDelegate webView:web decidePolicyForNavigationAction:(id)action
+        decisionHandler:^(WKNavigationActionPolicy policy) { result = policy; calls += 1; }];
+    return calls == 1 && result == WKNavigationActionPolicyCancel;
+}
+
 // Coordinates are local to reference, never screen coordinates. Verify the real
 // hit-test target before delivering a down/up pair to the native responder.
 // Queue mouse-up first because NSButton's mouseDown runs a nested tracking loop.
@@ -202,7 +221,66 @@ void broder_test_icons_start(void *data) {
 void broder_test_icons_stop(void) { [NSURLProtocol unregisterClass:BroderIconProtocol.class]; iconFixture = nil; }
 int broder_test_icon_requests(void) { return atomic_load(&iconRequests); }
 
-extern void broder_icon_fetch_protocol(void *, void *, void (*)(void *, void *), void *);
-void broder_test_icon_fetch(void *url, void *context, void (*done)(void *, void *)) {
-    broder_icon_fetch_protocol(url,context,done,(__bridge void *)BroderIconProtocol.class);
+extern void *broder_icon_fetch_protocol(void *, void *, void (*)(void *, void *), void *);
+void *broder_test_icon_fetch(void *url, void *context, void (*done)(void *, void *)) {
+    return broder_icon_fetch_protocol(url,context,done,(__bridge void *)BroderIconProtocol.class);
+}
+
+// Real WebKit cookie stores, with bounded main-run-loop pumping for completion.
+bool broder_test_cookie_set(void *storeValue, const char *value) {
+    WKHTTPCookieStore *store = [(__bridge WKWebsiteDataStore *)storeValue httpCookieStore];
+    NSHTTPCookie *cookie = [NSHTTPCookie cookieWithProperties:@{
+        NSHTTPCookieName: @"broder_private_fixture", NSHTTPCookieValue: @(value),
+        NSHTTPCookieDomain: @"private.broder.test", NSHTTPCookiePath: @"/"
+    }];
+    __block BOOL done = NO;
+    [store setCookie:cookie completionHandler:^{ done = YES; }];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:8];
+    while (!done && deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    return done;
+}
+int broder_test_cookie_has(void *storeValue, const char *value) {
+    __block BOOL done = NO, found = NO;
+    [[(__bridge WKWebsiteDataStore *)storeValue httpCookieStore] getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+        for (NSHTTPCookie *cookie in cookies)
+            if ([cookie.name isEqualToString:@"broder_private_fixture"] && [cookie.value isEqualToString:@(value)]) found = YES;
+        done = YES;
+    }];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:8];
+    while (!done && deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    return done ? (found ? 1 : 0) : -1;
+}
+// Implements only the WKDownload messages used by the routing test.
+@interface BroderPrivateDownloadFixture : NSObject
+@property(nonatomic, strong) NSURLRequest *originalRequest;
+@property(nonatomic, weak) id delegate;
+@end
+@implementation BroderPrivateDownloadFixture
+- (void)cancel:(void (^)(NSData *))completion { completion(nil); }
+@end
+void *broder_test_private_download(void) {
+    BroderPrivateDownloadFixture *download = [BroderPrivateDownloadFixture new];
+    download.originalRequest = [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://private.broder.test/secret-download"]];
+    return (__bridge_retained void *)download;
+}
+
+void *broder_test_private_server_start(int *port) {
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/python3"];
+    task.arguments = @[@"test/fixtures/browser-server.py"];
+    NSPipe *output = [NSPipe pipe];
+    task.standardOutput = output;
+    NSError *error = nil;
+    if (![task launchAndReturnError:&error]) return NULL;
+    NSData *line = output.fileHandleForReading.availableData;
+    *port = [[[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding] intValue];
+    if (*port <= 0) { if (task.running) [task terminate]; [task waitUntilExit]; return NULL; }
+    return (__bridge_retained void *)task;
+}
+void broder_test_private_server_stop(void *value) {
+    NSTask *task = (__bridge_transfer NSTask *)value;
+    if (task.running) [task terminate];
+    [task waitUntilExit];
 }

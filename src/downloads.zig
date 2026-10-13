@@ -17,6 +17,11 @@ fn bytes(data: Id) sql.Value {
     if (count == 0) return .{ .blob = &.{} };
     return .{ .blob = o.send(data, "bytes", [*]const u8, .{})[0..count] };
 }
+pub fn discard(download: Id) void {
+    o.send(download, "setDelegate:", void, .{@as(Id, null)});
+    if (download != null) broder_download_cancel(download, null, ignoredCancellation);
+}
+fn ignoredCancellation(_: ?*anyopaque, _: Id) callconv(.c) void {}
 pub const Manager = struct {
     db: sql.Database,
     delegate: Id,
@@ -24,9 +29,9 @@ pub const Manager = struct {
     changed: ?*const fn () void = null,
     pub fn deinit(self: *Manager) void {
         for (self.items.items) |item| {
-            o.release(item.download);
-            o.release(item.id);
-            alloc.destroy(item);
+            if (item.active) discard(item.download) else o.send(item.download, "setDelegate:", void, .{@as(Id, null)});
+            item.manager = null;
+            if (!item.pending) item.destroy();
         }
         self.items.deinit(alloc);
     }
@@ -50,6 +55,9 @@ pub const Manager = struct {
         try self.items.append(alloc, item);
         o.send(download, "setDelegate:", void, .{self.delegate});
         self.notify();
+    }
+    pub fn contains(self: *Manager, download: Id) bool {
+        return self.itemFor(download) != null;
     }
     fn itemFor(self: *Manager, download: Id) ?*Item {
         for (self.items.items) |item| if (item.download == download) {
@@ -103,6 +111,9 @@ pub const Manager = struct {
     pub fn cancel(self: *Manager, id: []const u8) void {
         for (self.items.items) |item| if (item.active and std.mem.eql(u8, o.text(item.id), id)) {
             item.active = false;
+            // A retry's creation callback owns this item until it returns.
+            if (item.pending) return;
+            item.pending = true;
             broder_download_cancel(item.download, item, cancelled);
             return;
         };
@@ -115,8 +126,10 @@ pub const Manager = struct {
         const resume_data = if (q.blob(1)) |data| o.send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ data.ptr, data.len }) else null;
         if (source == null and resume_data == null) return;
         const item = try alloc.create(Item);
-        item.* = .{ .manager = self, .id = o.retain(o.string(id)), .download = null };
+        item.* = .{ .manager = self, .id = o.retain(o.string(id)), .download = null, .pending = true };
+        errdefer item.destroy();
         try self.items.append(alloc, item);
+        errdefer _ = self.items.pop();
         try self.db.execute("UPDATE downloads SET status='downloading',error=NULL WHERE id=?", &.{value(item.id)});
         broder_download_start(web, o.send(o.cls("NSURLRequest"), "requestWithURL:", Id, .{source}), resume_data, item, retried);
     }
@@ -131,17 +144,45 @@ pub const Manager = struct {
     }
     fn cancelled(ctx: ?*anyopaque, data: Id) callconv(.c) void {
         const item: *Item = @ptrCast(@alignCast(ctx.?));
-        item.manager.db.execute("UPDATE downloads SET status='cancelled',resume_data=?,error=NULL WHERE id=?", &.{ bytes(data), value(item.id) }) catch {};
-        item.manager.notify();
+        item.pending = false;
+        const manager = item.manager orelse {
+            item.destroy();
+            return;
+        };
+        manager.db.execute("UPDATE downloads SET status='cancelled',resume_data=?,error=NULL WHERE id=?", &.{ bytes(data), value(item.id) }) catch {};
+        manager.notify();
     }
     fn retried(ctx: ?*anyopaque, download: Id) callconv(.c) void {
         const item: *Item = @ptrCast(@alignCast(ctx.?));
+        item.pending = false;
+        const manager = item.manager orelse {
+            discard(download);
+            item.destroy();
+            return;
+        };
+        if (!item.active) {
+            discard(download);
+            manager.db.execute("UPDATE downloads SET status='cancelled',resume_data=NULL WHERE id=?", &.{value(item.id)}) catch {};
+            manager.notify();
+            return;
+        }
         item.download = o.retain(download);
-        o.send(download, "setDelegate:", void, .{item.manager.delegate});
-        item.manager.notify();
+        o.send(download, "setDelegate:", void, .{manager.delegate});
+        manager.notify();
     }
 };
-const Item = struct { manager: *Manager, id: Id, download: Id, active: bool = true };
+const Item = struct {
+    manager: ?*Manager,
+    id: Id,
+    download: Id,
+    active: bool = true,
+    pending: bool = false,
+    fn destroy(self: *Item) void {
+        o.release(self.download);
+        o.release(self.id);
+        alloc.destroy(self);
+    }
+};
 
 test "downloads restore as interrupted and folder is persisted as a URL" {
     const pool = o.pool();
@@ -156,4 +197,23 @@ test "downloads restore as interrupted and folder is persisted as a URL" {
     try std.testing.expectEqualStrings("completed", o.text(try db.string("SELECT status FROM downloads WHERE id='two'", &.{})));
     try db.setSetting("downloads.directory", "file:///tmp/broder%20downloads/");
     try std.testing.expectEqualStrings("/tmp/broder downloads", o.text(o.send(manager.directory(), "path", Id, .{})));
+}
+
+test "download callbacks after window storage closes discard their detached state" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const db = try sql.Database.openEphemeral();
+    var manager = Manager{ .db = db, .delegate = null };
+    const cancel_item = try alloc.create(Item);
+    cancel_item.* = .{ .manager = &manager, .id = o.retain(o.string("cancel")), .download = null, .active = false, .pending = true };
+    const retry_item = try alloc.create(Item);
+    retry_item.* = .{ .manager = &manager, .id = o.retain(o.string("retry")), .download = null, .pending = true };
+    try manager.items.append(alloc, cancel_item);
+    try manager.items.append(alloc, retry_item);
+    manager.deinit();
+    db.deinit();
+    try std.testing.expect(cancel_item.manager == null and retry_item.manager == null);
+    // These callbacks must neither query the closed database nor notify the UI.
+    Manager.cancelled(cancel_item, null);
+    Manager.retried(retry_item, null);
 }

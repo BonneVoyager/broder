@@ -85,8 +85,8 @@ packaging. Other build steps/packages can consume the `Broder.app` named path.
 Broder uses the existing **`~/Library/Application Support/Broder/Broder.sqlite`**
 and WebKit's default persistent website data store. `BRODER_PROFILE_DIRECTORY`
 selects an alternate profile. The former `Broder Zig` development profile is
-left alone. Schema version 3 is migrated to version 5 without changing the
-persisted rows; older Swift builds cannot reopen version 5.
+left alone. Older schemas migrate to version 6 without changing existing
+persisted rows. Version 6 adds tab source tracking; older builds cannot reopen it.
 
 The palette reuses native rows and controls during filtering. SQLite filters
 history through a pure Zig Unicode matcher with SIMD fast paths; no FTS index
@@ -98,6 +98,11 @@ behind it. A shared horizontal mask fades overflowing edges and leaves a small
 gap beside the sticky tab, which stays fully opaque. The typed UI API checks
 properties and handlers at compile time.
 
+Links opened in new tabs follow their source tab and earlier links opened from
+it, in opening order. A sticky selected tab returns to its natural slot before
+insertion. **Next Tab** is `⌘⇧]` or `⌃Tab`; **Previous Tab** is `⌘⇧[` or
+`⌃⇧Tab`. Both wrap around the tab list.
+
 Page context menus start with Back and Forward, disabled when unavailable.
 Link menus contain Open Link in New Tab and Open Link in New Window. Use
 **Develop → Show Web Inspector** (`⌥⌘I`) or a non-link menu's **Inspect Element**
@@ -106,6 +111,30 @@ to inspect a page in WebKit's separate inspector window.
 The Zig implementation is now the default, but full parity with the former
 Swift app is **not established**. Phone passkeys and several other features
 remain unported. See [MIGRATION.md](MIGRATION.md) for the remaining work.
+
+## Private windows
+
+**File → New Private Window** (`⇧⌘N`) opens a purple window with fresh,
+nonpersistent WebKit storage and an in-memory SQLite database. Regular windows
+continue using the existing shared profile. Private tabs, history, permissions,
+site zoom, download records, and favicon caches stay out of that profile.
+
+History, search, and reopening closed tabs work normally inside private storage.
+Links, pop-ups, and windows created from a private window inherit its mode and
+storage; moving a tab preserves its live page and login. Independently opening
+another **New Private Window** creates separate storage. Related private windows
+can find each other's tabs, just as regular windows do; other window groups
+cannot see them.
+
+Closing the last related private window releases its database, website storage,
+cache, and download manager, and cancels outstanding downloads and icon requests.
+Closing a parent first does not disrupt its children. Private windows are never
+restored after restarting. Files already downloaded remain on disk. EasyList
+installation and its enable/disable setting remain application-wide preferences.
+
+Private browsing does not hide activity from websites or the network, and does
+not promise protection against operating-system inspection. It retains Broder's
+existing browser features; the feature gaps listed in `MIGRATION.md` still apply.
 
 ## Testing without desktop interruptions
 
