@@ -16,6 +16,7 @@ void broder_block_release(void *block) { if (block) { id value = (__bridge_trans
 void broder_alert_done(void *block) { ((__bridge void (^)(void))block)(); }
 void broder_confirm_done(void *block, bool yes) { ((__bridge void (^)(BOOL))block)(yes); }
 void broder_prompt_done(void *block, void *text) { ((__bridge void (^)(NSString *))block)((__bridge NSString *)text); }
+void broder_context_menu_done(void *block, void *menu) { ((__bridge void (^)(NSMenu *))block)((__bridge NSMenu *)menu); }
 void broder_destination(void *block, void *url) { ((__bridge void (^)(NSURL *))block)((__bridge NSURL *)url); }
 void broder_permission(void *block, long decision) { ((__bridge void (^)(WKPermissionDecision))block)(decision); }
 void broder_download_cancel(void *download, void *context, void (*done)(void *, void *)) {

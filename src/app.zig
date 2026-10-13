@@ -14,6 +14,7 @@ const sql = @import("database.zig");
 const policies = @import("policies.zig");
 const adblock = @import("adblock.zig");
 const downloads = @import("downloads.zig");
+const web_inspector = @import("web_inspector.zig");
 var blocker: ?adblock.Blocker = null;
 var download_manager: ?downloads.Manager = null;
 extern "c" fn broder_permission(Id, isize) void;
@@ -29,6 +30,7 @@ extern "c" fn broder_block_release(Id) void;
 extern "c" fn broder_alert_done(Id) void;
 extern "c" fn broder_confirm_done(Id, bool) void;
 extern "c" fn broder_prompt_done(Id, Id) void;
+extern "c" fn broder_context_menu_done(Id, Id) void;
 extern "c" fn NSStringFromRect(o.Rect) Id;
 extern "c" fn NSRectFromString(Id) o.Rect;
 
@@ -44,7 +46,7 @@ const command: usize = 1 << 20;
 const shift: usize = 1 << 17;
 const option: usize = 1 << 19;
 const control: usize = 1 << 18;
-const Action = enum(isize) { new_tab, new_window, address, palette, close_tab, close_window, close_others, reopen, back, forward, reload, reload_origin, stop, history, downloads, settings, find, find_next, find_previous, zoom_in, zoom_out, zoom_reset, next_tab, previous_tab, inspector, quit };
+const Action = enum(isize) { new_tab, new_window, address, palette, close_tab, close_window, close_others, reopen, back, forward, reload, reload_origin, stop, history, downloads, settings, find, find_next, find_previous, zoom_in, zoom_out, zoom_reset, next_tab, previous_tab, inspector, profile, quit };
 const Tab = struct {
     id: Id,
     kind: model.Kind,
@@ -64,6 +66,7 @@ const Tab = struct {
         o.release(self.favicon);
         o.release(self.icon_candidates);
         if (self.web != null) {
+            web_inspector.close(self.web);
             send(self.web, "stopLoading", void, .{});
             send(self.web, "setNavigationDelegate:", void, .{@as(Id, null)});
             send(self.web, "setUIDelegate:", void, .{@as(Id, null)});
@@ -170,7 +173,9 @@ const Window = struct {
                 if (tab.kind == .web) {
                     const config = o.new("WKWebViewConfiguration");
                     defer o.release(config);
+                    _ = web_inspector.configure(send(config, "preferences", Id, .{}));
                     tab.web = send(send(o.cls("BroderWebView"), "alloc", Id, .{}), "initWithFrame:configuration:", Id, .{ o.rect(0, 0, 1180, 759), config });
+                    _ = web_inspector.configureWindow(tab.web);
                     send(tab.web, "setNavigationDelegate:", void, .{delegate});
                     send(tab.web, "setUIDelegate:", void, .{delegate});
                     send(tab.web, "setAllowsBackForwardNavigationGestures:", void, .{true});
@@ -264,7 +269,12 @@ const Window = struct {
             }
             self.updateTab(tab, i, current);
         }
-        if (self.new_tab_button == null) self.new_tab_button = self.ui_scope.button(v(self.strip_doc), .{ .title = "+", .on_click = ui.onClick(WindowAction{ .window = self, .action = Action.new_tab }, commandClicked) });
+        if (self.new_tab_button == null) {
+            const button = self.ui_scope.button(v(self.strip_doc), .{ .accessibility_label = "New Tab", .on_click = ui.onClick(WindowAction{ .window = self, .action = Action.new_tab }, commandClicked) });
+            const icon = ui.image(button.view(), .{ .symbol = "plus", .point_size = 16, .frame = o.rect(6, 7, 16, 16) });
+            send(ui.native.id(icon), "setImageScaling:", void, .{@as(usize, 3)}); // Fit the favicon-sized slot, including upscaling.
+            self.new_tab_button = button;
+        }
         self.layoutTabs();
     }
     fn updateTab(self: *Window, tab: *Tab, index: usize, current: ?*Tab) void {
@@ -1008,12 +1018,9 @@ fn perform(w: *Window, action: Action) !void {
             };
         },
         .inspector => {
-            const web = w.web();
-            if (send(web, "respondsToSelector:", bool, .{o.sel("_inspector")})) {
-                const inspector = send(web, "_inspector", Id, .{});
-                send(inspector, "show", void, .{});
-            }
+            _ = web_inspector.show(w.web());
         },
+        .profile => openProfile(),
         .quit => send(application, "terminate:", void, .{@as(Id, null)}),
     }
 }
@@ -1026,14 +1033,118 @@ fn menuItem(menu: Id, title: []const u8, action: [*:0]const u8, key: []const u8,
     o.release(item);
     return item;
 }
+
+fn contextLink(element: Id) Id {
+    if (!send(element, "respondsToSelector:", bool, .{o.sel("hitTestResult")})) return null;
+    const hit = send(element, "hitTestResult", Id, .{});
+    if (send(hit, "respondsToSelector:", bool, .{o.sel("isContentEditable")}) and send(hit, "isContentEditable", bool, .{})) return null;
+    if (!send(hit, "respondsToSelector:", bool, .{o.sel("absoluteLinkURL")})) return null;
+    return send(hit, "absoluteLinkURL", Id, .{});
+}
+
+fn isNavigationItem(item: Id) bool {
+    const tag = send(item, "tag", isize, .{});
+    const identifier = send(item, "identifier", Id, .{});
+    const action = send(item, "action", ?o.Sel, .{});
+    return tag == 9 or tag == 10 or eqText(identifier, "WKMenuItemIdentifierGoBack") or eqText(identifier, "WKMenuItemIdentifierGoForward") or action == o.sel("goBack:") or action == o.sel("goForward:");
+}
+
+fn contextMenu(_: Id, _: o.Sel, web: Id, proposed: Id, element: Id, _: Id, completion: Id) callconv(.c) void {
+    if (contextLink(element)) |url| {
+        const menu = o.new("NSMenu");
+        defer o.release(menu);
+        send(menu, "setAutoenablesItems:", void, .{false});
+        send(menu, "setAllowsContextMenuPlugIns:", void, .{false});
+        if (send(menu, "respondsToSelector:", bool, .{o.sel("setAutomaticallyInsertsWritingToolsItems:")})) send(menu, "setAutomaticallyInsertsWritingToolsItems:", void, .{false});
+        // Keep both the hit URL and the originating web view with each menu.
+        // Active windows, selected tabs, and later hit tests cannot retarget it.
+        const objects = [_]Id{ web, url };
+        const context = send(o.cls("NSArray"), "arrayWithObjects:count:", Id, .{ &objects, objects.len });
+        const tab = menuItem(menu, "Open Link in New Tab", "openLinkTab:", "", 0, 0);
+        send(tab, "setRepresentedObject:", void, .{context});
+        const window = menuItem(menu, "Open Link in New Window", "openLinkWindow:", "", 0, 0);
+        send(window, "setRepresentedObject:", void, .{context});
+        broder_context_menu_done(completion, menu);
+        return;
+    }
+    const menu = if (proposed) |value_| o.retain(value_) else o.new("NSMenu");
+    defer o.release(menu);
+    // Preserve WebKit's native items/targets, especially Inspect Element's hit
+    // node and native editing operations. Replace only its optional navigation.
+    var index = send(menu, "numberOfItems", usize, .{});
+    while (index > 0) {
+        index -= 1;
+        if (isNavigationItem(send(menu, "itemAtIndex:", Id, .{index}))) send(menu, "removeItemAtIndex:", void, .{index});
+    }
+    while (send(menu, "numberOfItems", usize, .{}) > 0 and send(send(menu, "itemAtIndex:", Id, .{@as(usize, 0)}), "isSeparatorItem", bool, .{})) send(menu, "removeItemAtIndex:", void, .{@as(usize, 0)});
+    if (send(menu, "numberOfItems", usize, .{}) > 0) send(menu, "insertItem:atIndex:", void, .{ send(o.cls("NSMenuItem"), "separatorItem", Id, .{}), @as(usize, 0) });
+    const back = send(send(o.cls("NSMenuItem"), "alloc", Id, .{}), "initWithTitle:action:keyEquivalent:", Id, .{ str("Back"), o.sel("contextBack:"), str("") });
+    defer o.release(back);
+    send(back, "setTarget:", void, .{delegate});
+    send(back, "setRepresentedObject:", void, .{web});
+    send(back, "setIdentifier:", void, .{str("WKMenuItemIdentifierGoBack")});
+    send(back, "setEnabled:", void, .{send(web, "canGoBack", bool, .{})});
+    send(menu, "insertItem:atIndex:", void, .{ back, @as(usize, 0) });
+    const forward = send(send(o.cls("NSMenuItem"), "alloc", Id, .{}), "initWithTitle:action:keyEquivalent:", Id, .{ str("Forward"), o.sel("contextForward:"), str("") });
+    defer o.release(forward);
+    send(forward, "setTarget:", void, .{delegate});
+    send(forward, "setRepresentedObject:", void, .{web});
+    send(forward, "setIdentifier:", void, .{str("WKMenuItemIdentifierGoForward")});
+    send(forward, "setEnabled:", void, .{send(web, "canGoForward", bool, .{})});
+    send(menu, "insertItem:atIndex:", void, .{ forward, @as(usize, 1) });
+    broder_context_menu_done(completion, menu);
+}
+
+fn openLinkTab(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
+    const context = send(sender, "representedObject", Id, .{});
+    const found = forWeb(send(context, "objectAtIndex:", Id, .{@as(usize, 0)})) orelse return;
+    const url = send(context, "objectAtIndex:", Id, .{@as(usize, 1)});
+    _ = found.window.store.add(.web, url, false) catch |e| {
+        report(e);
+        return;
+    };
+    found.window.sync() catch |e| report(e);
+}
+
+fn openLinkWindow(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
+    const context = send(sender, "representedObject", Id, .{});
+    _ = forWeb(send(context, "objectAtIndex:", Id, .{@as(usize, 0)})) orelse return;
+    _ = makeWindow(null, send(context, "objectAtIndex:", Id, .{@as(usize, 1)})) catch |e| report(e);
+}
+
+fn validateMenuItem(_: Id, _: o.Sel, item: Id) callconv(.c) bool {
+    const action = send(item, "action", ?o.Sel, .{});
+    if (action == o.sel("contextBack:") or action == o.sel("contextForward:")) {
+        const web = send(item, "representedObject", Id, .{});
+        if (forWeb(web) == null) return false;
+        return if (action == o.sel("contextBack:")) send(web, "canGoBack", bool, .{}) else send(web, "canGoForward", bool, .{});
+    }
+    if (action == o.sel("action:") and send(item, "tag", isize, .{}) == @backingInt(Action.inspector)) {
+        const w = active() orelse return false;
+        return web_inspector.available(w.web());
+    }
+    return true;
+}
+
+fn contextBack(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
+    const web = send(sender, "representedObject", Id, .{});
+    if (forWeb(web) != null) _ = send(web, "goBack", Id, .{});
+}
+
+fn contextForward(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
+    const web = send(sender, "representedObject", Id, .{});
+    if (forWeb(web) != null) _ = send(web, "goForward", Id, .{});
+}
+
 fn installMenu() void {
     const main = o.new("NSMenu");
     defer o.release(main);
     const groups = .{
         .{ "Broder", .{ .{ "Settings…", ",", command, Action.settings }, .{ "Quit Broder", "q", command, Action.quit } } },
         .{ "File", .{ .{ "New Tab", "t", command, Action.new_tab }, .{ "New Window", "n", command, Action.new_window }, .{ "Close Tab", "w", command, Action.close_tab }, .{ "Close Window", "w", command | shift, Action.close_window }, .{ "Close Other Tabs", "w", command | option, Action.close_others }, .{ "Reopen Closed Tab", "t", command | shift, Action.reopen } } },
-        .{ "View", .{ .{ "Command Palette", "k", command, Action.palette }, .{ "Open Location…", "l", command, Action.address }, .{ "Reload", "r", command, Action.reload }, .{ "Reload from Origin", "r", command | option, Action.reload_origin }, .{ "Stop Loading", ".", command, Action.stop }, .{ "Actual Size", "0", command, Action.zoom_reset }, .{ "Zoom In", "+", command, Action.zoom_in }, .{ "Zoom Out", "-", command, Action.zoom_out }, .{ "Web Inspector", "i", command | option, Action.inspector } } },
+        .{ "View", .{ .{ "Command Palette", "k", command, Action.palette }, .{ "Open Location…", "l", command, Action.address }, .{ "Reload", "r", command, Action.reload }, .{ "Reload from Origin", "r", command | option, Action.reload_origin }, .{ "Stop Loading", ".", command, Action.stop }, .{ "Actual Size", "0", command, Action.zoom_reset }, .{ "Zoom In", "+", command, Action.zoom_in }, .{ "Zoom Out", "-", command, Action.zoom_out } } },
         .{ "History", .{ .{ "Back", "[", command, Action.back }, .{ "Forward", "]", command, Action.forward }, .{ "History", "y", command, Action.history }, .{ "Downloads", "l", command | option, Action.downloads } } },
+        .{ "Develop", .{ .{ "Show Web Inspector", "i", command | option, Action.inspector }, .{ "Show Profile Folder", "", @as(usize, 0), Action.profile } } },
         .{ "Window", .{ .{ "Next Tab", "\t", control, Action.next_tab }, .{ "Previous Tab", "\t", control | shift, Action.previous_tab } } },
     };
     inline for (groups) |group| {
@@ -1484,6 +1595,9 @@ fn privacySettings(_: *Window, _: ui.Button) void {
     _ = send(send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{}), "openURL:", bool, .{a.url("x-apple.systempreferences:com.apple.preference.security")});
 }
 fn showProfile(_: *Window, _: ui.Button) void {
+    openProfile();
+}
+fn openProfile() void {
     const path = profileDirectory();
     _ = send(send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{}), "openURL:", bool, .{send(o.cls("NSURL"), "fileURLWithPath:", Id, .{path})});
 }
@@ -1624,8 +1738,12 @@ fn createWeb(_: Id, _: o.Sel, web: Id, configuration: Id, action: Id, _: Id) cal
         return null;
     };
     for (found.window.tabs.items) |tab| if (eq(tab.id, id)) {
+        web_inspector.close(tab.web);
         o.release(tab.web);
+        _ = web_inspector.configure(send(configuration, "preferences", Id, .{}));
         tab.web = send(send(o.cls("BroderWebView"), "alloc", Id, .{}), "initWithFrame:configuration:", Id, .{ native_ui.bounds(found.window.content), configuration });
+        _ = web_inspector.configureWindow(tab.web);
+        send(tab.web, "setInspectable:", void, .{true});
         send(tab.web, "setNavigationDelegate:", void, .{delegate});
         send(tab.web, "setUIDelegate:", void, .{delegate});
         _ = action;
@@ -1785,6 +1903,12 @@ pub fn register() void {
     o.objc_registerClassPair(web);
     const d = o.objc_allocateClassPair(o.cls("NSObject"), "BroderDelegate", 0);
     o.method(d, "application:openURLs:", &openURLs, "v@:@@");
+    o.method(d, "_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:", &contextMenu, "v@:@@@@@?");
+    o.method(d, "openLinkTab:", &openLinkTab, "v@:@");
+    o.method(d, "openLinkWindow:", &openLinkWindow, "v@:@");
+    o.method(d, "contextBack:", &contextBack, "v@:@");
+    o.method(d, "contextForward:", &contextForward, "v@:@");
+    o.method(d, "validateMenuItem:", &validateMenuItem, "B@:@");
     inline for (.{
         .{ "applicationDidFinishLaunching:", &started, "v@:@" },                                                                    .{ "applicationShouldTerminate:", &shouldTerminate, "Q@:@" },                                              .{ "applicationShouldHandleReopen:hasVisibleWindows:", &reopened, "B@:@B" },
         .{ "action:", &actionCallback, "v@:@" },                                                                                    .{ "selectNumber:", &numberCallback, "v@:@" },                                                             .{ "noop:", &noop, "v@:@" },
@@ -2090,7 +2214,195 @@ test "AppKit window palette and live WebKit tab identity" {
     try std.testing.expectEqualStrings("about:blank", o.text(w.selected().?.url));
     send(delegate, "application:openURLs:", void, .{ application, incoming });
     try std.testing.expectEqual(count_before + 2, w.tabs.items.len);
+    try testWebMenus(w);
     try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn broder_test_context_menu(Id, Id, Id, bool) Id;
+extern "c" fn broder_test_inspector_guard_ready() bool;
+extern "c" fn broder_test_inspector_presentation_attempted() bool;
+
+fn testJavaScript(web: Id, script: []const u8) !Id {
+    var evaluation = Evaluation{};
+    broder_evaluate(web, str(script), &evaluation, evaluated);
+    const deadline = model.now() + 8;
+    while (!evaluation.done and model.now() < deadline) pump();
+    try std.testing.expect(evaluation.done and !evaluation.failed);
+    return evaluation.result;
+}
+
+fn testNavigationMenu(web: Id, back: bool, forward: bool) !Id {
+    try std.testing.expectEqual(back, send(web, "canGoBack", bool, .{}));
+    try std.testing.expectEqual(forward, send(web, "canGoForward", bool, .{}));
+    const menu = broder_test_context_menu(web, null, null, false);
+    errdefer o.release(menu);
+    try std.testing.expect(menu != null);
+    // Auto-validation must not re-enable unavailable navigation commands.
+    send(menu, "update", void, .{});
+    try std.testing.expectEqual(@as(usize, 2), send(menu, "numberOfItems", usize, .{}));
+    const first = send(menu, "itemAtIndex:", Id, .{@as(usize, 0)});
+    const second = send(menu, "itemAtIndex:", Id, .{@as(usize, 1)});
+    try std.testing.expectEqualStrings("Back", o.text(send(first, "title", Id, .{})));
+    try std.testing.expectEqualStrings("Forward", o.text(send(second, "title", Id, .{})));
+    try std.testing.expectEqual(back, send(first, "isEnabled", bool, .{}));
+    try std.testing.expectEqual(forward, send(second, "isEnabled", bool, .{}));
+    return menu;
+}
+
+fn testWebMenus(w: *Window) !void {
+    _ = try w.store.add(.web, null, true);
+    try w.sync();
+    const tab = w.selected().?;
+    const web = tab.web;
+    const empty = try testNavigationMenu(web, false, false);
+    o.release(empty);
+
+    const plus = ui.native.id(w.new_tab_button.?);
+    const plus_image = send(send(plus, "subviews", Id, .{}), "firstObject", Id, .{});
+    try std.testing.expectEqual(o.Size{ .width = 16, .height = 16 }, native_ui.bounds(plus_image).size);
+    try std.testing.expectEqual(native_ui.bounds(ui.native.id(tab.cell.?.icon)).size, native_ui.bounds(plus_image).size);
+    try std.testing.expectEqualStrings("New Tab", o.text(send(plus, "accessibilityLabel", Id, .{})));
+    _ = send(plus, "scrollRectToVisible:", bool, .{native_ui.bounds(plus)});
+    try testClick(plus);
+    try std.testing.expect(w.input != null and w.store.new_tab);
+    w.dismissPalette();
+
+    // Localized titles, tags, and identifiers must not leave duplicate native
+    // navigation. Keep editing and Inspect Element objects/targets untouched.
+    const proposed = o.new("NSMenu");
+    defer o.release(proposed);
+    _ = menuItem(proposed, "Weiter", "noop:", "", 0, 10);
+    const old_back = menuItem(proposed, "Zurück", "noop:", "", 0, 0);
+    send(old_back, "setIdentifier:", void, .{str("WKMenuItemIdentifierGoBack")});
+    send(proposed, "addItem:", void, .{send(o.cls("NSMenuItem"), "separatorItem", Id, .{})});
+    const copy = menuItem(proposed, "Copy", "copy:", "", 0, 8);
+    send(copy, "setTarget:", void, .{web});
+    const inspect = menuItem(proposed, "Inspect Element", "inspectElement:", "", 0, 0);
+    send(inspect, "setIdentifier:", void, .{str("WKMenuItemIdentifierInspectElement")});
+    send(inspect, "setTarget:", void, .{web});
+    const clicked_node = str("native hit-test node");
+    send(inspect, "setRepresentedObject:", void, .{clicked_node});
+    const page = broder_test_context_menu(web, proposed, null, false);
+    defer o.release(page);
+    try std.testing.expectEqual(@as(usize, 5), send(page, "numberOfItems", usize, .{}));
+    try std.testing.expect(send(page, "itemAtIndex:", Id, .{@as(usize, 3)}) == copy);
+    try std.testing.expect(send(page, "itemAtIndex:", Id, .{@as(usize, 4)}) == inspect);
+    try std.testing.expect(send(inspect, "target", Id, .{}) == web);
+    try std.testing.expect(send(inspect, "action", o.Sel, .{}) == o.sel("inspectElement:"));
+    try std.testing.expect(send(inspect, "representedObject", Id, .{}) == clicked_node);
+
+    const link = broder_test_context_menu(web, proposed, a.url("about:blank#clicked-link"), false);
+    defer o.release(link);
+    try std.testing.expectEqual(@as(usize, 2), send(link, "numberOfItems", usize, .{}));
+    try std.testing.expectEqualStrings("Open Link in New Tab", o.text(send(send(link, "itemAtIndex:", Id, .{@as(usize, 0)}), "title", Id, .{})));
+    try std.testing.expectEqualStrings("Open Link in New Window", o.text(send(send(link, "itemAtIndex:", Id, .{@as(usize, 1)}), "title", Id, .{})));
+    try std.testing.expect(!send(link, "allowsContextMenuPlugIns", bool, .{}));
+    const later_link = broder_test_context_menu(web, null, a.url("about:blank#other-link"), false);
+    defer o.release(later_link);
+    const before_tabs = w.tabs.items.len;
+    send(link, "performActionForItemAtIndex:", void, .{@as(usize, 0)});
+    try std.testing.expectEqual(before_tabs + 1, w.tabs.items.len);
+    try std.testing.expect(w.selected() == tab);
+    try std.testing.expectEqualStrings("about:blank#clicked-link", o.text(w.tabs.items[w.tabs.items.len - 1].url));
+    const before_windows = windows.items.len;
+    send(link, "performActionForItemAtIndex:", void, .{@as(usize, 1)});
+    try std.testing.expectEqual(before_windows + 1, windows.items.len);
+    const new_window = windows.items[windows.items.len - 1];
+    try std.testing.expectEqualStrings("about:blank#clicked-link", o.text(new_window.selected().?.url));
+    const other_window_link = broder_test_context_menu(new_window.web(), null, a.url("about:blank#owning-window"), false);
+    defer o.release(other_window_link);
+    send(other_window_link, "performActionForItemAtIndex:", void, .{@as(usize, 0)});
+    try std.testing.expectEqual(@as(usize, 2), new_window.tabs.items.len);
+    try std.testing.expectEqualStrings("about:blank#owning-window", o.text(new_window.tabs.items[1].url));
+    try std.testing.expectEqual(before_tabs + 1, w.tabs.items.len);
+    send(new_window.native, "performClose:", void, .{@as(Id, null)});
+    const editable = broder_test_context_menu(web, proposed, a.url("https://broder.test/editable-link"), true);
+    defer o.release(editable);
+    try std.testing.expectEqual(@as(usize, 5), send(editable, "numberOfItems", usize, .{}));
+    try std.testing.expect(send(editable, "itemAtIndex:", Id, .{@as(usize, 3)}) == copy);
+
+    // Real document navigations exercise WebKit's back/forward list and its
+    // native navigation actions without depending on any external website.
+    const manager = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const directory = send(send(manager, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(manager, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(manager, "removeItemAtURL:error:", bool, .{ directory, @as(Id, null) });
+    const one = send(directory, "URLByAppendingPathComponent:", Id, .{str("one.html")});
+    const two = send(directory, "URLByAppendingPathComponent:", Id, .{str("two.html")});
+    const three = send(directory, "URLByAppendingPathComponent:", Id, .{str("three.html")});
+    for ([_]Id{ one, two, three }) |url| {
+        const html = str("<!doctype html><title>Context menu fixture</title><h1 id=target>Inspect this element</h1>");
+        try std.testing.expect(send(html, "writeToURL:atomically:encoding:error:", bool, .{ url, true, @as(usize, 4), @as(Id, null) }));
+        _ = send(web, "loadFileURL:allowingReadAccessToURL:", Id, .{ url, directory });
+        try waitForPath(web, o.text(send(url, "path", Id, .{})));
+    }
+    const last = try testNavigationMenu(web, true, false);
+    defer o.release(last);
+    send(last, "performActionForItemAtIndex:", void, .{@as(usize, 0)});
+    try waitForPath(web, o.text(send(two, "path", Id, .{})));
+    const middle = try testNavigationMenu(web, true, true);
+    defer o.release(middle);
+    send(middle, "performActionForItemAtIndex:", void, .{@as(usize, 0)});
+    try waitForPath(web, o.text(send(one, "path", Id, .{})));
+    const first = try testNavigationMenu(web, false, true);
+    defer o.release(first);
+    send(first, "performActionForItemAtIndex:", void, .{@as(usize, 1)});
+    try waitForPath(web, o.text(send(two, "path", Id, .{})));
+
+    const develop = send(send(send(application, "mainMenu", Id, .{}), "itemWithTitle:", Id, .{str("Develop")}), "submenu", Id, .{});
+    try std.testing.expect(develop != null);
+    const inspector_item = send(develop, "itemAtIndex:", Id, .{@as(usize, 0)});
+    try std.testing.expectEqualStrings("Show Web Inspector", o.text(send(inspector_item, "title", Id, .{})));
+    try std.testing.expectEqualStrings("i", o.text(send(inspector_item, "keyEquivalent", Id, .{})));
+    try std.testing.expectEqual(command | option, send(inspector_item, "keyEquivalentModifierMask", usize, .{}));
+    try perform(w, .settings);
+    send(develop, "update", void, .{});
+    try std.testing.expect(!send(inspector_item, "isEnabled", bool, .{}));
+    try w.store.select(tab.id);
+    try w.sync();
+    send(develop, "update", void, .{});
+    try std.testing.expect(send(inspector_item, "isEnabled", bool, .{}));
+    const preferences = send(send(web, "configuration", Id, .{}), "preferences", Id, .{});
+    try std.testing.expect(send(preferences, "_developerExtrasEnabled", bool, .{}));
+    const viewport = native_ui.bounds(web);
+    const time_origin = try testJavaScript(web, "String(performance.timeOrigin)");
+    defer o.release(time_origin);
+    // Refuse to exercise show unless the native window suppression is active.
+    try std.testing.expect(broder_test_inspector_guard_ready());
+    const inspector = o.retain(web_inspector.get(web));
+    defer o.release(inspector);
+    try std.testing.expect(inspector != null);
+    try std.testing.expect(try testShortcut(w, "i", command | option, 34));
+    var frontend: Id = null;
+    const inspected = model.now() + 12;
+    while (model.now() < inspected) {
+        frontend = send(inspector, "extensionHostWebView", Id, .{});
+        if (frontend != null and send(frontend, "window", Id, .{}) != null and eqText(send(send(frontend, "URL", Id, .{}), "lastPathComponent", Id, .{}), "Main.html") and !send(frontend, "isLoading", bool, .{}) and send(inspector, "isConnected", bool, .{})) break;
+        pump();
+    }
+    try std.testing.expect(frontend != null and send(inspector, "isConnected", bool, .{}));
+    try std.testing.expectEqualStrings("Main.html", o.text(send(send(frontend, "URL", Id, .{}), "lastPathComponent", Id, .{})));
+    try std.testing.expect(send(frontend, "window", Id, .{}) != null and send(frontend, "window", Id, .{}) != w.native);
+    try std.testing.expect(broder_test_inspector_presentation_attempted());
+    try std.testing.expectEqual(viewport, native_ui.bounds(web));
+    try std.testing.expect(send(web, "window", Id, .{}) == w.native);
+    const after_origin = try testJavaScript(web, "String(performance.timeOrigin)");
+    defer o.release(after_origin);
+    try std.testing.expect(eq(time_origin, after_origin));
+    try std.testing.expect(broder_test_desktop_isolated());
+    try w.store.close(tab.id);
+    try w.sync();
+    const closed = model.now() + 8;
+    while (send(inspector, "isConnected", bool, .{}) and model.now() < closed) pump();
+    try std.testing.expect(!send(inspector, "isConnected", bool, .{}));
+    try std.testing.expect(!send(inspector, "isVisible", bool, .{}));
+}
+
+fn waitForPath(web: Id, path: []const u8) !void {
+    const deadline = model.now() + 8;
+    while ((!eqText(send(send(web, "URL", Id, .{}), "path", Id, .{}), path) or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings(path, o.text(send(send(web, "URL", Id, .{}), "path", Id, .{})));
+    try std.testing.expect(!send(web, "isLoading", bool, .{}));
 }
 
 fn snapshot(w: *Window, path: []const u8) !void {

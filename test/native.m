@@ -1,10 +1,24 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
+#import <WebKit/WebKit.h>
 
 static BOOL hiddenTests;
 static BOOL presentationGuardInstalled;
 static NSUInteger unexpectedWindowOrders;
+static BOOL inspectorGuardInstalled;
+static NSUInteger inspectorPresentationAttempts;
 static void (*originalOrderWindow)(id, SEL, NSWindowOrderingMode, NSInteger);
+static void (*originalInspectorOrderWindow)(id, SEL, NSWindowOrderingMode, NSInteger);
+static void hiddenInspectorFront(id window, SEL command, id sender) {
+    inspectorPresentationAttempts += 1;
+}
+static void hiddenInspectorOrder(id window, SEL command, NSWindowOrderingMode order, NSInteger relativeTo) {
+    if (order != NSWindowOut) {
+        inspectorPresentationAttempts += 1;
+        return;
+    }
+    originalInspectorOrderWindow(window, command, order, relativeTo);
+}
 static void hiddenOrderWindow(id window, SEL command, NSWindowOrderingMode order, NSInteger relativeTo) {
     if (order != NSWindowOut) {
         // Fail verification without ever exposing a stray test window to the user.
@@ -22,7 +36,21 @@ void broder_test_prepare(void *windowClass, bool hidden) {
     Method method = class_getInstanceMethod(cls, selector);
     originalOrderWindow = (void *)method_getImplementation(method);
     presentationGuardInstalled = class_addMethod(cls, selector, (IMP)hiddenOrderWindow, method_getTypeEncoding(method));
+    // The real inspector frontend still loads and connects; only presenting
+    // its separate native window is suppressed in the test process.
+    Class inspector = NSClassFromString(@"_WKInspectorWindow");
+    if (!inspector) return;
+    Method order = class_getInstanceMethod(inspector, selector);
+    originalInspectorOrderWindow = (void *)method_getImplementation(order);
+    BOOL orderGuard = class_addMethod(inspector, selector, (IMP)hiddenInspectorOrder, method_getTypeEncoding(order));
+    SEL frontSelector = @selector(makeKeyAndOrderFront:);
+    Method front = class_getInstanceMethod(inspector, frontSelector);
+    BOOL frontGuard = class_addMethod(inspector, frontSelector, (IMP)hiddenInspectorFront, method_getTypeEncoding(front));
+    inspectorGuardInstalled = orderGuard && frontGuard;
 }
+
+bool broder_test_inspector_guard_ready(void) { return !hiddenTests || inspectorGuardInstalled; }
+bool broder_test_inspector_presentation_attempted(void) { return !hiddenTests || inspectorPresentationAttempts > 0; }
 
 bool broder_test_desktop_isolated(void) {
     if (!hiddenTests) return true;
@@ -31,6 +59,35 @@ bool broder_test_desktop_isolated(void) {
         if (window.visible || window.keyWindow || window.mainWindow) return false;
     }
     return true;
+}
+
+// Exercise the registered WebKit delegate selector and its actual block ABI
+// without asking NSMenu to enter a desktop popup/tracking loop.
+@interface BroderTestHitResult : NSObject
+@property(nonatomic, strong) NSURL *absoluteLinkURL;
+@property(nonatomic) BOOL isContentEditable;
+@end
+@implementation BroderTestHitResult @end
+@interface BroderTestContextElement : NSObject
+@property(nonatomic, strong) BroderTestHitResult *hitTestResult;
+@end
+@implementation BroderTestContextElement @end
+@protocol BroderTestContextDelegate
+- (void)_webView:(WKWebView *)web getContextMenuFromProposedMenu:(NSMenu *)proposed
+    forElement:(id)element userInfo:(id)info completionHandler:(void (^)(NSMenu *))completion;
+@end
+void *broder_test_context_menu(void *webValue, void *proposed, void *url, bool editable) {
+    WKWebView *web = (__bridge WKWebView *)webValue;
+    BroderTestContextElement *element = [BroderTestContextElement new];
+    element.hitTestResult = [BroderTestHitResult new];
+    element.hitTestResult.absoluteLinkURL = (__bridge NSURL *)url;
+    element.hitTestResult.isContentEditable = editable;
+    __block NSMenu *result;
+    __block NSUInteger calls = 0;
+    [(id<BroderTestContextDelegate>)web.UIDelegate _webView:web
+        getContextMenuFromProposedMenu:(__bridge NSMenu *)proposed forElement:element userInfo:nil
+        completionHandler:^(NSMenu *menu) { result = menu; calls += 1; }];
+    return calls == 1 ? (__bridge_retained void *)result : NULL;
 }
 
 // Coordinates are local to reference, never screen coordinates. Verify the real
