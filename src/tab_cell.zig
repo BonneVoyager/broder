@@ -67,7 +67,7 @@ pub const Cell = struct {
         const root = ui.native.view(n.view("BroderUIHoverHost", o.rect(0, 5, 234, 30)));
         n.add(ui.native.id(parent), ui.native.id(root));
         o.release(ui.native.id(root));
-        const button = scope.button(root, .{ .frame = o.rect(0, 0, 234, 30), .on_click = ui.onClick(context, select), .alignment = .left });
+        const button = ui.native.button(scope, root, "BroderTabButton", .{ .frame = o.rect(0, 0, 234, 30), .on_click = ui.onClick(context, select), .alignment = .left });
         const icon = ui.image(button.view(), .{ .symbol = symbol, .frame = o.rect(10, 7, 16, 16) });
         const close_button = scope.button(root, .{ .frame = o.rect(8, 0, 20, 30), .on_click = ui.onClick(context, close), .accessibility_label = "Close Tab" });
         _ = ui.image(close_button.view(), .{ .symbol = "xmark", .point_size = 11, .frame = o.rect(3, 7, 14, 16) });
@@ -124,14 +124,17 @@ pub const Cell = struct {
         self.root.remove();
     }
     pub fn layout(self: *Cell, viewport: o.Rect) void {
+        self.layoutDragging(viewport, false);
+    }
+    pub fn layoutDragging(self: *Cell, viewport: o.Rect, dragging: bool) void {
         const natural = naturalX(self.index orelse return);
-        const x = if (self.selected orelse false)
+        const x = if (!dragging and (self.selected orelse false))
             std.math.clamp(natural, viewport.origin.x + inset, @max(viewport.origin.x + inset, viewport.origin.x + viewport.size.width - width - inset))
         else
             natural;
         const frame = o.rect(x, 5, width, 30);
         if (!std.meta.eql(self.root.frame(), frame)) self.root.setFrame(frame);
-        self.sticky = (self.selected orelse false) and x != natural;
+        self.sticky = !dragging and (self.selected orelse false) and x != natural;
     }
     pub fn update(self: *Cell, index: usize, title: []const u8, selected: bool, image: o.Id, symbol: []const u8) void {
         if (self.index != index) {

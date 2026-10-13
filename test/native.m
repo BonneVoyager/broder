@@ -284,3 +284,92 @@ void broder_test_private_server_stop(void *value) {
     if (task.running) [task terminate];
     [task waitUntilExit];
 }
+
+// Drag destinations are exercised with real NSPasteboard/NSDraggingItem objects.
+// Only the window-server session is replaced, keeping tests desktop-isolated.
+@interface BroderTestDrag : NSObject
+@property(strong) NSPasteboard *draggingPasteboard;
+@property(strong) id draggingSource;
+@property NSPoint draggingLocation;
+@property NSDragOperation draggingSourceOperationMask;
+@property NSInteger numberOfValidItemsForDrop;
+@property NSDraggingFormation draggingFormation;
+@property(strong) NSMutableArray<NSDraggingItem *> *items;
+@end
+@implementation BroderTestDrag
+- (void)enumerateDraggingItemsWithOptions:(NSDraggingItemEnumerationOptions)options forView:(NSView *)view
+    classes:(NSArray<Class> *)classes searchOptions:(NSDictionary *)search usingBlock:(void (^)(NSDraggingItem *, NSInteger, BOOL *))block {
+    BOOL stop = NO;
+    for (NSUInteger i = 0; i < self.items.count && !stop; i++) block(self.items[i], i, &stop);
+}
+@end
+
+void *broder_test_drag_create(void *stripValue, void *sourceValue, void *filesValue, double x) {
+    NSView *strip = (__bridge NSView *)stripValue;
+    NSButton *source = (__bridge NSButton *)sourceValue;
+    NSArray *files = (__bridge NSArray *)filesValue;
+    BroderTestDrag *drag = [BroderTestDrag new];
+    drag.draggingPasteboard = [NSPasteboard pasteboardWithUniqueName];
+    drag.draggingLocation = [strip convertPoint:NSMakePoint(x, 20) toView:nil];
+    drag.draggingSource = source;
+    drag.draggingSourceOperationMask = source ? NSDragOperationMove : NSDragOperationCopy;
+    drag.items = [NSMutableArray array];
+    if (source) {
+        [drag.draggingPasteboard setString:[source valueForKey:@"tabIdentifier"] forType:@"org.libred.broder.tab"];
+    } else {
+        [drag.draggingPasteboard writeObjects:files];
+        for (NSURL *url in files) [drag.items addObject:[[NSDraggingItem alloc] initWithPasteboardWriter:url]];
+    }
+    return (__bridge_retained void *)drag;
+}
+void broder_test_drag_dispose(void *value) {
+    BroderTestDrag *drag = (__bridge_transfer BroderTestDrag *)value;
+    [drag.draggingPasteboard releaseGlobally];
+}
+bool broder_test_drag_images(void *value) {
+    BroderTestDrag *drag = (__bridge BroderTestDrag *)value;
+    for (NSDraggingItem *item in drag.items) {
+        if (item.draggingFrame.size.width != 234 || item.draggingFrame.size.height != 30 || !item.imageComponents.count) return false;
+    }
+    return drag.items.count > 0;
+}
+
+@interface BroderTestDragSession : NSObject
+@property BOOL animatesToStartingPositionsOnCancelOrFail;
+@end
+@implementation BroderTestDragSession @end
+static NSUInteger tabDragStarts;
+static id captureTabDrag(id source, SEL selector, NSArray *items, NSEvent *event, id sessionSource) {
+    NSDraggingItem *item = items.firstObject;
+    if (sessionSource == source && items.count == 1 && item.imageComponents.count &&
+        [item.item stringForType:@"org.libred.broder.tab"].length) tabDragStarts++;
+    [(id<NSDraggingSource>)source draggingSession:nil willBeginAtPoint:NSZeroPoint];
+    return [BroderTestDragSession new];
+}
+void broder_test_tab_drag_end(void *value, bool dropped) {
+    [(__bridge id<NSDraggingSource>)value draggingSession:nil endedAtPoint:NSZeroPoint
+        operation:dropped ? NSDragOperationMove : NSDragOperationNone];
+}
+bool broder_test_tab_drag_start(void *value) {
+    NSButton *button = (__bridge NSButton *)value;
+    Class original = object_getClass(button);
+    Class testClass = NSClassFromString(@"BroderTestTabButton");
+    if (!testClass) {
+        testClass = objc_allocateClassPair(original, "BroderTestTabButton", 0);
+        SEL selector = @selector(beginDraggingSessionWithItems:event:source:);
+        class_addMethod(testClass, selector, (IMP)captureTabDrag, method_getTypeEncoding(class_getInstanceMethod(original, selector)));
+        objc_registerClassPair(testClass);
+    }
+    object_setClass(button, testClass);
+    NSPoint point = [button convertPoint:NSMakePoint(80, 15) toView:nil];
+    NSEvent *down = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:point modifierFlags:0 timestamp:0
+        windowNumber:button.window.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];
+    point.x += 20;
+    NSEvent *drag = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged location:point modifierFlags:0 timestamp:0.01
+        windowNumber:button.window.windowNumber context:nil eventNumber:2 clickCount:1 pressure:1];
+    NSUInteger before = tabDragStarts;
+    [NSApp postEvent:drag atStart:YES];
+    [button mouseDown:down];
+    object_setClass(button, original);
+    return tabDragStarts == before + 1 && broder_test_desktop_isolated();
+}

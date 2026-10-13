@@ -18,6 +18,8 @@ const downloads = @import("downloads.zig");
 const web_inspector = @import("web_inspector.zig");
 var blocker: ?adblock.Blocker = null;
 var download_manager: ?downloads.Manager = null;
+extern "c" fn broder_tab_drag_bind(Id, Id, Id) void;
+extern "c" fn broder_tab_drag_indicator(Id, f64, bool) void;
 extern "c" fn broder_permission(Id, isize) void;
 const Id = o.Id;
 const send = o.send;
@@ -132,6 +134,8 @@ const Window = struct {
     strip: Id,
     strip_doc: Id,
     strip_tabs: Id,
+    tab_drag_active: bool = false,
+    tab_drop_slot: usize = 0,
     strip_fades: tab_strip.Fades,
     new_tab_button: ?ui.Button = null,
     content: Id,
@@ -335,6 +339,7 @@ const Window = struct {
                 send(ui.native.id(tab.cell.?.button), "setMenu:", void, .{menu});
                 o.release(menu);
             }
+            broder_tab_drag_bind(ui.native.id(tab.cell.?.button), self.strip_doc, tab.id);
             self.updateTab(tab, i, current);
             const cell = ui.native.id(tab.cell.?.root);
             const parent = if (tab == current) self.strip_doc else self.strip_tabs;
@@ -380,7 +385,7 @@ const Window = struct {
         if (!std.meta.eql(v(self.strip_doc).frame(), frame)) native_ui.frame(self.strip_doc, frame);
         if (!std.meta.eql(v(self.strip_tabs).frame(), frame)) native_ui.frame(self.strip_tabs, frame);
         const viewport = native_ui.bounds(send(self.strip, "contentView", Id, .{}));
-        for (self.tabs.items) |tab| if (tab.cell) |*cell| cell.layout(viewport);
+        for (self.tabs.items) |tab| if (tab.cell) |*cell| cell.layoutDragging(viewport, self.tab_drag_active);
         self.updateTabFades(viewport);
     }
     fn updateTabFades(self: *Window, viewport: o.Rect) void {
@@ -1099,7 +1104,7 @@ fn makeWindowMode(existing: Id, url: Id, create_initial: bool, mode: Window.Mode
         native_ui.background(root, privateColor(0.20), 0);
         break :blk bar;
     } else native_ui.material(root, o.rect(0, 0, 1180, 40), 3, false);
-    const doc = native_ui.view("BroderView", o.rect(0, 0, 1000, 40));
+    const doc = native_ui.view("BroderTabStrip", o.rect(0, 0, 1000, 40));
     const strip = ui.native.id(ui.scroll(v(root), v(doc), .{ .frame = o.rect(82, 0, 1086, 40), .axis = .none }));
     o.release(doc);
     const tabs = native_ui.view("BroderView", native_ui.bounds(doc));
@@ -1484,13 +1489,84 @@ fn rootResize(self: Id, _: o.Sel, _: o.Size) callconv(.c) void {
         w.layout();
     };
 }
+fn windowForStrip(strip: Id) ?*Window {
+    for (windows.items) |w| if (!w.closed and w.strip_doc == strip) return w;
+    return null;
+}
+export fn broder_tab_drag_begin(strip: Id, id: Id) void {
+    const w = windowForStrip(strip) orelse return;
+    // A selected tab can be pinned far from its list position. Reveal its real
+    // slot before the destination switches to the unpinned, ordered strip.
+    for (w.tabs.items) |tab| if (eq(tab.id, id)) {
+        const cell = tab.cell orelse return;
+        if (cell.sticky) {
+            const scroll = ui.Scroll{ .node = v(w.strip) };
+            const viewport = native_ui.bounds(send(w.strip, "contentView", Id, .{}));
+            const natural = tab_cell.naturalX(cell.index.?);
+            scroll.scrollTo(.{ .x = if (natural < viewport.origin.x) natural - tab_cell.inset else natural + tab_cell.width + tab_cell.inset - viewport.size.width });
+        }
+        return;
+    };
+}
+export fn broder_tab_drag_hover(strip: Id, source: Id, pointer_x: f64, autoscroll: bool) void {
+    const w = windowForStrip(strip) orelse return;
+    w.tab_drag_active = true;
+    w.layoutTabs();
+    const clip = send(w.strip, "contentView", Id, .{});
+    var viewport = native_ui.bounds(clip);
+    var x = pointer_x;
+    if (autoscroll) {
+        const local = x - viewport.origin.x;
+        const delta: f64 = if (local < 32) -18 else if (local > viewport.size.width - 32) 18 else 0;
+        const next = std.math.clamp(viewport.origin.x + delta, 0, @max(0, native_ui.bounds(strip).size.width - viewport.size.width));
+        (ui.Scroll{ .node = v(w.strip) }).scrollTo(.{ .x = next });
+        x += next - viewport.origin.x;
+        viewport = native_ui.bounds(clip);
+    }
+    w.tab_drop_slot = tab_strip.insertionSlot(x, w.tabs.items.len);
+    var changes_position = true;
+    for (w.tabs.items, 0..) |tab, i| {
+        if (eq(tab.id, source)) {
+            // Either boundary next to the source produces the same final order.
+            changes_position = w.tab_drop_slot != i and w.tab_drop_slot != i + 1;
+            break;
+        }
+    }
+    const marker = tab_cell.naturalX(w.tab_drop_slot) - 2.5;
+    broder_tab_drag_indicator(strip, std.math.clamp(marker, viewport.origin.x + 1.5, viewport.origin.x + viewport.size.width - 1.5), changes_position);
+}
+export fn broder_tab_drag_exit(strip: Id) void {
+    const w = windowForStrip(strip) orelse return;
+    if (!w.tab_drag_active) return;
+    w.tab_drag_active = false;
+    w.layoutTabs();
+}
+fn commitTabDrop(w: *Window, id: Id, files: Id) !void {
+    if (id != null) {
+        try w.store.dropTab(id, w.tab_drop_slot);
+    } else {
+        if (send(files, "count", usize, .{}) == 0) return error.NoFiles;
+        try w.store.dropFiles(files, w.tab_drop_slot);
+        w.dismissPalette();
+    }
+    w.tab_drag_active = false;
+    try w.sync();
+}
+export fn broder_tab_drag_drop(strip: Id, id: Id, files: Id) bool {
+    const w = windowForStrip(strip) orelse return false;
+    commitTabDrop(w, id, files) catch |err| {
+        report(err);
+        return false;
+    };
+    return true;
+}
 fn tabStripScrolled(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
     const clip = send(notification, "object", Id, .{});
     for (windows.items) |w| {
         if (w.closed or send(w.strip, "contentView", Id, .{}) != clip) continue;
         // Scrolling only moves the selected cell; other cells keep their list positions.
         for (w.tabs.items) |tab| if (tab.cell) |*cell| {
-            if (cell.selected orelse false) cell.layout(native_ui.bounds(clip));
+            if (cell.selected orelse false) cell.layoutDragging(native_ui.bounds(clip), w.tab_drag_active);
         };
         w.updateTabFades(native_ui.bounds(clip));
         return;
@@ -1679,8 +1755,23 @@ fn didStart(_: Id, _: o.Sel, web: Id, _: Id) callconv(.c) void {
         found.tab.icon_candidates = null;
     }
 }
-fn responsePolicy(_: Id, _: o.Sel, _: Id, response: Id, handler: Id) callconv(.c) void {
-    broder_policy(handler, if (send(response, "canShowMIMEType", bool, .{})) 1 else 2);
+fn responsePolicy(_: Id, _: o.Sel, web: Id, response: Id, handler: Id) callconv(.c) void {
+    const can_show = send(response, "canShowMIMEType", bool, .{});
+    const url = send(send(response, "response", Id, .{}), "URL", Id, .{});
+    if (!can_show and send(url, "isFileURL", bool, .{})) {
+        // A dropped local document must not turn into a second downloaded copy.
+        broder_policy(handler, 0);
+        if (send(response, "isForMainFrame", bool, .{})) {
+            _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(
+                "<!doctype html><meta name=viewport content='width=device-width'><title>Cannot preview this file</title>" ++
+                    "<style>:root{color-scheme:light dark}body{font:16px system-ui;max-width:38em;margin:12vh auto;padding:24px}" ++
+                    "h1{font-size:24px}p{line-height:1.6}</style><h1>Cannot preview this file</h1>" ++
+                    "<p>This file format cannot be displayed in the browser. Open the original file in a compatible application.</p>",
+            ), url });
+        }
+        return;
+    }
+    broder_policy(handler, if (can_show) 1 else 2);
 }
 fn managerForDownload(download: Id) ?*downloads.Manager {
     for (windows.items) |w| {
@@ -2523,6 +2614,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try testWebMenus(w);
     try testStickyTabs();
     try testTabInsertion();
+    try testTabDragging();
     try testPrivateWindows(w);
     try testTabSelectionPreviews();
     try std.testing.expect(broder_test_desktop_isolated());
@@ -3461,4 +3553,157 @@ fn testPrivateDownload(w: *Window, regular: sql.Database) !void {
     send(w.native, "performClose:", void, .{@as(Id, null)});
     // Closing private storage forgets the record but never deletes saved files.
     try std.testing.expect(send(files, "fileExistsAtPath:", bool, .{send(saved, "path", Id, .{})}));
+}
+
+extern "c" fn broder_test_drag_create(Id, Id, Id, f64) Id;
+extern "c" fn broder_test_drag_dispose(Id) void;
+extern "c" fn broder_test_drag_images(Id) bool;
+extern "c" fn broder_test_tab_drag_start(Id) bool;
+extern "c" fn broder_test_tab_drag_end(Id, bool) void;
+
+fn testTabDragging() !void {
+    const w = try makeWindowWithInitial(null, null, false);
+    defer send(w.native, "performClose:", void, .{@as(Id, null)});
+    for (0..8) |_| _ = try w.store.add(.web, null, false);
+    try w.sync();
+    const first = w.tabs.items[0];
+    const second = w.tabs.items[1];
+    const third = w.tabs.items[2];
+    const button = ui.native.id(first.cell.?.button);
+    const web = first.web;
+    const cell = ui.native.id(first.cell.?.root);
+    const indicator = send(w.strip_doc, "insertion", Id, .{});
+    try std.testing.expect(broder_test_tab_drag_start(button));
+    try std.testing.expect(w.input == null and w.selected() == first);
+    try std.testing.expect(send(cell, "isHidden", bool, .{}));
+    // Both sides of the source are no-op drop slots, including the first tab.
+    for ([_]f64{ 50, 200 }) |x| {
+        const unchanged = broder_test_drag_create(w.strip_doc, button, null, x);
+        defer broder_test_drag_dispose(unchanged);
+        try std.testing.expectEqual(@as(usize, 16), send(w.strip_doc, "draggingUpdated:", usize, .{unchanged}));
+        try std.testing.expect(send(indicator, "isHidden", bool, .{}));
+    }
+    const moving = broder_test_drag_create(w.strip_doc, button, null, tab_cell.naturalX(3) - 5);
+    defer broder_test_drag_dispose(moving);
+    try std.testing.expectEqual(@as(usize, 16), send(w.strip_doc, "draggingEntered:", usize, .{moving}));
+    try std.testing.expectEqual(@as(usize, 3), w.tab_drop_slot);
+    try std.testing.expect(!send(indicator, "isHidden", bool, .{}));
+    try std.testing.expect(send(w.strip_doc, "prepareForDragOperation:", bool, .{moving}));
+    try std.testing.expect(send(w.strip_doc, "performDragOperation:", bool, .{moving}));
+    try std.testing.expect(w.tabs.items[0] == second and w.tabs.items[1] == third and w.tabs.items[2] == first);
+    try std.testing.expect(w.selected() == first and first.web == web and ui.native.id(first.cell.?.button) == button);
+    try std.testing.expect(!w.tab_drag_active and send(indicator, "isHidden", bool, .{}));
+    try std.testing.expect(send(cell, "isHidden", bool, .{}));
+    broder_test_tab_drag_end(button, true);
+    try std.testing.expect(!send(cell, "isHidden", bool, .{}));
+    // Cancelling and foreign-window drops cannot change either window's order.
+    try std.testing.expect(broder_test_tab_drag_start(button));
+    const cancelled = broder_test_drag_create(w.strip_doc, button, null, 30);
+    defer broder_test_drag_dispose(cancelled);
+    _ = send(w.strip_doc, "draggingEntered:", usize, .{cancelled});
+    send(w.strip_doc, "draggingExited:", void, .{cancelled});
+    try std.testing.expect(w.tabs.items[2] == first and !w.tab_drag_active);
+    try std.testing.expect(send(indicator, "isHidden", bool, .{}));
+    try std.testing.expect(send(cell, "isHidden", bool, .{})); // Still dragging outside.
+    // Re-entering at either side of the source clears a previously visible marker.
+    for ([_]f64{ 50, 200 }) |offset| {
+        _ = send(w.strip_doc, "draggingEntered:", usize, .{cancelled});
+        try std.testing.expect(!send(indicator, "isHidden", bool, .{}));
+        const unchanged = broder_test_drag_create(w.strip_doc, button, null, tab_cell.naturalX(2) + offset);
+        defer broder_test_drag_dispose(unchanged);
+        _ = send(w.strip_doc, "draggingUpdated:", usize, .{unchanged});
+        try std.testing.expect(send(indicator, "isHidden", bool, .{}));
+        try std.testing.expect(send(w.strip_doc, "performDragOperation:", bool, .{unchanged}));
+        try std.testing.expect(w.tabs.items[2] == first and send(cell, "isHidden", bool, .{}));
+    }
+    broder_test_tab_drag_end(button, false);
+    try std.testing.expect(!send(cell, "isHidden", bool, .{}));
+    const other = try makeWindowWithInitial(null, null, false);
+    defer send(other.native, "performClose:", void, .{@as(Id, null)});
+    try std.testing.expectEqual(@as(usize, 0), send(other.strip_doc, "draggingEntered:", usize, .{moving}));
+    try std.testing.expect(!send(other.strip_doc, "performDragOperation:", bool, .{moving}));
+    try std.testing.expectEqual(@as(usize, 0), other.tabs.items.len);
+    // Both ends of a long strip remain reachable, even with a sticky selection.
+    const scroll = ui.Scroll{ .node = v(w.strip) };
+    scroll.scrollTo(.{ .x = 700 });
+    const edge = broder_test_drag_create(w.strip_doc, button, null, 702);
+    defer broder_test_drag_dispose(edge);
+    const before = scroll.position().x;
+    _ = send(w.strip_doc, "draggingUpdated:", usize, .{edge});
+    try std.testing.expect(scroll.position().x < before and !first.cell.?.sticky);
+    send(w.strip_doc, "draggingExited:", void, .{edge});
+    scroll.scrollTo(.{});
+    const right_edge = broder_test_drag_create(w.strip_doc, button, null, native_ui.bounds(w.strip).size.width - 2);
+    defer broder_test_drag_dispose(right_edge);
+    _ = send(w.strip_doc, "draggingUpdated:", usize, .{right_edge});
+    try std.testing.expect(scroll.position().x > 0);
+    send(w.strip_doc, "draggingExited:", void, .{right_edge});
+    scroll.scrollTo(.{});
+    // Files use Foundation URLs and real WebKit loads, including relative assets.
+    const manager = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const directory = send(send(manager, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(manager, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(manager, "removeItemAtURL:error:", bool, .{ directory, @as(Id, null) });
+    const html = send(directory, "URLByAppendingPathComponent:", Id, .{str("Café # 100%.html")});
+    const text = send(directory, "URLByAppendingPathComponent:", Id, .{str("notes.txt")});
+    const script = send(directory, "URLByAppendingPathComponent:", Id, .{str("asset.js")});
+    try std.testing.expect(send(str("document.body.dataset.loaded = 'relative asset';"), "writeToURL:atomically:encoding:error:", bool, .{ script, true, @as(usize, 4), @as(Id, null) }));
+    try std.testing.expect(send(str("<!doctype html><title>Dropped file</title><body><h1>Local document</h1><script src=asset.js></script>"), "writeToURL:atomically:encoding:error:", bool, .{ html, true, @as(usize, 4), @as(Id, null) }));
+    try std.testing.expect(send(str("Dropped plain text"), "writeToURL:atomically:encoding:error:", bool, .{ text, true, @as(usize, 4), @as(Id, null) }));
+    const urls = [_]Id{ html, text };
+    const files = send(o.cls("NSArray"), "arrayWithObjects:count:", Id, .{ &urls, @as(usize, urls.len) });
+    const incoming = broder_test_drag_create(w.strip_doc, null, files, tab_cell.naturalX(1) - 5);
+    defer broder_test_drag_dispose(incoming);
+    const count = w.tabs.items.len;
+    try std.testing.expectEqual(@as(usize, 1), send(w.strip_doc, "draggingEntered:", usize, .{incoming}));
+    try std.testing.expectEqual(@as(usize, 2), send(incoming, "numberOfValidItemsForDrop", usize, .{}));
+    send(w.strip_doc, "updateDraggingItemsForDrag:", void, .{incoming});
+    try std.testing.expect(broder_test_drag_images(incoming));
+    try tabSnapshot(w, "light", "file-drop-insertion");
+    try std.testing.expect(send(w.strip_doc, "performDragOperation:", bool, .{incoming}));
+    try std.testing.expectEqual(count + 2, w.tabs.items.len);
+    try std.testing.expect(w.tabs.items[0] == second and w.tabs.items[3] == third and w.tabs.items[4] == first);
+    const file_tab = w.tabs.items[1];
+    try std.testing.expect(w.selected() == file_tab);
+    try std.testing.expectEqualStrings(a.absolute(html), o.text(file_tab.url));
+    try std.testing.expectEqualStrings(a.absolute(text), o.text(w.tabs.items[2].url));
+    try waitForPath(file_tab.web, o.text(send(html, "path", Id, .{})));
+    const loaded = try testJavaScript(file_tab.web, "document.body.dataset.loaded");
+    defer o.release(loaded);
+    try std.testing.expectEqualStrings("relative asset", o.text(loaded));
+    try waitForPath(w.tabs.items[2].web, o.text(send(text, "path", Id, .{})));
+    const plain = try testJavaScript(w.tabs.items[2].web, "document.body.innerText.trim()");
+    defer o.release(plain);
+    try std.testing.expectEqualStrings("Dropped plain text", o.text(plain));
+    // Unknown binary formats get an explanation at the file URL, never a download.
+    const binary = send(directory, "URLByAppendingPathComponent:", Id, .{str("archive.zip")});
+    const bytes = [_]u8{ 0x50, 0x4b, 3, 4, 0, 0, 0, 0, 0, 0, 0xff };
+    const data = send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ &bytes, @as(usize, bytes.len) });
+    try std.testing.expect(send(data, "writeToURL:atomically:", bool, .{ binary, true }));
+    const unsupported_files = send(o.cls("NSArray"), "arrayWithObject:", Id, .{binary});
+    const unsupported = broder_test_drag_create(other.strip_doc, null, unsupported_files, 30);
+    defer broder_test_drag_dispose(unsupported);
+    try std.testing.expect(send(other.strip_doc, "performDragOperation:", bool, .{unsupported}));
+    const unsupported_web = other.selected().?.web;
+    const deadline = model.now() + 8;
+    while (!eqText(send(unsupported_web, "title", Id, .{}), "Cannot preview this file") and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings("Cannot preview this file", o.text(send(unsupported_web, "title", Id, .{})));
+    try std.testing.expectEqualStrings(a.absolute(binary), a.absolute(send(unsupported_web, "URL", Id, .{})));
+    // Missing files and directories do not manufacture empty tabs.
+    const invalid_urls = [_]Id{ directory, send(directory, "URLByAppendingPathComponent:", Id, .{str("missing.html")}) };
+    const invalid_files = send(o.cls("NSArray"), "arrayWithObjects:count:", Id, .{ &invalid_urls, @as(usize, 2) });
+    const invalid = broder_test_drag_create(w.strip_doc, null, invalid_files, 20);
+    defer broder_test_drag_dispose(invalid);
+    try std.testing.expectEqual(@as(usize, 0), send(w.strip_doc, "draggingEntered:", usize, .{invalid}));
+    try std.testing.expect(!send(w.strip_doc, "performDragOperation:", bool, .{invalid}));
+    try std.testing.expectEqual(count + 2, w.tabs.items.len);
+    // Existing click behavior and close-button indexing survive a drag/reorder.
+    try testClick(button);
+    try std.testing.expect(w.selected() == first);
+    try testClick(button);
+    try std.testing.expect(w.input != null);
+    w.dismissPalette();
+    try testClick(ui.native.id(first.cell.?.close));
+    try std.testing.expectEqual(count + 1, w.tabs.items.len);
+    try std.testing.expect(broder_test_desktop_isolated());
 }

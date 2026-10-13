@@ -103,6 +103,19 @@ it, in opening order. A sticky selected tab returns to its natural slot before
 insertion. **Next Tab** is `⌘⇧]` or `⌃Tab`; **Previous Tab** is `⌘⇧[` or
 `⌃⇧Tab`. Both wrap around the tab list.
 
+Drag a tab within its window to reorder it without reloading its page. The tab
+strip marks the insertion position and scrolls at either edge while dragging;
+releasing outside the strip or pressing Escape cancels the move. Tab order is
+saved automatically.
+
+Drop files from Finder onto the tab strip to open them at a specific position.
+Files appear as tab-shaped previews during the drag; multiple files open as
+adjacent tabs in their drag order, with the first selected. Pages load directly
+from `file://` URLs, with access to their containing folder for relative assets.
+Directories and missing or unreadable files are skipped. Formats WebKit cannot
+display show an explanation instead of downloading a duplicate. File uploads
+inside web pages keep their usual behavior.
+
 Page context menus start with Back and Forward, disabled when unavailable.
 Link menus contain Open Link in New Tab and Open Link in New Window. Use
 **Develop → Show Web Inspector** (`⌥⌘I`) or a non-link menu's **Inspect Element**

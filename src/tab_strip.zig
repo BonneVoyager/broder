@@ -7,6 +7,26 @@ pub const fade_width: f64 = 24;
 pub const sticky_gap: f64 = 4;
 pub const Edge = struct { position: f64, fade: f64 };
 
+/// The midpoint of each cell divides its before/after drop targets.
+pub fn insertionSlot(x: f64, count: usize) usize {
+    const cell = @import("tab_cell.zig");
+    if (!std.math.isFinite(x) or x < cell.inset + cell.width / 2) return 0;
+    const slot = @floor((x - cell.inset - cell.width / 2) / cell.stride) + 1;
+    return @intFromFloat(@min(slot, @as(f64, @floatFromInt(count))));
+}
+
+test "tab insertion uses cell midpoints and clamps both ends" {
+    const cell = @import("tab_cell.zig");
+    try std.testing.expectEqual(@as(usize, 0), insertionSlot(-100, 4));
+    for (0..4) |i| {
+        const middle = cell.naturalX(i) + cell.width / 2;
+        try std.testing.expectEqual(i, insertionSlot(middle - 1, 4));
+        try std.testing.expectEqual(i + 1, insertionSlot(middle, 4));
+    }
+    try std.testing.expectEqual(@as(usize, 4), insertionSlot(10000, 4));
+    try std.testing.expectEqual(@as(usize, 0), insertionSlot(10000, 0));
+}
+
 pub const Fades = struct {
     layer: o.Id, // Borrowed from the background view's layer mask.
     previous: ?Geometry = null,

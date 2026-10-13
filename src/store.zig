@@ -175,6 +175,49 @@ pub const Store = struct {
         try self.db.execute("UPDATE tabs SET position=? WHERE id=? AND window_id=?", &.{ .{ .integer = to }, obj(id), obj(self.window) });
         try self.db.exec("COMMIT");
     }
+    /// Drop slots are boundaries in the original list, including after its last tab.
+    /// Resolve by ordinal rather than persisted position: closing tabs leaves gaps.
+    pub fn dropTab(self: Store, id: o.Id, slot: usize) !void {
+        const rows_ = try self.rows();
+        defer rows_.deinit();
+        var ids: std.ArrayList(o.Id) = .empty;
+        defer ids.deinit(std.heap.c_allocator);
+        var from: ?usize = null;
+        while (try rows_.next()) {
+            const item = o.string(rows_.text(0));
+            if (std.mem.eql(u8, o.text(item), o.text(id))) from = ids.items.len;
+            try ids.append(std.heap.c_allocator, item);
+        }
+        const source = from orelse return error.TabNotFound;
+        const boundary = @min(slot, ids.items.len);
+        const destination = boundary - @intFromBool(source < boundary);
+        try self.reorder(id, ids.items[destination]);
+    }
+    /// Commit a multi-file drop as one change, preserving pasteboard order.
+    pub fn dropFiles(self: *Store, urls: o.Id, slot: usize) !void {
+        const count_ = o.send(urls, "count", usize, .{});
+        if (count_ == 0) return;
+        try self.db.exec("BEGIN IMMEDIATE");
+        errdefer self.db.exec("ROLLBACK") catch {};
+        const boundary = @min(slot, try self.count());
+        const position = if (boundary < try self.count())
+            try self.db.scalar("SELECT position FROM tabs WHERE window_id=? ORDER BY position LIMIT 1 OFFSET ?", &.{ obj(self.window), .{ .integer = @intCast(boundary) } })
+        else
+            try self.db.scalar("SELECT COALESCE(MAX(position),-1)+1 FROM tabs WHERE window_id=?", &.{obj(self.window)});
+        try self.db.execute("UPDATE tabs SET position=position+? WHERE window_id=? AND position>=?", &.{ .{ .integer = @intCast(count_) }, obj(self.window), .{ .integer = position } });
+        var first: o.Id = null;
+        for (0..count_) |i| {
+            const url_ = o.send(urls, "objectAtIndex:", o.Id, .{i});
+            if (!o.send(url_, "isFileURL", bool, .{})) return error.InvalidFileURL;
+            const id = uuid();
+            if (first == null) first = id;
+            try self.db.execute("INSERT INTO tabs(id,window_id,position,kind,url,title) VALUES (?,?,?,'web',?,?)", &.{ obj(id), obj(self.window), .{ .integer = position + @as(i64, @intCast(i)) }, t(a.absolute(url_)), obj(o.send(url_, "lastPathComponent", o.Id, .{})) });
+        }
+        try self.selectRow(first);
+        try self.db.exec("COMMIT");
+        self.palette = false;
+        self.new_tab = false;
+    }
     fn detachSource(self: Store, id: o.Id) !void {
         try self.db.execute("DELETE FROM tab_sources WHERE tab_id=? OR source_tab_id=?", &.{ obj(id), obj(id) });
     }
@@ -528,4 +571,48 @@ test "a complete recent result set skips the full history scan" {
     try std.testing.expectEqual(@as(usize, 14), count);
     // 256 recent visits plus tabs/commands; never all 10,000 visits.
     try std.testing.expect(matcher.test_calls - calls < 300);
+}
+
+test "drop boundaries preserve selection and identities across gaps; file batches are atomic" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var store = try Store.init(db, null);
+    defer store.deinit();
+    const first = try store.add(.web, a.url("about:blank#first"), true);
+    const removed = try store.add(.web, null, false);
+    const middle = try store.addFrom(first, a.url("about:blank#middle"), false);
+    const last = try store.add(.web, a.url("about:blank#last"), false);
+    try store.close(removed);
+    try store.dropTab(first, 3);
+    var rows_ = try store.rows();
+    try std.testing.expect(try rows_.next());
+    try std.testing.expectEqualStrings(o.text(middle), rows_.text(0));
+    try std.testing.expect(try rows_.next());
+    try std.testing.expectEqualStrings(o.text(last), rows_.text(0));
+    try std.testing.expect(try rows_.next());
+    try std.testing.expectEqualStrings(o.text(first), rows_.text(0));
+    rows_.deinit();
+    try std.testing.expectEqualStrings(o.text(first), o.text(try store.selected()));
+    try store.dropTab(first, 0);
+    try store.dropTab(first, 1); // Same slot on either side is a no-op.
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM tab_sources", &.{}));
+    const urls = [_]o.Id{ a.resolve("/tmp/Café # 100%.html"), a.resolve("/tmp/next.txt") };
+    const files = o.send(o.cls("NSArray"), "arrayWithObjects:count:", o.Id, .{ &urls, @as(usize, 2) });
+    try store.dropFiles(files, 1);
+    rows_ = try store.rows();
+    defer rows_.deinit();
+    const expected = [_][]const u8{ "about:blank#first", a.absolute(urls[0]), a.absolute(urls[1]), "about:blank#middle", "about:blank#last" };
+    for (expected, 0..) |url_, i| {
+        try std.testing.expect(try rows_.next());
+        try std.testing.expectEqualStrings(url_, rows_.text(2));
+        if (i == 1) try std.testing.expectEqualStrings(rows_.text(0), o.text(try store.selected()));
+    }
+    try std.testing.expect(!try rows_.next());
+    const bad = [_]o.Id{ urls[0], a.url("https://example.test/") };
+    const invalid = o.send(o.cls("NSArray"), "arrayWithObjects:count:", o.Id, .{ &bad, @as(usize, 2) });
+    try std.testing.expectError(error.InvalidFileURL, store.dropFiles(invalid, 0));
+    try std.testing.expectEqual(@as(usize, 5), try store.count());
+    try std.testing.expectError(error.TabNotFound, store.dropTab(o.string("foreign-tab"), 0));
 }

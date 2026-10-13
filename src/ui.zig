@@ -227,6 +227,10 @@ pub const Image = struct {
 /// Escape hatch for native window/WebKit integration. The caller vouches for class and lifetime.
 /// Application control construction should use the typed constructors instead.
 pub const native = struct {
+    /// Typed properties and scoped handlers for an application NSButton subclass.
+    pub fn button(scope: *Scope, parent: View, class: [:0]const u8, options: anytype) Button {
+        return scope.buttonClass(parent, class, options);
+    }
     pub fn view(value: Id) View {
         return .{ .handle = value orelse @panic("Expected a live native view") };
     }
@@ -319,8 +323,11 @@ pub const Scope = struct {
         self.handle = null;
     }
     pub fn button(self: *Scope, parent: View, options: anytype) Button {
+        return self.buttonClass(parent, "BroderButton", options);
+    }
+    fn buttonClass(self: *Scope, parent: View, class: [:0]const u8, options: anytype) Button {
         const p = properties(Button.Properties, options, &.{"on_click"});
-        const value = send(o.cls("BroderButton"), "buttonWithTitle:target:action:", Id, .{ str(p.title), @as(Id, null), @as(?o.Sel, null) });
+        const value = send(o.cls(class), "buttonWithTitle:target:action:", Id, .{ str(p.title), @as(Id, null), @as(?o.Sel, null) });
         n.frame(value, p.frame);
         send(value, "setTag:", void, .{p.tag});
         send(value, "setBordered:", void, .{p.bordered});
