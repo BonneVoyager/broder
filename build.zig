@@ -1,0 +1,140 @@
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = optimizeOption(b);
+    const strip = b.option(bool, "strip", "Omit debug information (faster optimized builds; reduced crash diagnostics)") orelse false;
+    const llvm = b.option(bool, "llvm", "Use LLVM code generation (false is experimental on macOS ARM64)");
+    const sdk = std.mem.trim(u8, b.run(&.{ "xcrun", "--sdk", "macosx", "--show-sdk-path" }), "\r\n ");
+
+    const app = b.addExecutable(.{ .name = "broder", .root_module = nativeModule(b, target, optimize, sdk, "src/main.zig") });
+    app.root_module.strip = strip;
+    app.use_llvm = llvm;
+    const bundle = addBundle(b, app);
+    b.getInstallStep().dependOn(&bundle.install.step);
+    b.step("bundle", "Build the cached signed Broder.app artifact without installing").dependOn(&bundle.sign.step);
+    const executable = b.addInstallArtifact(app, .{});
+    b.step("exe", "Build just the executable in zig-out/bin").dependOn(&executable.step);
+
+    const run = b.addSystemCommand(&.{ "open", bundle.destination });
+    run.setCwd(b.path("."));
+    run.step.dependOn(&bundle.install.step);
+    b.step("run", "Install and open Broder.app").dependOn(&run.step);
+    const tests = b.addTest(.{ .root_module = nativeModule(b, target, optimize, sdk, "src/tests.zig") });
+    tests.root_module.strip = strip;
+    tests.use_llvm = llvm;
+    tests.root_module.addCSourceFile(.{ .file = b.path("test/native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+    const run_tests = b.addRunArtifact(tests);
+    if (b.option(bool, "visible-tests", "Show test windows on the desktop (default: hidden)") orelse false) {
+        run_tests.setEnvironmentVariable("BRODER_VISIBLE_TESTS", "1");
+        run_tests.has_side_effects = true;
+    } else run_tests.removeEnvironmentVariable("BRODER_VISIBLE_TESTS");
+    if (b.option([]const u8, "snapshot", "Save a native test-window PNG")) |path| {
+        run_tests.setEnvironmentVariable("BRODER_SNAPSHOT", path);
+        run_tests.has_side_effects = true;
+    }
+    if (b.option(bool, "palette-benchmark", "Measure live palette filtering and drawing") orelse false) {
+        run_tests.setEnvironmentVariable("BRODER_PALETTE_BENCHMARK", "1");
+        run_tests.has_side_effects = true;
+    }
+    const test_step = b.step("test", "Run hidden native, UI API, and signed installer tests");
+    test_step.dependOn(&run_tests.step);
+    const api_checks = b.addSystemCommand(&.{ "python3", "test/test_ui_compile.py" });
+    api_checks.setCwd(b.path("."));
+    api_checks.setEnvironmentVariable("ZIG", b.graph.zig_exe);
+    test_step.dependOn(&api_checks.step);
+    const installer_checks = b.addSystemCommand(&.{ "python3", "test/test_bundle.py" });
+    installer_checks.addFileArg(bundle.packager.getEmittedBin());
+    installer_checks.setCwd(b.path("."));
+    test_step.dependOn(&installer_checks.step);
+    // Without requesting an emitted binary, this checks semantics without LLVM code generation.
+    const check = b.addExecutable(.{ .name = "broder-check", .root_module = app.root_module });
+    check.use_llvm = llvm;
+    b.step("check", "Check the application without generating a binary").dependOn(&check.step);
+}
+
+fn optimizeOption(b: *std.Build) std.builtin.Optimize {
+    return b.option(std.builtin.Optimize, "optimize", "Optimization mode (default: fast; use debug for development)") orelse switch (b.graph.release_mode) {
+        .off, .any, .fast => .fast,
+        .safe => .safe,
+        .small => .small,
+    };
+}
+
+fn nativeModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize, sdk: []const u8, source: []const u8) *std.Build.Module {
+    const m = b.createModule(.{ .root_source_file = b.path(source), .target = target, .optimize = optimize, .link_libc = true });
+    m.addSystemIncludePath(.{ .cwd_relative = b.fmt("{s}/usr/include", .{sdk}) });
+    m.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/usr/lib", .{sdk}) });
+    m.addFrameworkPath(.{ .cwd_relative = b.fmt("{s}/System/Library/Frameworks", .{sdk}) });
+    m.linkFramework("AppKit", .{});
+    m.linkFramework("Foundation", .{});
+    m.linkFramework("WebKit", .{});
+    m.linkFramework("QuartzCore", .{});
+    m.linkFramework("CoreGraphics", .{});
+    m.linkFramework("ImageIO", .{});
+    m.linkSystemLibrary("objc", .{});
+    m.linkSystemLibrary("sqlite3", .{});
+    m.addCSourceFile(.{ .file = b.path("src/blocks.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+    m.addCSourceFile(.{ .file = b.path("src/ui_callbacks.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+    m.addCSourceFile(.{ .file = b.path("src/favicon_bridge.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+    return m;
+}
+
+const Bundle = struct {
+    artifact: std.Build.LazyPath,
+    sign: *std.Build.Step.Run,
+    install: *std.Build.Step.Run,
+    packager: *std.Build.Step.Compile,
+    destination: []const u8,
+};
+
+fn addBundle(b: *std.Build, app: *std.Build.Step.Compile) Bundle {
+    const env = &b.graph.environ_map;
+    const default_path = b.pathJoin(&.{ env.get("HOME") orelse @panic("HOME is required for the default app location"), "Applications", "Broder.app" });
+    const destination = b.option([]const u8, "bundle-dir", "Installed app path (default: ~/Applications/Broder.app)") orelse env.get("BRODER_BUNDLE_DIRECTORY") orelse default_path;
+    const identity = b.option([]const u8, "sign-identity", "Signing identity; '-' for ad hoc (default: kbdcmd-dev if available)") orelse env.get("SIGN_IDENTITY") orelse defaultIdentity(b);
+    const packager = b.addExecutable(.{
+        .name = "broder-package",
+        .root_module = b.createModule(.{ .root_source_file = b.path("build/package.zig"), .target = b.graph.host, .optimize = .fast, .link_libc = true }),
+    });
+    const files = b.addWriteFiles();
+    _ = files.addCopyFile(app.getEmittedBin(), "Contents/MacOS/Broder");
+    _ = files.addCopyFile(b.path("resources/Info.plist"), "Contents/Info.plist");
+    _ = files.addCopyFile(b.path("resources/AppIcon.icns"), "Contents/Resources/AppIcon.icns");
+    _ = files.addCopyFile(b.path("src/unicode/LICENSE.txt"), "Contents/Resources/Unicode-LICENSE.txt");
+    _ = files.add("Contents/PkgInfo", "APPL????");
+
+    const sign = b.addRunArtifact(packager);
+    sign.setEnvironmentVariable("PROVISIONING_PROFILE", env.get("PROVISIONING_PROFILE") orelse "");
+    sign.addArg("sign");
+    sign.addDirectoryArg(files.getDirectory());
+    sign.addFileArg(b.path("resources/Broder.entitlements"));
+    sign.addArg(identity);
+    const artifact = sign.addOutputDirectoryArg("Broder.app");
+    sign.addFileArg(.{ .cwd_relative = "/usr/bin/codesign" });
+    b.addNamedLazyPath("Broder.app", artifact);
+
+    const install = b.addRunArtifact(packager);
+    install.setCwd(b.path("."));
+    install.addArg("publish");
+    install.addDirectoryArg(artifact);
+    install.addArg(destination);
+    install.addFileArg(.{ .cwd_relative = "/usr/bin/codesign" });
+    // The destination is outside the build cache and can be changed independently.
+    install.has_side_effects = true;
+    return .{ .artifact = artifact, .sign = sign, .install = install, .packager = packager, .destination = destination };
+}
+
+fn defaultIdentity(b: *std.Build) []const u8 {
+    // Resolve to the certificate hash so replacing the development certificate
+    // invalidates the signed artifact, even when its display name stays the same.
+    const output = b.run(&.{ "/usr/bin/security", "find-identity", "-v", "-p", "codesigning" });
+    var lines = std.mem.splitScalar(u8, output, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.indexOf(u8, line, "\"kbdcmd-dev\"") == null) continue;
+        var fields = std.mem.tokenizeAny(u8, line, " \t");
+        _ = fields.next();
+        return fields.next() orelse "-";
+    }
+    return "-";
+}
