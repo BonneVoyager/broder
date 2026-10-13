@@ -1,0 +1,5 @@
+.zig-cache/
+zig-out/
+benchmarks/results/
+__pycache__/
+*.pyc

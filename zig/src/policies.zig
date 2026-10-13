@@ -1,0 +1,69 @@
+const std = @import("std");
+const o = @import("objc.zig");
+const a = @import("address.zig");
+const sql = @import("database.zig");
+pub const Kind = enum { location, microphone, camera };
+pub const Decision = enum { ask, allow, block };
+pub fn get(db: sql.Database, kind: Kind, origin: ?[]const u8) !Decision {
+    if (origin) |site| {
+        const saved = try db.string("SELECT decision FROM permission_overrides WHERE origin=? AND kind=?", &.{ .{ .text = site }, .{ .text = @tagName(kind) } });
+        if (saved != null) if (std.meta.stringToEnum(Decision, o.text(saved))) |decision| return decision;
+    }
+    var key: [64]u8 = undefined;
+    const saved = try db.setting(try std.fmt.bufPrint(&key, "permission.{s}", .{@tagName(kind)}));
+    return std.meta.stringToEnum(Decision, o.text(saved)) orelse .ask;
+}
+pub fn set(db: sql.Database, kind: Kind, origin: ?[]const u8, decision: Decision) !void {
+    if (origin) |site| {
+        try db.exec("BEGIN IMMEDIATE");
+        errdefer db.exec("ROLLBACK") catch {};
+        try db.execute("INSERT OR IGNORE INTO permission_sites(origin) VALUES (?)", &.{.{ .text = site }});
+        try db.execute("INSERT INTO permission_overrides(origin,kind,decision) VALUES (?,?,?) ON CONFLICT(origin,kind) DO UPDATE SET decision=excluded.decision", &.{ .{ .text = site }, .{ .text = @tagName(kind) }, .{ .text = @tagName(decision) } });
+        try db.exec("COMMIT");
+    } else {
+        var key: [64]u8 = undefined;
+        try db.setSetting(try std.fmt.bufPrint(&key, "permission.{s}", .{@tagName(kind)}), @tagName(decision));
+    }
+}
+pub fn requestDecision(db: sql.Database, kinds: []const Kind, url: o.Id) !Decision {
+    if (!a.secure(url)) return .block;
+    const origin = a.origin(url) orelse return .block;
+    try db.execute("INSERT OR IGNORE INTO permission_sites(origin) VALUES (?)", &.{.{ .text = o.text(origin) }});
+    var result: Decision = .allow;
+    for (kinds) |kind| {
+        const decision = try get(db, kind, o.text(origin));
+        if (decision == .block) return .block;
+        if (decision == .ask) result = .ask;
+    }
+    return result;
+}
+pub fn remove(db: sql.Database, origin: []const u8) !void {
+    try db.execute("DELETE FROM permission_sites WHERE origin=?", &.{.{ .text = origin }});
+}
+
+test "permissions persist and site decisions override defaults including ask" {
+    const p = o.pool();
+    defer o.release(p);
+    const db = try sql.Database.open(":memory:");
+    defer db.deinit();
+    try std.testing.expectEqual(Decision.ask, try get(db, .camera, null));
+    try set(db, .camera, null, .block);
+    try set(db, .camera, "https://example.test", .allow);
+    try set(db, .microphone, "https://example.test", .ask);
+    try std.testing.expectEqual(Decision.allow, try get(db, .camera, "https://example.test"));
+    try std.testing.expectEqual(Decision.block, try get(db, .camera, "https://other.test"));
+    try std.testing.expectEqual(Decision.ask, try requestDecision(db, &.{ .camera, .microphone }, a.url("https://example.test/a")));
+    try set(db, .microphone, "https://example.test", .block);
+    try std.testing.expectEqual(Decision.block, try requestDecision(db, &.{ .camera, .microphone }, a.url("https://example.test")));
+    try remove(db, "https://example.test");
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM permission_overrides", &.{}));
+}
+test "insecure origins cannot inherit an allow default" {
+    const p = o.pool();
+    defer o.release(p);
+    const db = try sql.Database.open(":memory:");
+    defer db.deinit();
+    try set(db, .location, null, .allow);
+    try std.testing.expectEqual(Decision.block, try requestDecision(db, &.{.location}, a.url("http://example.test")));
+    try std.testing.expectEqual(Decision.allow, try requestDecision(db, &.{.location}, a.url("http://localhost:8000")));
+}

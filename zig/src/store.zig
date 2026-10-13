@@ -1,0 +1,429 @@
+const std = @import("std");
+const o = @import("objc.zig");
+const a = @import("address.zig");
+const sql = @import("database.zig");
+pub const Database = sql.Database;
+pub const Value = sql.Value;
+pub const Kind = enum {
+    web,
+    history,
+    downloads,
+    settings,
+    pub fn title(self: Kind) []const u8 {
+        return switch (self) {
+            .web => "New Tab",
+            .history => "History",
+            .downloads => "Downloads",
+            .settings => "Settings",
+        };
+    }
+    pub fn symbol(self: Kind) []const u8 {
+        return switch (self) {
+            .web => "globe",
+            .history => "clock",
+            .downloads => "arrow.down.circle",
+            .settings => "gearshape",
+        };
+    }
+};
+pub fn uuid() o.Id {
+    return o.send(o.send(o.cls("NSUUID"), "UUID", o.Id, .{}), "UUIDString", o.Id, .{});
+}
+pub fn now() f64 {
+    return o.send(o.send(o.cls("NSDate"), "date", o.Id, .{}), "timeIntervalSince1970", f64, .{});
+}
+fn t(s: []const u8) Value {
+    return .{ .text = s };
+}
+fn obj(s: o.Id) Value {
+    return if (s == null) .null else t(o.text(s));
+}
+
+/// SQLite is the authority for tab identity, order, selection and recent focus.
+pub const Store = struct {
+    db: Database,
+    window: o.Id,
+    palette: bool = false,
+    new_tab: bool = false,
+    pub fn init(db: Database, existing: o.Id) !Store {
+        const id = existing orelse uuid();
+        try db.execute("INSERT OR IGNORE INTO windows(id,position) VALUES (?,(SELECT COALESCE(MAX(position),-1)+1 FROM windows))", &.{obj(id)});
+        const self: Store = .{ .db = db, .window = o.retain(id) };
+        return self;
+    }
+    pub fn deinit(self: *Store) void {
+        o.release(self.window);
+    }
+    pub fn selected(self: Store) !o.Id {
+        return self.db.string("SELECT selected_tab_id FROM windows WHERE id=?", &.{obj(self.window)});
+    }
+    pub fn count(self: Store) !usize {
+        return @intCast(try self.db.scalar("SELECT count(*) FROM tabs WHERE window_id=?", &.{obj(self.window)}));
+    }
+    pub fn rows(self: Store) !sql.Query {
+        return self.db.query("SELECT id,kind,url,title FROM tabs WHERE window_id=? ORDER BY position", &.{obj(self.window)});
+    }
+    pub fn add(self: *Store, kind: Kind, url: o.Id, select_tab: bool) !o.Id {
+        const id = uuid();
+        try self.db.exec("BEGIN IMMEDIATE");
+        errdefer self.db.exec("ROLLBACK") catch {};
+        try self.db.execute("INSERT INTO tabs(id,window_id,position,kind,url,title) VALUES (?,?,(SELECT COALESCE(MAX(position),-1)+1 FROM tabs WHERE window_id=?),?,?,?)", &.{ obj(id), obj(self.window), obj(self.window), t(@tagName(kind)), if (url == null) .null else t(a.absolute(url)), t(kind.title()) });
+        if (select_tab or try self.selected() == null) try self.selectRow(id);
+        try self.db.exec("COMMIT");
+        if (select_tab) {
+            self.palette = kind == .web and url == null;
+            self.new_tab = false;
+        }
+        return id;
+    }
+    fn selectRow(self: Store, id: o.Id) !void {
+        try self.db.execute("UPDATE tab_focus SET last_active_at=? WHERE tab_id=(SELECT selected_tab_id FROM windows WHERE id=?)", &.{ .{ .real = now() }, obj(self.window) });
+        try self.db.execute("UPDATE windows SET selected_tab_id=? WHERE id=?", &.{ obj(id), obj(self.window) });
+        try self.db.execute("INSERT INTO tab_focus(tab_id,window_id,sequence,last_active_at) VALUES (?,?,(SELECT COALESCE(MAX(sequence),0)+1 FROM tab_focus),?) ON CONFLICT(tab_id) DO UPDATE SET window_id=excluded.window_id,sequence=excluded.sequence,last_active_at=excluded.last_active_at", &.{ obj(id), obj(self.window), .{ .real = now() } });
+    }
+    pub fn select(self: *Store, id: o.Id) !void {
+        if (try self.db.scalar("SELECT count(*) FROM tabs WHERE id=? AND window_id=?", &.{ obj(id), obj(self.window) }) == 0) return;
+        try self.db.exec("BEGIN IMMEDIATE");
+        errdefer self.db.exec("ROLLBACK") catch {};
+        try self.selectRow(id);
+        try self.db.setSetting("active_window", o.text(self.window));
+        try self.db.exec("COMMIT");
+        self.palette = false;
+    }
+    pub fn native(self: *Store, kind: Kind) !o.Id {
+        const existing = try self.db.string("SELECT id FROM tabs WHERE window_id=? AND kind=? LIMIT 1", &.{ obj(self.window), t(@tagName(kind)) });
+        if (existing) |id| {
+            try self.select(id);
+            return id;
+        }
+        return self.add(kind, null, true);
+    }
+    fn selectAfterRemoval(self: Store, removed: o.Id) !void {
+        if (!std.mem.eql(u8, o.text(try self.selected()), o.text(removed))) return;
+        const previous = try self.db.string("SELECT tabs.id FROM tabs LEFT JOIN tab_focus ON tabs.id=tab_focus.tab_id WHERE tabs.window_id=? ORDER BY tab_focus.sequence DESC,tabs.position LIMIT 1", &.{obj(self.window)});
+        if (previous != null) try self.selectRow(previous) else try self.db.execute("UPDATE windows SET selected_tab_id=NULL WHERE id=?", &.{obj(self.window)});
+    }
+    pub fn close(self: *Store, id: o.Id) !void {
+        try self.db.exec("BEGIN IMMEDIATE");
+        errdefer self.db.exec("ROLLBACK") catch {};
+        try self.db.execute("INSERT INTO closed_tabs(kind,url,title) SELECT kind,url,title FROM tabs WHERE id=? AND window_id=?", &.{ obj(id), obj(self.window) });
+        try self.db.execute("DELETE FROM tabs WHERE id=? AND window_id=?", &.{ obj(id), obj(self.window) });
+        try self.db.exec("DELETE FROM closed_tabs WHERE sequence NOT IN (SELECT sequence FROM closed_tabs ORDER BY sequence DESC LIMIT 20)");
+        try self.selectAfterRemoval(id);
+        try self.db.exec("COMMIT");
+        self.palette = false;
+        if (try self.count() == 0) {
+            _ = try self.add(.web, null, true);
+        }
+    }
+    pub fn reopen(self: *Store) !o.Id {
+        const row = try self.db.query("SELECT sequence,kind,url FROM closed_tabs ORDER BY sequence DESC LIMIT 1", &.{});
+        defer row.deinit();
+        if (!try row.next()) return null;
+        const sequence = row.integer(0);
+        const kind = std.meta.stringToEnum(Kind, row.text(1)) orelse return error.InvalidTabKind;
+        const url = if (row.isNull(2)) null else a.url(row.text(2));
+        const id = if (kind == .web) try self.add(kind, url, true) else try self.native(kind);
+        try self.db.execute("DELETE FROM closed_tabs WHERE sequence=?", &.{.{ .integer = sequence }});
+        return id;
+    }
+    pub fn move(self: *Store, id: o.Id, destination: *Store) !void {
+        if (self.db.handle != destination.db.handle or std.mem.eql(u8, o.text(self.window), o.text(destination.window))) return;
+        if (try self.db.scalar("SELECT count(*) FROM tabs WHERE id=? AND window_id=?", &.{ obj(id), obj(self.window) }) == 0) return;
+        try self.db.exec("BEGIN IMMEDIATE");
+        errdefer self.db.exec("ROLLBACK") catch {};
+        try self.db.execute("UPDATE tabs SET window_id=?,position=(SELECT COALESCE(MAX(position),-1)+1 FROM tabs WHERE window_id=?) WHERE id=?", &.{ obj(destination.window), obj(destination.window), obj(id) });
+        try self.selectAfterRemoval(id);
+        try destination.selectRow(id);
+        try self.db.exec("COMMIT");
+        if (try self.count() == 0) {
+            _ = try self.add(.web, null, true);
+        }
+    }
+    pub fn reorder(self: Store, id: o.Id, target: o.Id) !void {
+        if (std.mem.eql(u8, o.text(id), o.text(target))) return;
+        if (try self.db.scalar("SELECT count(*) FROM tabs WHERE window_id=? AND id IN (?,?)", &.{ obj(self.window), obj(id), obj(target) }) != 2) return;
+        const from = try self.db.scalar("SELECT position FROM tabs WHERE id=? AND window_id=?", &.{ obj(id), obj(self.window) });
+        const to = try self.db.scalar("SELECT position FROM tabs WHERE id=? AND window_id=?", &.{ obj(target), obj(self.window) });
+        if (from == to) return;
+        try self.db.exec("BEGIN IMMEDIATE");
+        errdefer self.db.exec("ROLLBACK") catch {};
+        if (from < to) try self.db.execute("UPDATE tabs SET position=position-1 WHERE window_id=? AND position>? AND position<=?", &.{ obj(self.window), .{ .integer = from }, .{ .integer = to } }) else try self.db.execute("UPDATE tabs SET position=position+1 WHERE window_id=? AND position>=? AND position<?", &.{ obj(self.window), .{ .integer = to }, .{ .integer = from } });
+        try self.db.execute("UPDATE tabs SET position=? WHERE id=? AND window_id=?", &.{ .{ .integer = to }, obj(id), obj(self.window) });
+        try self.db.exec("COMMIT");
+    }
+    pub fn present(self: *Store, new_tab: bool) void {
+        self.palette = true;
+        self.new_tab = new_tab;
+    }
+    pub fn navigate(self: *Store, url: o.Id) !o.Id {
+        const selected_id = try self.selected();
+        const kind = try self.db.string("SELECT kind FROM tabs WHERE id=?", &.{obj(selected_id)});
+        const new = self.new_tab or !std.mem.eql(u8, o.text(kind), "web");
+        self.palette = false;
+        self.new_tab = false;
+        if (new) return self.add(.web, url, true);
+        try self.db.execute("UPDATE tabs SET url=? WHERE id=?", &.{ t(a.absolute(url)), obj(selected_id) });
+        return selected_id;
+    }
+    pub fn search(self: Store, query: []const u8) !sql.Query {
+        return self.db.query(@embedFile("search.sql"), &.{ obj(self.window), t(query), obj(try self.selected()) });
+    }
+    pub fn attached(self: Store, at: f64) !sql.Query {
+        return self.db.query("SELECT tabs.id FROM tabs JOIN windows ON tabs.window_id=windows.id LEFT JOIN tab_focus ON tab_focus.tab_id=tabs.id WHERE tabs.window_id=? AND tabs.kind='web' AND (tabs.id=windows.selected_tab_id OR tab_focus.last_active_at>?) ORDER BY (tabs.id=windows.selected_tab_id) DESC,tab_focus.sequence DESC LIMIT 10", &.{ obj(self.window), .{ .real = at - 60 } });
+    }
+};
+pub fn record(db: Database, url: o.Id, title: []const u8, at: f64, aliases: []const o.Id) !?i64 {
+    const scheme = o.text(o.send(url, "scheme", o.Id, .{}));
+    if (!std.mem.eql(u8, scheme, "http") and !std.mem.eql(u8, scheme, "https") and !std.mem.eql(u8, scheme, "file")) return null;
+    try db.exec("BEGIN IMMEDIATE");
+    errdefer db.exec("ROLLBACK") catch {};
+    const u = a.absolute(url);
+    try db.execute("INSERT INTO visits(url,title,visited_at) VALUES (?,?,?)", &.{ t(u), t(if (title.len == 0) u else title), .{ .real = at } });
+    const id = db.lastID();
+    for (aliases) |alias| {
+        const s = o.text(o.send(alias, "scheme", o.Id, .{}));
+        if (!std.mem.eql(u8, s, "http") and !std.mem.eql(u8, s, "https") and !std.mem.eql(u8, s, "file")) continue;
+        if (!std.mem.eql(u8, u, a.absolute(alias))) try db.execute("INSERT OR IGNORE INTO visit_links(visit_id,url) VALUES (?,?)", &.{ .{ .integer = id }, t(a.absolute(alias)) });
+    }
+    try db.exec("COMMIT");
+    return id;
+}
+pub fn history(db: Database, query: []const u8, limit: i64, offset: i64) !sql.Query {
+    return db.query("SELECT id,url,title,visited_at FROM visits WHERE broder_matches(?,title,url) ORDER BY visited_at DESC,id DESC LIMIT ? OFFSET ?", &.{ t(query), .{ .integer = @max(1, limit) }, .{ .integer = @max(0, offset) } });
+}
+pub fn clampZoom(value: f64) f64 {
+    return if (std.math.isFinite(value)) @round(@min(3, @max(0.5, value)) * 100) / 100 else 1;
+}
+pub fn zoom(db: Database, url: o.Id) !f64 {
+    const site = a.origin(url);
+    const q = try db.query("SELECT level FROM site_zoom WHERE origin=?", &.{obj(site)});
+    defer q.deinit();
+    if (try q.next()) return clampZoom(q.real(0));
+    return clampZoom(std.fmt.parseFloat(f64, o.text(try db.setting("zoom.default"))) catch 1);
+}
+pub fn setZoom(db: Database, url: o.Id, value: f64) !void {
+    const site = a.origin(url) orelse return;
+    try db.execute("INSERT INTO site_zoom(origin,level) VALUES (?,?) ON CONFLICT(origin) DO UPDATE SET level=excluded.level", &.{ obj(site), .{ .real = clampZoom(value) } });
+}
+
+test "new-tab palette defers creation; native reuse; MRU close; reorder and reopen" {
+    const p = o.pool();
+    defer o.release(p);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var s = try Store.init(db, null);
+    defer s.deinit();
+    const original = try s.add(.web, a.url("https://example.test/original"), true);
+    s.present(true);
+    try std.testing.expectEqual(@as(usize, 1), try s.count());
+    s.palette = false;
+    try std.testing.expectEqual(@as(usize, 1), try s.count());
+    s.present(true);
+    const second = try s.navigate(a.url("https://example.test/new"));
+    try std.testing.expectEqual(@as(usize, 2), try s.count());
+    try std.testing.expectEqualStrings(o.text(second), o.text(try s.selected()));
+    _ = try s.navigate(a.url("https://example.test/edited"));
+    try std.testing.expectEqual(@as(usize, 2), try s.count());
+    const settings = try s.native(.settings);
+    _ = try s.native(.settings);
+    try std.testing.expectEqual(@as(usize, 3), try s.count());
+    try s.select(original);
+    try s.reorder(original, settings);
+    try s.close(original);
+    try std.testing.expectEqualStrings(o.text(settings), o.text(try s.selected()));
+    _ = try s.reopen();
+    try std.testing.expectEqualStrings("https://example.test/original", o.text(try db.string("SELECT url FROM tabs WHERE id=?", &.{obj(try s.selected())})));
+}
+test "cross-window move preserves identity and focus; SQL search spans windows" {
+    const p = o.pool();
+    defer o.release(p);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var first = try Store.init(db, null);
+    defer first.deinit();
+    var second = try Store.init(db, null);
+    defer second.deinit();
+    const tab = try first.add(.web, null, true);
+    try db.execute("UPDATE tabs SET title=? WHERE id=?", &.{ t("Café: Type-safe HTML"), obj(tab) });
+    const results = try second.search("SAFE cafe typ");
+    defer results.deinit();
+    try std.testing.expect(try results.next());
+    try std.testing.expectEqualStrings(o.text(first.window), results.text(7));
+    try first.move(tab, &second);
+    try std.testing.expectEqualStrings(o.text(tab), o.text(try second.selected()));
+    try std.testing.expectEqual(@as(usize, 1), try first.count());
+    try std.testing.expectEqual(@as(usize, 1), try second.count());
+}
+test "attachment projection pins selected and expires idle pages with ten-view limit" {
+    const p = o.pool();
+    defer o.release(p);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var s = try Store.init(db, null);
+    defer s.deinit();
+    for (0..15) |_| {
+        _ = try s.add(.web, null, true);
+    }
+    const recent = try s.attached(now());
+    defer recent.deinit();
+    var count: usize = 0;
+    while (try recent.next()) {
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 10), count);
+    const expired = try s.attached(now() + 61);
+    defer expired.deinit();
+    try std.testing.expect(try expired.next());
+    try std.testing.expectEqualStrings(o.text(try s.selected()), expired.text(0));
+    try std.testing.expect(!try expired.next());
+}
+test "history ordering literal search aliases deletion and zoom persistence" {
+    const p = o.pool();
+    defer o.release(p);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    const url = a.url("https://Example.COM/final");
+    const visit = (try record(db, url, "100% Swift's Browser", 100, &.{a.url("https://example.com/redirect")})).?;
+    _ = try record(db, a.url("https://other.test"), "Other", 200, &.{});
+    try std.testing.expect(try record(db, a.url("about:blank"), "Blank", 300, &.{}) == null);
+    const rows = try history(db, "SWIFT'S", 100, 0);
+    defer rows.deinit();
+    try std.testing.expect(try rows.next());
+    try std.testing.expectEqual(visit, rows.integer(0));
+    try std.testing.expect(!try rows.next());
+    const page = try history(db, "", 1, 1);
+    defer page.deinit();
+    try std.testing.expect(try page.next());
+    try std.testing.expectEqual(visit, page.integer(0));
+    try db.execute("DELETE FROM visits WHERE id=?", &.{.{ .integer = visit }});
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM visit_links", &.{}));
+    try db.setSetting("zoom.default", "1.25");
+    try setZoom(db, url, 1.5);
+    try std.testing.expectEqual(@as(f64, 1.5), try zoom(db, a.url("https://example.com/b")));
+    try std.testing.expectEqual(@as(f64, 1.25), try zoom(db, a.url("http://example.com")));
+    try setZoom(db, url, 8);
+    try std.testing.expectEqual(@as(f64, 3), try zoom(db, url));
+    try std.testing.expectEqual(@as(f64, 1), clampZoom(std.math.nan(f64)));
+}
+
+test "Zig SQLite matching sees writes immediately and preserves literal Unicode substrings" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var store = try Store.init(db, null);
+    defer store.deinit();
+    try db.exec("INSERT INTO visits VALUES (1,'https://one.test','Café Type—safe 100% Swift''s',1), (2,'https://two.test','ＴＹＰＥ fullwidth',2), (3,'https://three.test','other',3)");
+    const Case = struct { query: []const u8, count: usize };
+    for ([_]Case{
+        .{ .query = "SAFE cafe typ", .count = 1 }, .{ .query = "100%", .count = 1 },
+        .{ .query = "%", .count = 1 },             .{ .query = "Swift's", .count = 1 },
+        .{ .query = "yp", .count = 2 },            .{ .query = "type", .count = 2 },
+        .{ .query = "ＴＹＰＥ", .count = 2 },
+        .{ .query = "\" OR 1=1 --", .count = 0 },  .{ .query = "cafe other", .count = 0 },
+        .{ .query = "", .count = 3 },
+    }) |case| {
+        const rows = try history(db, case.query, 100, 0);
+        defer rows.deinit();
+        var count: usize = 0;
+        while (try rows.next()) count += 1;
+        try std.testing.expectEqual(case.count, count);
+    }
+    try db.exec("UPDATE visits SET title='Replacement' WHERE id=1; DELETE FROM visits WHERE id=3");
+    const old = try history(db, "cafe", 100, 0);
+    defer old.deinit();
+    try std.testing.expect(!try old.next());
+    const replacement = try history(db, "replacement", 100, 0);
+    defer replacement.deinit();
+    try std.testing.expect(try replacement.next());
+    try std.testing.expectEqual(@as(i64, 1), replacement.integer(0));
+    const id = try store.add(.web, a.url("https://tab.test"), true);
+    try db.execute("UPDATE tabs SET title='Unique needle' WHERE id=?", &.{obj(id)});
+    const found = try store.search("unique needle");
+    defer found.deinit();
+    try std.testing.expect(try found.next());
+    try std.testing.expectEqualStrings(o.text(id), found.text(6));
+    try store.close(id);
+    const removed = try store.search("unique needle");
+    defer removed.deinit();
+    try std.testing.expect(!try removed.next());
+    try db.exec("UPDATE commands SET title='ChangedCommand' WHERE id='quit'");
+    const command = try store.search("changedcommand");
+    defer command.deinit();
+    try std.testing.expect(try command.next());
+    try std.testing.expectEqualStrings("quit", command.text(4));
+}
+
+test "palette history is latest per URL suppresses open tabs and is bounded in recency order" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var store = try Store.init(db, null);
+    defer store.deinit();
+    try db.exec("INSERT INTO visits VALUES(1,'https://duplicate.test','Needle stale',1),(2,'https://duplicate.test','Replacement',2),(3,'https://open.test','Needle open',3); WITH RECURSIVE n(i) AS (VALUES(4) UNION ALL SELECT i+1 FROM n WHERE i<30) INSERT INTO visits SELECT i,'https://history.test/'||i,'Needle '||i,i FROM n");
+    _ = try store.add(.web, a.url("https://open.test"), true);
+    const rows = try store.search("needle");
+    defer rows.deinit();
+    var count: i64 = 0;
+    while (try rows.next()) {
+        try std.testing.expectEqualStrings("history", rows.text(4));
+        var expected: [64]u8 = undefined;
+        try std.testing.expectEqualStrings(try std.fmt.bufPrint(&expected, "https://history.test/{d}", .{30 - count}), rows.text(5));
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(i64, 14), count);
+    try db.exec("DELETE FROM visits WHERE id>=4");
+    const remaining = try store.search("needle");
+    defer remaining.deinit();
+    try std.testing.expect(!try remaining.next());
+    try db.exec("DELETE FROM visits WHERE id=2");
+    const earlier = try store.search("needle stale");
+    defer earlier.deinit();
+    try std.testing.expect(try earlier.next());
+    try std.testing.expectEqualStrings("https://duplicate.test", earlier.text(5));
+}
+
+test "history search includes old matches and orders by date independently of IDs" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var store = try Store.init(db, null);
+    defer store.deinit();
+    try db.exec("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<600) INSERT INTO visits SELECT i,'https://history.test/'||i,CASE WHEN i<=20 OR i>=595 THEN 'Needle ' ELSE 'Unrelated ' END||i,i FROM n; UPDATE visits SET visited_at=1000 WHERE id=3");
+    const rows = try store.search("needle");
+    defer rows.deinit();
+    const expected = [_]i64{ 3, 600, 599, 598, 597, 596, 595, 20, 19, 18, 17, 16, 15, 14 };
+    for (expected) |id| {
+        try std.testing.expect(try rows.next());
+        var buffer: [64]u8 = undefined;
+        try std.testing.expectEqualStrings(try std.fmt.bufPrint(&buffer, "https://history.test/{d}", .{id}), rows.text(5));
+    }
+    try std.testing.expect(!try rows.next());
+    const older = try store.search("needle 17");
+    defer older.deinit();
+    try std.testing.expect(try older.next());
+    try std.testing.expectEqualStrings("https://history.test/17", older.text(5));
+    try std.testing.expect(!try older.next());
+}
+
+test "a complete recent result set skips the full history scan" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var store = try Store.init(db, null);
+    defer store.deinit();
+    try db.exec("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000) INSERT INTO visits SELECT i,'https://history.test/'||i,'Needle '||i,i FROM n");
+    const matcher = @import("search_sqlite.zig");
+    const calls = matcher.test_calls;
+    const rows = try store.search("needle");
+    defer rows.deinit();
+    var count: usize = 0;
+    while (try rows.next()) count += 1;
+    try std.testing.expectEqual(@as(usize, 14), count);
+    // 256 recent visits plus tabs/commands; never all 10,000 visits.
+    try std.testing.expect(matcher.test_calls - calls < 300);
+}
