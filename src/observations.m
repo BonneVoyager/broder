@@ -1,0 +1,81 @@
+#import <WebKit/WebKit.h>
+
+// Tokens own their registrations and observed object. Queued delivery owns the
+// token, never the Zig context; invalidation revokes that context before teardown.
+@interface BroderObservation : NSObject
+@property(nonatomic, strong) NSObject *object;
+@property(nonatomic, copy) NSArray<NSString *> *keys;
+@property(nonatomic) void *context;
+@property(nonatomic) void (*callback)(void *, void *, unsigned);
+@property(nonatomic) unsigned pending;
+- (void)enqueue:(unsigned)flags;
+- (void)invalidate;
+@end
+
+@implementation BroderObservation
+- (void)enqueue:(unsigned)flags {
+    @synchronized (self) {
+        if (!_callback) return;
+        BOOL scheduled = _pending != 0;
+        _pending |= flags;
+        if (scheduled) return;
+    }
+    // NSProgress may notify on a worker thread. Always defer WebKit notifications
+    // too: fullscreen hierarchy changes must finish before Broder touches views.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        unsigned changes;
+        @synchronized (self) {
+            changes = self.pending;
+            self.pending = 0;
+            if (!self.callback) return;
+        }
+        self.callback(self.context, (__bridge void *)self.object, changes);
+    });
+}
+- (void)observeValueForKeyPath:(NSString *)key ofObject:(id)object
+                       change:(NSDictionary *)change context:(void *)context {
+    if (context != (__bridge void *)self) {
+        [super observeValueForKeyPath:key ofObject:object change:change context:context];
+        return;
+    }
+    [self enqueue:[key isEqualToString:@"fullscreenState"] ? 2 : 1];
+}
+- (void)invalidate {
+    NSCAssert(NSThread.isMainThread, @"Observation teardown must run on the main thread");
+    @synchronized (self) {
+        _callback = NULL;
+        _context = NULL;
+    }
+    for (NSString *key in _keys)
+        [_object removeObserver:self forKeyPath:key context:(__bridge void *)self];
+    _keys = nil;
+    _object = nil;
+}
+@end
+
+static void *observe(NSObject *object, NSArray<NSString *> *keys, void *context,
+                     void (*callback)(void *, void *, unsigned)) {
+    NSCAssert(NSThread.isMainThread, @"Observation setup must run on the main thread");
+    BroderObservation *token = [BroderObservation new];
+    token.object = object;
+    token.keys = keys;
+    token.context = context;
+    token.callback = callback;
+    for (NSString *key in keys)
+        [object addObserver:token forKeyPath:key options:0 context:(__bridge void *)token];
+    [token enqueue:1]; // Capture initial state, after the owner has registered it.
+    return (__bridge_retained void *)token;
+}
+
+void *broder_observe_web(void *web, void *context, void (*callback)(void *, void *, unsigned)) {
+    return observe((__bridge WKWebView *)web, @[@"URL", @"title", @"fullscreenState"], context, callback);
+}
+void *broder_observe_progress(void *progress, void *context, void (*callback)(void *, void *, unsigned)) {
+    return observe((__bridge NSProgress *)progress,
+                   @[@"completedUnitCount", @"totalUnitCount", @"fractionCompleted"], context, callback);
+}
+void broder_observation_stop(void *value) {
+    if (!value) return;
+    BroderObservation *token = (__bridge_transfer BroderObservation *)value;
+    [token invalidate];
+}

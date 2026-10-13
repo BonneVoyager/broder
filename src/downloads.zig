@@ -3,6 +3,7 @@ const o = @import("objc.zig");
 const a = @import("address.zig");
 const sql = @import("database.zig");
 const model = @import("store.zig");
+const observations = @import("observations.zig");
 const Id = o.Id;
 const alloc = std.heap.c_allocator;
 extern "c" fn broder_destination(Id, Id) void;
@@ -29,6 +30,7 @@ pub const Manager = struct {
     changed: ?*const fn () void = null,
     pub fn deinit(self: *Manager) void {
         for (self.items.items) |item| {
+            item.stopObserving();
             if (item.active) discard(item.download) else o.send(item.download, "setDelegate:", void, .{@as(Id, null)});
             item.manager = null;
             if (!item.pending) item.destroy();
@@ -54,6 +56,7 @@ pub const Manager = struct {
         try self.db.execute("INSERT INTO downloads(id,source,name,status,started_at) VALUES (?,?,?,'downloading',?)", &.{ value(item.id), if (source == null) .null else .{ .text = a.absolute(source) }, value(o.send(source, "lastPathComponent", Id, .{})), .{ .real = model.now() } });
         try self.items.append(alloc, item);
         o.send(download, "setDelegate:", void, .{self.delegate});
+        item.observe();
         self.notify();
     }
     pub fn contains(self: *Manager, download: Id) bool {
@@ -97,19 +100,26 @@ pub const Manager = struct {
     }
     pub fn finish(self: *Manager, download: Id) !void {
         const item = self.itemFor(download) orelse return;
+        if (!item.active) return;
+        try item.saveProgress();
         try self.db.execute("UPDATE downloads SET status='completed',fraction=1,error=NULL,resume_data=NULL WHERE id=?", &.{value(item.id)});
+        item.stopObserving();
         item.active = false;
         self.notify();
     }
     pub fn fail(self: *Manager, download: Id, error_: Id, resume_data: Id) !void {
         const item = self.itemFor(download) orelse return;
         if (!item.active) return;
+        try item.saveProgress();
         try self.db.execute("UPDATE downloads SET status='failed',error=?,resume_data=? WHERE id=?", &.{ value(o.send(error_, "localizedDescription", Id, .{})), bytes(resume_data), value(item.id) });
+        item.stopObserving();
         item.active = false;
         self.notify();
     }
     pub fn cancel(self: *Manager, id: []const u8) void {
         for (self.items.items) |item| if (item.active and std.mem.eql(u8, o.text(item.id), id)) {
+            item.saveProgress() catch |err| std.debug.print("Broder download progress: {s}\n", .{@errorName(err)});
+            item.stopObserving();
             item.active = false;
             // A retry's creation callback owns this item until it returns.
             if (item.pending) return;
@@ -131,13 +141,9 @@ pub const Manager = struct {
         try self.items.append(alloc, item);
         errdefer _ = self.items.pop();
         try self.db.execute("UPDATE downloads SET status='downloading',error=NULL WHERE id=?", &.{value(item.id)});
-        broder_download_start(web, o.send(o.cls("NSURLRequest"), "requestWithURL:", Id, .{source}), resume_data, item, retried);
-    }
-    pub fn tick(self: *Manager) !void {
-        for (self.items.items) |item| if (item.active and item.download != null) {
-            const progress = o.send(item.download, "progress", Id, .{});
-            try self.db.execute("UPDATE downloads SET received_bytes=?,total_bytes=?,fraction=? WHERE id=?", &.{ .{ .integer = o.send(progress, "completedUnitCount", i64, .{}) }, .{ .integer = o.send(progress, "totalUnitCount", i64, .{}) }, .{ .real = o.send(progress, "fractionCompleted", f64, .{}) }, value(item.id) });
-        };
+        // WebKit can resume from the blob alone; NSURLRequest rejects a nil URL.
+        const request = if (source != null) o.send(o.cls("NSURLRequest"), "requestWithURL:", Id, .{source}) else null;
+        broder_download_start(web, request, resume_data, item, retried);
     }
     fn notify(self: *Manager) void {
         if (self.changed) |callback| callback();
@@ -166,8 +172,15 @@ pub const Manager = struct {
             manager.notify();
             return;
         }
+        if (download == null) {
+            item.active = false;
+            manager.db.execute("UPDATE downloads SET status='failed',error='Could not restart download.' WHERE id=?", &.{value(item.id)}) catch {};
+            manager.notify();
+            return;
+        }
         item.download = o.retain(download);
         o.send(download, "setDelegate:", void, .{manager.delegate});
+        item.observe();
         manager.notify();
     }
 };
@@ -177,7 +190,32 @@ const Item = struct {
     download: Id,
     active: bool = true,
     pending: bool = false,
+    observation: Id = null,
+    fn observe(self: *Item) void {
+        self.stopObserving();
+        self.observation = observations.broder_observe_progress(o.send(self.download, "progress", Id, .{}), self, progressChanged);
+    }
+    fn stopObserving(self: *Item) void {
+        observations.broder_observation_stop(self.observation);
+        self.observation = null;
+    }
+    fn saveProgress(self: *Item) !void {
+        const manager = self.manager orelse return;
+        if (!self.active or self.download == null) return;
+        const progress = o.send(self.download, "progress", Id, .{});
+        const received: sql.Value = .{ .integer = o.send(progress, "completedUnitCount", i64, .{}) };
+        const total: sql.Value = .{ .integer = o.send(progress, "totalUnitCount", i64, .{}) };
+        const fraction: sql.Value = .{ .real = o.send(progress, "fractionCompleted", f64, .{}) };
+        // KVO dependent keys can deliver the same snapshot more than once.
+        try manager.db.execute("UPDATE downloads SET received_bytes=?,total_bytes=?,fraction=? WHERE id=? AND status='downloading' AND (received_bytes IS NOT ? OR total_bytes IS NOT ? OR fraction IS NOT ?)", &.{ received, total, fraction, value(self.id), received, total, fraction });
+    }
+    fn progressChanged(raw: ?*anyopaque, _: Id, _: c_uint) callconv(.c) void {
+        std.debug.assert(o.send(o.cls("NSThread"), "isMainThread", bool, .{}));
+        const self: *Item = @ptrCast(@alignCast(raw.?));
+        self.saveProgress() catch |err| std.debug.print("Broder download progress: {s}\n", .{@errorName(err)});
+    }
     fn destroy(self: *Item) void {
+        self.stopObserving();
         o.release(self.download);
         o.release(self.id);
         alloc.destroy(self);
@@ -216,4 +254,132 @@ test "download callbacks after window storage closes discard their detached stat
     // These callbacks must neither query the closed database nor notify the UI.
     Manager.cancelled(cancel_item, null);
     Manager.retried(retry_item, null);
+}
+
+extern "c" fn broder_test_private_download() Id;
+extern "c" fn broder_test_progress_background(Id, i64, i64) void;
+extern "c" fn broder_test_resume_web(Id) Id;
+fn drainProgressCallbacks() void {
+    const until = o.send(o.cls("NSDate"), "dateWithTimeIntervalSinceNow:", Id, .{@as(f64, 0.03)});
+    o.send(o.send(o.cls("NSRunLoop"), "mainRunLoop", Id, .{}), "runUntilDate:", void, .{until});
+}
+test "retry uses resume data without manufacturing a request for a missing source URL" {
+    const pool = o.pool();
+    defer o.release(pool);
+    for ([_]bool{ false, true }) |private| {
+        const db = if (private) try sql.Database.openEphemeral() else try sql.Database.open(":memory:");
+        defer db.deinit();
+        var manager = Manager{ .db = db, .delegate = null };
+        defer manager.deinit();
+        try db.exec("INSERT INTO downloads(id,name,status,started_at,resume_data) VALUES ('resume-only','report','interrupted',0,X'726573756d65'),('no-source','report','failed',0,NULL)");
+        const download = broder_test_private_download();
+        defer o.release(download);
+        const web = broder_test_resume_web(download);
+        defer o.release(web);
+        try manager.retry("no-source", web);
+        try std.testing.expectEqual(@as(usize, 0), manager.items.items.len);
+        try manager.retry("resume-only", web);
+        try std.testing.expectEqual(@as(usize, 1), manager.items.items.len);
+        try std.testing.expect(manager.contains(download));
+        try std.testing.expectEqualStrings("resume", bytes(o.send(web, "resumeData", Id, .{})).blob);
+        broder_test_progress_background(o.send(download, "progress", Id, .{}), 45, 100);
+        drainProgressCallbacks();
+        try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT received_bytes=45 AND status='downloading' FROM downloads WHERE id='resume-only'", &.{}));
+        manager.cancel("resume-only");
+        try std.testing.expectEqualStrings("cancelled", o.text(try db.string("SELECT status FROM downloads WHERE id='resume-only'", &.{})));
+    }
+}
+
+test "progress observations persist on main, deduplicate and stop at every terminal lifecycle" {
+    const pool = o.pool();
+    defer o.release(pool);
+    for ([_]bool{ false, true }) |private| {
+        const db = if (private) try sql.Database.openEphemeral() else try sql.Database.open(":memory:");
+        var manager = Manager{ .db = db, .delegate = null };
+        var disposed = false;
+        defer if (!disposed) {
+            manager.deinit();
+            db.deinit();
+        };
+        try db.exec("CREATE TEMP TABLE progress_writes(n); CREATE TEMP TRIGGER progress_write AFTER UPDATE OF received_bytes,total_bytes,fraction ON downloads BEGIN INSERT INTO progress_writes VALUES (1); END");
+        const download = broder_test_private_download();
+        defer o.release(download);
+        const progress = o.send(download, "progress", Id, .{});
+        try manager.accept(download);
+        const item = manager.itemFor(download).?;
+        // Several KVO keys and worker-thread notifications produce one snapshot.
+        broder_test_progress_background(progress, 25, 100);
+        drainProgressCallbacks();
+        try std.testing.expectEqual(@as(i64, 25), try db.scalar("SELECT received_bytes FROM downloads", &.{}));
+        try std.testing.expectEqual(@as(i64, 100), try db.scalar("SELECT total_bytes FROM downloads", &.{}));
+        try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM progress_writes", &.{}));
+        broder_test_progress_background(progress, 25, 100);
+        drainProgressCallbacks();
+        try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM progress_writes", &.{}));
+        // Capture bytes synchronously in the terminal callback, before queued KVO.
+        broder_test_progress_background(progress, 100, 100);
+        try manager.finish(download);
+        try std.testing.expect(item.observation == null and !item.active);
+        broder_test_progress_background(progress, 12, 200);
+        drainProgressCallbacks();
+        try std.testing.expectEqual(@as(i64, 100), try db.scalar("SELECT received_bytes FROM downloads", &.{}));
+        try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT fraction=1 AND status='completed' FROM downloads", &.{}));
+
+        const failed = broder_test_private_download();
+        defer o.release(failed);
+        try manager.accept(failed);
+        const failed_item = manager.itemFor(failed).?;
+        const failed_progress = o.send(failed, "progress", Id, .{});
+        broder_test_progress_background(failed_progress, 37, 100);
+        const resume_data = o.send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ "resume".ptr, @as(usize, 6) });
+        try manager.fail(failed, null, resume_data);
+        broder_test_progress_background(failed_progress, 99, 100);
+        drainProgressCallbacks();
+        try std.testing.expect(failed_item.observation == null);
+        try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT received_bytes=37 AND status='failed' AND length(resume_data)=6 FROM downloads WHERE id=?", &.{value(failed_item.id)}));
+
+        // Exercise the retry completion callback with a different progress object.
+        const retry_item = try alloc.create(Item);
+        retry_item.* = .{ .manager = &manager, .id = o.retain(failed_item.id), .download = null, .pending = true };
+        try manager.items.append(alloc, retry_item);
+        try db.execute("UPDATE downloads SET status='downloading' WHERE id=?", &.{value(retry_item.id)});
+        const retry_download = broder_test_private_download();
+        defer o.release(retry_download);
+        Manager.retried(retry_item, retry_download);
+        try std.testing.expect(retry_item.observation != null);
+        broder_test_progress_background(o.send(retry_download, "progress", Id, .{}), 42, 100);
+        drainProgressCallbacks();
+        try std.testing.expectEqual(@as(i64, 42), try db.scalar("SELECT received_bytes FROM downloads WHERE id=?", &.{value(retry_item.id)}));
+        manager.cancel(o.text(retry_item.id));
+        try std.testing.expect(retry_item.observation == null);
+        // Late finish/failure/progress may not resurrect a cancelled attempt.
+        try manager.finish(retry_download);
+        try manager.fail(retry_download, null, null);
+        broder_test_progress_background(o.send(retry_download, "progress", Id, .{}), 100, 100);
+        drainProgressCallbacks();
+        try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT received_bytes=42 AND status='cancelled' FROM downloads WHERE id=?", &.{value(retry_item.id)}));
+
+        const pending_item = try alloc.create(Item);
+        pending_item.* = .{ .manager = &manager, .id = o.retain(failed_item.id), .download = null, .pending = true };
+        try manager.items.append(alloc, pending_item);
+        try db.execute("UPDATE downloads SET status='downloading' WHERE id=?", &.{value(pending_item.id)});
+        manager.cancel(o.text(pending_item.id));
+        const cancelled_retry = broder_test_private_download();
+        defer o.release(cancelled_retry);
+        Manager.retried(pending_item, cancelled_retry);
+        try std.testing.expect(pending_item.observation == null and !pending_item.active);
+        try std.testing.expectEqualStrings("cancelled", o.text(try db.string("SELECT status FROM downloads WHERE id=?", &.{value(pending_item.id)})));
+
+        const closing = broder_test_private_download();
+        defer o.release(closing);
+        try manager.accept(closing);
+        const closing_progress = o.send(closing, "progress", Id, .{});
+        broder_test_progress_background(closing_progress, 10, 100);
+        manager.deinit();
+        db.deinit();
+        disposed = true;
+        // A queued delivery and fresh worker-thread changes after storage closes.
+        broder_test_progress_background(closing_progress, 20, 100);
+        drainProgressCallbacks();
+    }
 }

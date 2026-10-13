@@ -256,14 +256,39 @@ int broder_test_cookie_has(void *storeValue, const char *value) {
 @interface BroderPrivateDownloadFixture : NSObject
 @property(nonatomic, strong) NSURLRequest *originalRequest;
 @property(nonatomic, weak) id delegate;
+@property(nonatomic, strong) NSProgress *progress;
 @end
 @implementation BroderPrivateDownloadFixture
 - (void)cancel:(void (^)(NSData *))completion { completion(nil); }
 @end
 void *broder_test_private_download(void) {
     BroderPrivateDownloadFixture *download = [BroderPrivateDownloadFixture new];
+    download.progress = [NSProgress progressWithTotalUnitCount:100];
     download.originalRequest = [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://private.broder.test/secret-download"]];
     return (__bridge_retained void *)download;
+}
+void broder_test_progress_background(void *value, int64_t received, int64_t total) {
+    NSProgress *progress = (__bridge NSProgress *)value;
+    dispatch_sync(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+        progress.totalUnitCount = total;
+        progress.completedUnitCount = received;
+    });
+}
+
+@interface BroderResumeWebFixture : NSObject
+@property(nonatomic, strong) BroderPrivateDownloadFixture *download;
+@property(nonatomic, copy) NSData *resumeData;
+@end
+@implementation BroderResumeWebFixture
+- (void)resumeDownloadFromResumeData:(NSData *)data completionHandler:(void (^)(WKDownload *))completion {
+    self.resumeData = data;
+    completion((WKDownload *)self.download);
+}
+@end
+void *broder_test_resume_web(void *download) {
+    BroderResumeWebFixture *web = [BroderResumeWebFixture new];
+    web.download = (__bridge BroderPrivateDownloadFixture *)download;
+    return (__bridge_retained void *)web;
 }
 
 void *broder_test_private_server_start(int *port) {
@@ -375,17 +400,21 @@ bool broder_test_tab_drag_start(void *value) {
 }
 
 static char fullscreenStateKey;
+static NSInteger (*originalFullscreenState)(id, SEL);
 static NSInteger testFullscreenState(id web, SEL selector) {
-    return [objc_getAssociatedObject(web, &fullscreenStateKey) integerValue];
+    NSNumber *state = objc_getAssociatedObject(web, &fullscreenStateKey);
+    return state ? state.integerValue : originalFullscreenState(web, selector);
 }
 void broder_test_web_fullscreen_state(void *value, NSInteger state) {
     WKWebView *web = (__bridge WKWebView *)value;
-    Class testClass = NSClassFromString(@"BroderTestFullscreenWebView");
-    if (!testClass) {
-        testClass = objc_allocateClassPair(object_getClass(web), "BroderTestFullscreenWebView", 0);
-        class_addMethod(testClass, @selector(fullscreenState), (IMP)testFullscreenState, "q@:");
-        objc_registerClassPair(testClass);
+    if (!originalFullscreenState) {
+        Class base = NSClassFromString(@"BroderWebView");
+        Method method = class_getInstanceMethod(base, @selector(fullscreenState));
+        originalFullscreenState = (void *)method_getImplementation(method);
+        class_addMethod(base, @selector(fullscreenState), (IMP)testFullscreenState, method_getTypeEncoding(method));
     }
-    objc_setAssociatedObject(web, &fullscreenStateKey, state ? @(state) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    object_setClass(web, state ? testClass : class_getSuperclass(testClass));
+    // Keep KVO's isa subclass intact across repeated fullscreen transitions.
+    [web willChangeValueForKey:@"fullscreenState"];
+    objc_setAssociatedObject(web, &fullscreenStateKey, @(state), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [web didChangeValueForKey:@"fullscreenState"];
 }

@@ -1,0 +1,182 @@
+# Native tests without desktop interruptions
+
+Run from the repository root:
+
+```sh
+zig build test --summary all
+zig build test -Doptimize=debug --summary all
+zig build test -Dsnapshot=/tmp/broder-palette.png --summary all
+mkdir -p .build/sticky-tab-snapshots
+zig build test -Dtab-snapshots="$PWD/.build/sticky-tab-snapshots" --summary all
+zig build test -Doptimize=safe --summary all
+zig build test -Doptimize=fast -Dstrip=true --summary all
+```
+
+The default is production optimization (`fast`); `-Doptimize=debug` enables
+debug runtime safety checks and a faster development compilation cycle.
+
+The default native integration fixture creates real AppKit windows but never
+orders them onto the desktop. It sets the test application's activation policy
+to `prohibited`, so it cannot take foreground focus. The production application
+still presents its windows normally.
+
+A test-only guard blocks unexpected attempts to order browser windows onscreen
+and makes the isolation check fail. The checks also verify that the application
+is inactive and that none of its windows is visible, key, or main. There is no
+automatic fallback to visible windows. No test helper posts global `CGEvent`s,
+moves the physical pointer, or requires Accessibility permission.
+
+## Clicks and keyboard input
+
+`test/native.m` provides process-local input helpers:
+
+- `broder_test_click(reference, x, y, expected, modifiers)` converts view-local
+  coordinates, performs the real content-view hit test, and rejects a target
+  outside the expected control's subtree. It sends mouse-down to the actual hit
+  responder, allowing labels to forward to their buttons. Mouse-up is queued
+  inside this application's event queue so native `NSButton`/`NSCell` tracking
+  runs normally. This exercises mouse handling, rather than just invoking an
+  action or using `performClick:`. Each test must also assert the resulting state.
+- `broder_test_key(window, characters, modifiers, keyCode)` dequeues a local key
+  event, tries the window's key-equivalent handling, and otherwise sends it to
+  the first responder. Native field editing and its change/command delegates
+  run, including live palette filtering and arrow-key selection.
+- `broder_test_desktop_isolated()` checks the presentation guard and window/app
+  state. Input helpers also run this check after dispatch.
+
+The integration test covers clicks on the palette's Return keycap and action
+label, Command-click opening in the background, the tab close slot, Escape,
+and the EasyList checkbox. It verifies typing through the real field editor,
+arrow selection, Cmd+L/T/W, preserved view identities, and settings scroll
+position. WebKit still loads local HTML, evaluates JavaScript, and fetches
+favicon fixtures through the production URL session.
+
+Context-menu checks call the registered WebKit delegate with native menus and
+hit-test fixtures. They verify the two link actions, retained URL/owning tab,
+native editing and Inspect Element item identity, and Back/Forward ordering and
+enabled states. Temporary local pages exercise actual back/forward navigation.
+The larger new-tab icon is also clicked through its real native button.
+
+The Develop-menu shortcut loads and connects WebKit's real inspector frontend.
+A test-only guard on its native window suppresses presentation; the test refuses
+to open the inspector unless that guard is installed. It checks a separate
+inspector window, unchanged page viewport and JavaScript time origin, closure
+on tab disposal, and continued desktop isolation.
+
+Modifier-dependent actions read `NSApp.currentEvent.modifierFlags`, not the
+physical keyboard's global state. A modifier held while using another app does
+not change the test's synthetic click.
+
+## Screenshots and benchmarks
+
+`-Dselection-snapshots=/absolute/directory` writes the selected-tab design
+previews (`classic`, `soft`, `contrast`, `filled`, `underline`, and `outline`). Each uses the native
+tab cells with either the left or right tab selected, in dark and light
+appearances. These fixtures also check opaque selected surfaces and native click
+handling. The directory must already exist:
+
+```sh
+mkdir -p .build/tab-selection-previews
+zig build test -Dselection-snapshots="$PWD/.build/tab-selection-previews" --summary all
+```
+
+To try a version in a separately launched executable, build with `zig build exe`
+and run `BRODER_TAB_STYLE=underline zig-out/bin/broder`. Accepted values are
+`soft`, `classic`, `contrast`, `filled`, `underline`, and `outline`. The default is
+`classic`: the original native text colors with a brighter gray selected
+surface. Inactive tabs have no background or border. The other styles remain opt-in previews.
+
+`-Dsnapshot=/absolute/path.png` writes the real native view tree to a bitmap,
+plus `.tab.png` and `.command.png` variants. It does not capture the desktop or
+require a visible window. The parent directory must already exist.
+
+`-Dtab-snapshots=/absolute/directory` writes 21 native tab-strip PNGs, with
+fixture captions below the strip. The directory must already exist. These cover
+12 long titles and long selected URLs, left/right sticking, the same middle tab
+on either edge and inline, partial overflow, 680-point windows, and removal of
+overflow. Both dark and light appearances are captured. Start/end-of-scroll
+states verify that only overflowing edges fade; sticky states show a small gap
+and a horizontal fade applied only to the background tabs.
+The separation grows over the first 24 points of sticking instead of appearing
+at full strength as soon as a tab crosses an edge.
+
+The sticky-tab assertions also run without the screenshot option. They check
+full visibility, list order, opaque covering, native hit testing across the
+overlap, address editing and closing, selection changes, background tab creation,
+resize, scrolling across both sticking thresholds, and reaching New Tab. Scroll
+checks depend on native clip-view notifications rather than manually relaying
+out the tabs. Core Animation mask pixels are sampled to verify gradual opacity
+ramps and fully opaque content away from the fades. The selected tab stays
+outside the mask, with zero shadow opacity and no shadow path in both sticky
+and inline states. All windows remain hidden by default.
+
+`-Dpalette-benchmark=true` also keeps windows hidden by default. Its output
+identifies the presentation mode with `PALETTE_MODE`. Rendering measurements
+cover view updates and `displayIfNeeded`; they are not input-to-screen latency.
+Do not compare hidden-window rendering timings directly with older visible-window
+measurements. Query-only timings have the same work in both modes.
+
+## What still needs a visible session
+
+Unordered windows do not receive normal WindowServer mouse dispatch. The helper
+deliberately starts at the real hit-test responder. These tests do not prove
+desktop focus/activation, the first-click behavior of an inactive window,
+system menus/dialogs, drag-and-drop between apps, physical keyboard/IME behavior,
+or trusted mouse input in web pages. Native bitmaps verify layout and drawing;
+they do not reproduce desktop compositing, backdrop blur, or all active-window
+appearance effects. AppKit/WebKit still require a macOS graphical session.
+
+For deliberate foreground smoke tests, preferably in a dedicated macOS login
+session or VM, explicitly opt in:
+
+```sh
+zig build test -Dvisible-tests=true --summary all
+```
+
+This option shows windows and can interrupt desktop work. It does not turn local
+input helpers into full WindowServer end-to-end input. The old Swift test targets have been removed with the implementation. The 35
+Zig/native tests do not establish equivalence to the former 92 Swift tests;
+remaining feature gaps are tracked in `MIGRATION.md`. `zig build test` runs the
+Zig suite, the 11 UI API compile checks, and three signed installer regressions.
+
+Relevant Apple APIs: [activation policy](https://developer.apple.com/documentation/appkit/nsapplication/activationpolicy-swift.enum/prohibited),
+[local event queue](https://developer.apple.com/documentation/appkit/nsapplication/postevent(_:atstart:)),
+[native mouse tracking](https://developer.apple.com/documentation/appkit/nscell/trackmouse(with:in:of:untilmouseup:)),
+and [view bitmap rendering](https://developer.apple.com/documentation/appkit/nsview/cachedisplay(in:to:)).
+
+## Profile and installer regression checks
+
+The original schema is retained in `src/fixtures/profile_v3.sql`. A migration
+test seeds all 14 tables and compares every row before and after opening the
+profile with the new implementation, including download resume blobs, saved
+windows/tabs, history, filters, permissions, and settings.
+
+Installer tests build tiny signed C fixtures in temporary directories. They
+exercise the actual Zig packaging tool and check bundle identity, URL schemes,
+icon bytes, cache preservation, signature rejection, and replacement of a
+running executable without overwriting its mapped pages. They never install to
+the normal application path.
+
+
+## Private-window isolation
+
+Private-window checks run in the hidden native test suite. They exercise the
+`⇧⌘N` shortcut, separate private roots, inherited child windows and pop-ups,
+parent-before-child closure, and moving a live WebView without losing its DOM
+or local storage. Real WebKit cookie stores prove isolation from regular
+browsing and other private roots. History and closed-tab reopening remain active
+in the temporary database; a separate disk-profile test reopens the disk file
+and verifies that private records did not reach its tables.
+
+Downloads use the loopback `browser-server.py` fixture and a temporary directory.
+The tests check actual saved contents, completion routing, retry through a
+nonpersistent WebView, and preservation of saved files after private closure.
+Additional lifecycle tests deliver cancellation/retry callbacks after their
+manager and database have been destroyed. Private-page fixtures verify that favicons load, identical icon URLs in separate
+private roots decode independently, child windows reuse their owner’s cache, and
+private icons never enter the regular cache. Favicon-cache tests cover late
+callbacks after teardown; production icon requests are ephemeral, credential-
+and cookie-free, and cancellable.
+
+`-Dsnapshot=/absolute/path.png` also writes `.private.png` and
+`.private-palette.png` for the private start page and command palette.

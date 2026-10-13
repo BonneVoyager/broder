@@ -15,6 +15,7 @@ const sql = @import("database.zig");
 const policies = @import("policies.zig");
 const adblock = @import("adblock.zig");
 const downloads = @import("downloads.zig");
+const observations = @import("observations.zig");
 const web_inspector = @import("web_inspector.zig");
 var blocker: ?adblock.Blocker = null;
 var download_manager: ?downloads.Manager = null;
@@ -36,13 +37,13 @@ extern "c" fn broder_prompt_done(Id, Id) void;
 extern "c" fn broder_context_menu_done(Id, Id) void;
 extern "c" fn NSStringFromRect(o.Rect) Id;
 extern "c" fn NSRectFromString(Id) o.Rect;
+extern "c" var NSRunLoopCommonModes: Id;
 
 pub var application: Id = null;
 var delegate: Id = null;
 var database: ?sql.Database = null;
 var windows: std.ArrayList(*Window) = .empty;
 var terminating = false;
-var timer: Id = null;
 var ready = false;
 var pending_urls: std.ArrayList(Id) = .empty;
 const command: usize = 1 << 20;
@@ -57,6 +58,7 @@ const Tab = struct {
     id: Id,
     kind: model.Kind,
     web: Id = null,
+    observation: Id = null,
     url: Id = null,
     title: Id = null,
     last_url: Id = null,
@@ -68,6 +70,7 @@ const Tab = struct {
     icon_candidate: usize = 0,
     icon_generation: u64 = 0,
     fn deinit(self: *Tab) void {
+        self.stopObserving();
         if (self.cell) |*cell| cell.remove();
         o.release(self.favicon);
         o.release(self.icon_candidates);
@@ -84,6 +87,14 @@ const Tab = struct {
         o.release(self.title);
         o.release(self.last_url);
         alloc.destroy(self);
+    }
+    fn stopObserving(self: *Tab) void {
+        observations.broder_observation_stop(self.observation);
+        self.observation = null;
+    }
+    fn observe(self: *Tab) void {
+        self.stopObserving();
+        self.observation = observations.broder_observe_web(self.web, null, webChanged);
     }
 };
 const Result = struct {
@@ -164,6 +175,8 @@ const Window = struct {
     history_list: Id = null,
     rendered_tab: Id = null,
     closed: bool = false,
+    attachment_timer: Id = null,
+    attachment_expiry: ?f64 = null,
 
     fn childWindow(self: *Window, url: Id, create_initial: bool) !*Window {
         return makeWindowMode(null, url, create_initial, self.mode, self);
@@ -228,11 +241,18 @@ const Window = struct {
         };
         return self.store.addFrom(source, url, select_tab);
     }
-    fn sync(self: *Window) !void {
+    fn syncTabs(self: *Window) !void {
         const rows = try self.store.rows();
         defer rows.deinit();
         var updated: std.ArrayList(*Tab) = .empty;
-        errdefer updated.deinit(alloc);
+        errdefer {
+            // Existing tabs still belong to self.tabs until the list commits.
+            // New tabs already own WebViews and observers, even before attach.
+            for (updated.items) |tab| {
+                if (std.mem.indexOfScalar(*Tab, self.tabs.items, tab) == null) tab.deinit();
+            }
+            updated.deinit(alloc);
+        }
         while (try rows.next()) {
             var existing: ?*Tab = null;
             for (self.tabs.items) |tab| {
@@ -242,8 +262,10 @@ const Window = struct {
                 }
             }
             if (existing) |tab| try updated.append(alloc, tab) else {
+                const kind = std.meta.stringToEnum(model.Kind, rows.text(1)) orelse return error.InvalidTabKind;
                 const tab = try alloc.create(Tab);
-                tab.* = .{ .id = o.retain(str(rows.text(0))), .kind = std.meta.stringToEnum(model.Kind, rows.text(1)) orelse return error.InvalidTabKind, .url = o.retain(str(rows.text(2))), .title = o.retain(str(rows.text(3))) };
+                tab.* = .{ .id = o.retain(str(rows.text(0))), .kind = kind, .url = o.retain(str(rows.text(2))), .title = o.retain(str(rows.text(3))) };
+                errdefer tab.deinit();
                 if (tab.kind == .web) {
                     const config = o.new("WKWebViewConfiguration");
                     defer o.release(config);
@@ -255,6 +277,7 @@ const Window = struct {
                     send(tab.web, "setAllowsBackForwardNavigationGestures:", void, .{true});
                     send(tab.web, "setInspectable:", void, .{self.mode == .regular});
                     send(tab.web, "setCustomUserAgent:", void, .{userAgent()});
+                    tab.observe();
                     if (o.text(tab.url).len > 0) try load(self, tab, a.url(o.text(tab.url)));
                 }
                 try updated.append(alloc, tab);
@@ -277,6 +300,10 @@ const Window = struct {
         }
         self.tabs.deinit(alloc);
         self.tabs = updated;
+    }
+    fn sync(self: *Window) !void {
+        // Once committed, self.tabs must survive any later attachment/UI error.
+        try self.syncTabs();
         self.renderTabs();
         try self.attach();
         const tab = self.selected();
@@ -302,15 +329,19 @@ const Window = struct {
         if (!self.store.palette and self.dialog == null and !webFullscreen(self.web())) _ = send(self.native, "makeFirstResponder:", bool, .{self.web()});
     }
     fn attach(self: *Window) !void {
+        if (self.closed) return;
         const current = self.selected();
         const attached = try self.store.attached(model.now());
         defer attached.deinit();
         var ids: [10]Id = @splat(null);
         var n: usize = 0;
+        var expiry: ?f64 = null;
         while (try attached.next()) {
             ids[n] = str(attached.text(0));
             n += 1;
+            if (!attached.isNull(1)) expiry = @min(expiry orelse std.math.inf(f64), attached.real(1));
         }
+        self.scheduleAttachmentExpiry(expiry);
         for (self.tabs.items) |tab| {
             // WebKit temporarily replaces this view with a placeholder and owns
             // its parent/frame throughout entry, presentation and exit.
@@ -328,6 +359,22 @@ const Window = struct {
                 native_ui.frame(tab.web, native_ui.bounds(self.content));
             } else native_ui.remove(tab.web);
         }
+    }
+    fn cancelAttachmentExpiry(self: *Window) void {
+        send(self.attachment_timer, "invalidate", void, .{});
+        o.release(self.attachment_timer);
+        self.attachment_timer = null;
+        self.attachment_expiry = null;
+    }
+    fn scheduleAttachmentExpiry(self: *Window, expiry: ?f64) void {
+        if (self.attachment_expiry == expiry) return;
+        self.cancelAttachmentExpiry();
+        const at = expiry orelse return;
+        self.attachment_expiry = at;
+        const date = send(o.cls("NSDate"), "dateWithTimeIntervalSince1970:", Id, .{at});
+        self.attachment_timer = o.retain(send(o.cls("NSTimer"), "timerWithTimeInterval:target:selector:userInfo:repeats:", Id, .{ @max(0, at - model.now()), delegate, o.sel("attachmentExpired:"), self.native, false }));
+        send(self.attachment_timer, "setFireDate:", void, .{date});
+        send(send(o.cls("NSRunLoop"), "mainRunLoop", Id, .{}), "addTimer:forMode:", void, .{ self.attachment_timer, NSRunLoopCommonModes });
     }
     fn renderTabs(self: *Window) void {
         const current = self.selected();
@@ -2067,25 +2114,40 @@ fn updateMetadata(w: *Window, tab: *Tab) !void {
     const title = send(tab.web, "title", Id, .{});
     if (url == null) return;
     const text = str(a.absolute(url));
-    if (!eq(tab.url, text)) {
+    const url_changed = !eq(tab.url, text);
+    const title_changed = o.text(title).len > 0 and !eq(tab.title, title);
+    if (!url_changed and !title_changed) return;
+    const next_title = if (title_changed) title else tab.title;
+    // Commit tab and history together before updating the cached state. A failed
+    // write must remain eligible for the next callback, even if values repeat.
+    const db = w.store.db;
+    try db.exec("BEGIN IMMEDIATE");
+    errdefer db.exec("ROLLBACK") catch {};
+    try db.execute("UPDATE tabs SET url=?,title=? WHERE id=?", &.{ value(text), value(next_title), value(tab.id) });
+    if (tab.visit) |id| try db.execute("UPDATE visits SET title=? WHERE id=? AND title IS NOT ?", &.{ value(next_title), .{ .integer = id }, value(next_title) });
+    try db.exec("COMMIT");
+    if (url_changed) {
         tab.icon_generation += 1;
         o.release(tab.icon_candidates);
         tab.icon_candidates = null;
         o.release(tab.favicon);
         tab.favicon = null;
     }
-    const changed = !eq(tab.url, text) or (o.text(title).len > 0 and !eq(tab.title, title));
-    if (changed) {
-        o.release(tab.url);
-        tab.url = o.retain(text);
-        if (o.text(title).len > 0) {
-            o.release(tab.title);
-            tab.title = o.retain(title);
-        }
-        try w.store.db.execute("UPDATE tabs SET url=?,title=? WHERE id=?", &.{ value(tab.url), value(tab.title), value(tab.id) });
-        if (tab.visit) |id| try w.store.db.execute("UPDATE visits SET title=? WHERE id=?", &.{ value(tab.title), .{ .integer = id } });
-        w.updateTabMetadata(tab);
+    o.release(tab.url);
+    tab.url = o.retain(text);
+    if (title_changed) {
+        o.release(tab.title);
+        tab.title = o.retain(title);
     }
+    w.updateTabMetadata(tab);
+}
+fn webChanged(_: ?*anyopaque, web: Id, changes: c_uint) callconv(.c) void {
+    std.debug.assert(send(o.cls("NSThread"), "isMainThread", bool, .{}));
+    // Resolve ownership at delivery time: a live WebView can move to a child
+    // window, and a replaced/closed WebView must never update its old tab.
+    const found = forWeb(web) orelse return;
+    if (changes & 1 != 0) updateMetadata(found.window, found.tab) catch |e| report(e);
+    if (changes & 2 != 0 and !webFullscreen(web)) found.window.attach() catch |e| report(e);
 }
 fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
@@ -2124,6 +2186,7 @@ fn createWeb(_: Id, _: o.Sel, web: Id, configuration: Id, action: Id, _: Id) cal
         return null;
     };
     for (found.window.tabs.items) |tab| if (eq(tab.id, id)) {
+        tab.stopObserving();
         web_inspector.close(tab.web);
         send(tab.web, "setNavigationDelegate:", void, .{@as(Id, null)});
         send(tab.web, "setUIDelegate:", void, .{@as(Id, null)});
@@ -2137,6 +2200,8 @@ fn createWeb(_: Id, _: o.Sel, web: Id, configuration: Id, action: Id, _: Id) cal
         send(tab.web, "setCustomUserAgent:", void, .{userAgent()});
         send(tab.web, "setNavigationDelegate:", void, .{delegate});
         send(tab.web, "setUIDelegate:", void, .{delegate});
+        tab.observe();
+        found.window.attach() catch |e| report(e);
         _ = action;
         return tab.web;
     };
@@ -2163,16 +2228,15 @@ fn prompt(_: Id, _: o.Sel, web: Id, message: Id, default_text: Id, _: Id, handle
     };
     found.window.showDialog(found.tab, message, default_text, handler, .prompt);
 }
-fn timerCallback(_: Id, _: o.Sel, _: Id) callconv(.c) void {
-    if (download_manager) |*manager| manager.tick() catch |e| report(e);
-    for (windows.items) |w| if (w.owned_downloads) |*manager| manager.tick() catch |e| report(e);
-    for (windows.items) |w| {
-        if (w.closed) continue;
-        for (w.tabs.items) |tab| if (tab.web != null) {
-            updateMetadata(w, tab) catch |e| report(e);
-        };
-        w.attach() catch |e| report(e);
-    }
+fn attachmentExpired(_: Id, _: o.Sel, timer: Id) callconv(.c) void {
+    const w = forNative(send(timer, "userInfo", Id, .{})) orelse return;
+    if (w.attachment_timer != timer) return;
+    w.cancelAttachmentExpiry();
+    w.attach() catch |e| report(e);
+}
+fn activated(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
+    const w = forNative(send(notification, "object", Id, .{})) orelse return;
+    w.attach() catch |e| report(e);
 }
 fn resized(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
     const w = forNative(send(notification, "object", Id, .{})) orelse return;
@@ -2185,6 +2249,7 @@ fn closing(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
 }
 fn closeWindow(w: *Window) void {
     if (w.closed) return;
+    w.cancelAttachmentExpiry();
     w.stopObservingTabs();
     if (w.dialog != null) w.finishDialog(false);
     w.dismissPalette();
@@ -2275,7 +2340,6 @@ fn start() !void {
     for (windows.items) |w| if (eq(w.store.window, active_id)) {
         presentWindow(w.native);
     };
-    timer = o.retain(send(o.cls("NSTimer"), "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:", Id, .{ @as(f64, 0.5), delegate, o.sel("tick:"), @as(Id, null), true }));
     const arguments = send(send(o.cls("NSProcessInfo"), "processInfo", Id, .{}), "arguments", Id, .{});
     for (1..send(arguments, "count", usize, .{})) |i| {
         const text = o.text(send(arguments, "objectAtIndex:", Id, .{i}));
@@ -2310,6 +2374,7 @@ pub fn register() void {
     o.objc_registerClassPair(web);
     const d = o.objc_allocateClassPair(o.cls("NSObject"), "BroderDelegate", 0);
     o.method(d, "tabStripScrolled:", &tabStripScrolled, "v@:@");
+    o.method(d, "windowDidBecomeKey:", &activated, "v@:@");
     o.method(d, "application:openURLs:", &openURLs, "v@:@@");
     o.method(d, "_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:", &contextMenu, "v@:@@@@@?");
     o.method(d, "openLinkTab:", &openLinkTab, "v@:@");
@@ -2322,7 +2387,7 @@ pub fn register() void {
         .{ "action:", &actionCallback, "v@:@" },                                                                                    .{ "selectNumber:", &numberCallback, "v@:@" },                                                             .{ "noop:", &noop, "v@:@" },
         .{ "closeTabItem:", &closeItem, "v@:@" },                                                                                   .{ "closeOthersItem:", &closeOthersItem, "v@:@" },                                                         .{ "copyTabItem:", &copyItem, "v@:@" },
         .{ "moveTabItem:", &moveItem, "v@:@" },                                                                                     .{ "windowDidResize:", &resized, "v@:@" },                                                                 .{ "windowDidMove:", &resized, "v@:@" },
-        .{ "windowWillClose:", &closing, "v@:@" },                                                                                  .{ "tick:", &timerCallback, "v@:@" },                                                                      .{ "webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:", &mediaRequest, "v@:@@@Q@?" },
+        .{ "windowWillClose:", &closing, "v@:@" },                                                                                  .{ "attachmentExpired:", &attachmentExpired, "v@:@" },                                                     .{ "webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:", &mediaRequest, "v@:@@@Q@?" },
         .{ "webView:decidePolicyForNavigationResponse:decisionHandler:", &responsePolicy, "v@:@@@?" },                              .{ "webView:navigationAction:didBecomeDownload:", &becameDownload, "v@:@@@" },                             .{ "webView:navigationResponse:didBecomeDownload:", &becameDownload, "v@:@@@" },
         .{ "download:decideDestinationUsingResponse:suggestedFilename:completionHandler:", &downloadDestination, "v@:@@@@?" },      .{ "downloadDidFinish:", &downloadFinished, "v@:@" },                                                      .{ "download:didFailWithError:resumeData:", &downloadFailed, "v@:@@@" },
         .{ "webView:didStartProvisionalNavigation:", &didStart, "v@:@@" },                                                          .{ "webView:didFinishNavigation:", &didFinish, "v@:@@" },                                                  .{ "webView:decidePolicyForNavigationAction:decisionHandler:", &decidePolicy, "v@:@@@?" },
@@ -2625,6 +2690,10 @@ test "AppKit window palette and live WebKit tab identity" {
     try testTabInsertion();
     try testTabDragging();
     try testPageFullscreenOwnership();
+    try testMetadataObservations();
+    try testTabSyncFailureCleanup();
+    try testAttachmentEvents();
+    try testDownloadProgressEvents();
     try testPrivateWindows(w);
     try testTabSelectionPreviews();
     try std.testing.expect(broder_test_desktop_isolated());
@@ -3545,6 +3614,7 @@ fn testPrivateDownload(w: *Window, regular: sql.Database) !void {
     while (try w.store.db.scalar("SELECT count(*) FROM downloads WHERE source=? AND status='completed'", &.{value(str(a.absolute(url)))}) == 0 and model.now() < deadline) pump();
     const destination = try w.store.db.string("SELECT destination FROM downloads WHERE source=? AND status='completed'", &.{value(str(a.absolute(url)))});
     try std.testing.expect(destination != null);
+    try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT received_bytes=21 AND total_bytes=21 AND fraction=1 FROM downloads WHERE source=? AND status='completed'", &.{value(str(a.absolute(url)))}));
     const saved = o.retain(a.url(o.text(destination)));
     defer o.release(saved);
     const data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{saved});
@@ -3563,6 +3633,56 @@ fn testPrivateDownload(w: *Window, regular: sql.Database) !void {
     send(w.native, "performClose:", void, .{@as(Id, null)});
     // Closing private storage forgets the record but never deletes saved files.
     try std.testing.expect(send(files, "fileExistsAtPath:", bool, .{send(saved, "path", Id, .{})}));
+}
+
+fn testDownloadProgressEvents() !void {
+    download_manager = .{ .db = database.?, .delegate = delegate };
+    defer {
+        download_manager.?.deinit();
+        download_manager = null;
+    }
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const directory = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(files, "removeItemAtURL:error:", bool, .{ directory, @as(Id, null) });
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer closeWindow(w);
+        w.dismissPalette();
+        try w.store.db.setSetting("downloads.directory", a.absolute(directory));
+        var buffer: [128]u8 = undefined;
+        const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/slow", .{port}));
+        try load(w, w.selected().?, url);
+        const deadline = model.now() + 8;
+        const query = "SELECT id FROM downloads WHERE source=? AND status='downloading' AND received_bytes>0 AND total_bytes>received_bytes AND fraction>0 AND fraction<1";
+        var id: Id = null;
+        while (id == null and model.now() < deadline) {
+            pump();
+            id = try w.store.db.string(query, &.{value(str(a.absolute(url)))});
+        }
+        try std.testing.expect(id != null);
+        const manager = w.downloadManager().?;
+        manager.cancel(o.text(id));
+        const cancel_deadline = model.now() + 8;
+        while (!eqText(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)}), "cancelled") and model.now() < cancel_deadline) pump();
+        try std.testing.expectEqualStrings("cancelled", o.text(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)})));
+        // Retry from the source so the fixture need not implement HTTP ranges.
+        try w.store.db.execute("UPDATE downloads SET resume_data=NULL WHERE id=?", &.{value(id)});
+        try manager.retry(o.text(id), w.web());
+        const retry_deadline = model.now() + 8;
+        const previous_bytes = try w.store.db.scalar("SELECT received_bytes FROM downloads WHERE id=?", &.{value(id)});
+        while (try w.store.db.scalar("SELECT received_bytes FROM downloads WHERE id=?", &.{value(id)}) == previous_bytes and model.now() < retry_deadline) pump();
+        try std.testing.expect(try w.store.db.scalar("SELECT received_bytes FROM downloads WHERE id=?", &.{value(id)}) != previous_bytes);
+        manager.cancel(o.text(id));
+        const final_deadline = model.now() + 8;
+        while (!eqText(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)}), "cancelled") and model.now() < final_deadline) pump();
+        try std.testing.expectEqualStrings("cancelled", o.text(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)})));
+    }
+    try database.?.execute("DELETE FROM settings WHERE key='downloads.directory'", &.{});
 }
 
 extern "c" fn broder_test_drag_create(Id, Id, Id, f64) Id;
@@ -3719,6 +3839,185 @@ fn testTabDragging() !void {
 }
 
 extern "c" fn broder_test_web_fullscreen_state(Id, isize) void;
+fn testMetadataObservations() !void {
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer if (!w.closed) closeWindow(w);
+        w.dismissPalette();
+        const tab = w.selected().?;
+        const web = o.retain(tab.web);
+        defer o.release(web);
+        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Initial event title</title>"), a.url("https://events.broder.test/page") });
+        const deadline = model.now() + 8;
+        while ((tab.visit == null or !eqText(tab.title, "Initial event title")) and model.now() < deadline) pump();
+        try std.testing.expect(tab.visit != null);
+        const visit = tab.visit.?;
+        _ = try w.store.add(.web, null, true);
+        try w.sync(); // Background titles, as well as the selected URL, reach the cell.
+        o.release(try testJavaScript(web, "document.title='Title after loading'; history.replaceState({}, '', '/replaced'); 'done'"));
+        const changed_deadline = model.now() + 8;
+        while ((!eqText(tab.title, "Title after loading") or !eqText(tab.url, "https://events.broder.test/replaced")) and model.now() < changed_deadline) pump();
+        try std.testing.expectEqualStrings("Title after loading", o.text(tab.title));
+        try std.testing.expectEqualStrings("Title after loading", o.text(send(ui.native.id(tab.cell.?.title), "stringValue", Id, .{})));
+        try std.testing.expectEqualStrings("https://events.broder.test/replaced", o.text(try w.store.db.string("SELECT url FROM tabs WHERE id=?", &.{value(tab.id)})));
+        try std.testing.expectEqualStrings("Title after loading", o.text(try w.store.db.string("SELECT title FROM visits WHERE id=?", &.{.{ .integer = visit }})));
+        // Repeated KVO notifications must not write the same metadata again.
+        try w.store.db.exec("CREATE TEMP TABLE metadata_writes(n); CREATE TEMP TRIGGER metadata_write AFTER UPDATE OF url,title ON tabs BEGIN INSERT INTO metadata_writes VALUES (1); END");
+        send(web, "willChangeValueForKey:", void, .{str("title")});
+        send(web, "didChangeValueForKey:", void, .{str("title")});
+        pump();
+        try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM metadata_writes", &.{}));
+        try w.store.db.exec("DROP TRIGGER metadata_write; DROP TABLE metadata_writes");
+        // A rejected history write must roll back the tab row and leave cached
+        // metadata unchanged, so a later delivery of the same values can retry.
+        tab.stopObserving();
+        o.release(try testJavaScript(web, "document.title='Recovered metadata'; history.replaceState({}, '', '/recovered'); 'done'"));
+        const native_deadline = model.now() + 8;
+        while ((!eqText(send(web, "title", Id, .{}), "Recovered metadata") or !std.mem.eql(u8, a.absolute(send(web, "URL", Id, .{})), "https://events.broder.test/recovered")) and model.now() < native_deadline) pump();
+        try std.testing.expectEqualStrings("Recovered metadata", o.text(send(web, "title", Id, .{})));
+        try std.testing.expectEqualStrings("https://events.broder.test/recovered", a.absolute(send(web, "URL", Id, .{})));
+        const generation = tab.icon_generation;
+        {
+            try w.store.db.exec("CREATE TEMP TRIGGER reject_history BEFORE UPDATE ON visits BEGIN SELECT RAISE(ABORT,'metadata failure fixture'); END");
+            defer w.store.db.exec("DROP TRIGGER reject_history") catch {};
+            try std.testing.expectError(error.SQLite, updateMetadata(w, tab));
+            try std.testing.expectEqualStrings("Title after loading", o.text(tab.title));
+            try std.testing.expectEqualStrings("https://events.broder.test/replaced", o.text(tab.url));
+            try std.testing.expectEqual(generation, tab.icon_generation);
+            try std.testing.expectEqualStrings("Title after loading", o.text(try w.store.db.string("SELECT title FROM tabs WHERE id=?", &.{value(tab.id)})));
+            try std.testing.expectEqualStrings("Title after loading", o.text(try w.store.db.string("SELECT title FROM visits WHERE id=?", &.{.{ .integer = visit }})));
+        }
+        tab.observe();
+        const recovered_deadline = model.now() + 8;
+        while (!eqText(tab.title, "Recovered metadata") and model.now() < recovered_deadline) pump();
+        try std.testing.expectEqualStrings("Recovered metadata", o.text(tab.title));
+        try std.testing.expectEqualStrings("Recovered metadata", o.text(try w.store.db.string("SELECT title FROM visits WHERE id=?", &.{.{ .integer = visit }})));
+        {
+            try w.store.db.exec("CREATE TEMP TABLE history_writes(n); CREATE TEMP TRIGGER history_write AFTER UPDATE OF title ON visits BEGIN INSERT INTO history_writes VALUES (1); END");
+            defer w.store.db.exec("DROP TRIGGER history_write; DROP TABLE history_writes") catch {};
+            o.release(try testJavaScript(web, "history.replaceState({}, '', '/url-only'); 'done'"));
+            const url_deadline = model.now() + 8;
+            while (!eqText(tab.url, "https://events.broder.test/url-only") and model.now() < url_deadline) pump();
+            try std.testing.expectEqualStrings("https://events.broder.test/url-only", o.text(tab.url));
+            try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM history_writes", &.{}));
+        }
+        // Moving preserves the registration; callback ownership follows the view.
+        try moveTab(w, 0);
+        const moved = windows.items[windows.items.len - 1];
+        defer if (!moved.closed) closeWindow(moved);
+        try std.testing.expect(moved.web() == web and tab.observation != null);
+        o.release(try testJavaScript(web, "document.title='Moved title'; history.pushState({}, '', '/pushed#hash'); 'done'"));
+        const moved_deadline = model.now() + 8;
+        while ((!eqText(tab.title, "Moved title") or !eqText(tab.url, "https://events.broder.test/pushed#hash")) and model.now() < moved_deadline) pump();
+        try std.testing.expectEqualStrings("Moved title", o.text(try moved.store.db.string("SELECT title FROM tabs WHERE id=?", &.{value(tab.id)})));
+        try std.testing.expectEqualStrings("https://events.broder.test/pushed#hash", o.text(send(ui.native.id(tab.cell.?.title), "stringValue", Id, .{})));
+        // Popup creation replaces the provisional WebView; the replacement must
+        // receive its own metadata observer even before its first navigation.
+        const config = o.new("WKWebViewConfiguration");
+        defer o.release(config);
+        const popup = createWeb(delegate, o.sel("webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:"), web, config, null, null);
+        try std.testing.expect(popup != null);
+        const popup_tab = forWeb(popup).?.tab;
+        _ = send(popup, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Popup initial</title>"), a.url("about:blank") });
+        const popup_deadline = model.now() + 8;
+        while (!eqText(popup_tab.title, "Popup initial") and model.now() < popup_deadline) pump();
+        o.release(try testJavaScript(popup, "document.title='Popup callback'; 'done'"));
+        const popup_changed_deadline = model.now() + 8;
+        while (!eqText(popup_tab.title, "Popup callback") and model.now() < popup_changed_deadline) pump();
+        try std.testing.expectEqualStrings("Popup callback", o.text(try moved.store.db.string("SELECT title FROM tabs WHERE id=?", &.{value(popup_tab.id)})));
+        // Queue a callback, then close both owners (including private storage)
+        // before delivery. The retained WebView can still emit after disposal.
+        send(web, "willChangeValueForKey:", void, .{str("title")});
+        send(web, "didChangeValueForKey:", void, .{str("title")});
+        closeWindow(w);
+        closeWindow(moved);
+        send(web, "willChangeValueForKey:", void, .{str("URL")});
+        send(web, "didChangeValueForKey:", void, .{str("URL")});
+        pump();
+    }
+}
+
+fn testTabSyncFailureCleanup() !void {
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer closeWindow(w);
+        const original = w.selected().?;
+        const original_observer = original.observation;
+        const added = try w.store.add(.web, a.url("about:blank"), false);
+        // Fail after a new WebView and its observer have been created.
+        {
+            try w.store.db.exec("CREATE TEMP TRIGGER reject_tab_load BEFORE UPDATE OF url ON tabs BEGIN SELECT RAISE(ABORT,'tab load failure fixture'); END");
+            defer w.store.db.exec("DROP TRIGGER reject_tab_load") catch {};
+            try std.testing.expectError(error.SQLite, w.sync());
+            try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+            try std.testing.expect(w.tabs.items[0] == original and original.observation == original_observer);
+        }
+        // Fail after one new tab has entered the provisional list, exercising
+        // list cleanup as well as cleanup of the currently constructing tab.
+        try w.store.db.execute("INSERT INTO tabs(id,window_id,position,kind,title) VALUES ('invalid-event-tab',?,99,'invalid','Invalid fixture')", &.{value(w.store.window)});
+        try std.testing.expectError(error.InvalidTabKind, w.sync());
+        try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+        try std.testing.expect(w.tabs.items[0] == original);
+        try w.store.db.exec("DELETE FROM tabs WHERE id='invalid-event-tab'");
+        // Now commit the list, then fail the attachment query. The committed
+        // list must stay owned by the window, usable on retry and on closure.
+        {
+            try w.store.db.exec("ALTER TABLE tab_focus RENAME TO unavailable_focus");
+            defer w.store.db.exec("ALTER TABLE unavailable_focus RENAME TO tab_focus") catch {};
+            try std.testing.expectError(error.SQLite, w.sync());
+            try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+            try std.testing.expect(w.tabs.items[0] == original);
+            try std.testing.expect(eq(w.tabs.items[1].id, added));
+        }
+        try w.sync();
+        try std.testing.expect(w.tabs.items[0] == original and original.observation == original_observer);
+        try std.testing.expect(w.tabs.items[1].observation != null);
+        // Drain callbacks queued by both failed constructions and the live view.
+        pump();
+        pump();
+    }
+}
+
+fn testAttachmentEvents() !void {
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer if (!w.closed) closeWindow(w);
+        const first = w.selected().?;
+        _ = try w.store.add(.web, null, true);
+        try w.sync();
+        try std.testing.expect(send(first.web, "superview", Id, .{}) == w.content);
+        try std.testing.expect(send(first.web, "isHidden", bool, .{}));
+        try std.testing.expect(w.attachment_timer != null);
+        // Bring the actual SQL deadline close without waiting a full minute.
+        try w.store.db.execute("UPDATE tab_focus SET last_active_at=? WHERE tab_id=?", &.{ .{ .real = model.now() - 59.9 }, value(first.id) });
+        try w.attach();
+        const old_timer = o.retain(w.attachment_timer);
+        defer o.release(old_timer);
+        try w.store.select(first.id);
+        try w.sync();
+        try std.testing.expect(!send(old_timer, "isValid", bool, .{}));
+        try std.testing.expect(!send(first.web, "isHidden", bool, .{}));
+        // Only the background tab expires; selected tabs have no deadline.
+        const background = w.tabs.items[1];
+        try w.store.db.execute("UPDATE tab_focus SET last_active_at=? WHERE tab_id=?", &.{ .{ .real = model.now() - 59.9 }, value(background.id) });
+        try w.attach();
+        const deadline = model.now() + 2;
+        while (send(background.web, "superview", Id, .{}) != null and model.now() < deadline) pump();
+        try std.testing.expect(send(background.web, "superview", Id, .{}) == null);
+        try std.testing.expect(send(first.web, "superview", Id, .{}) == w.content);
+        try std.testing.expect(w.attachment_timer == null and w.attachment_expiry == null);
+        try w.store.select(background.id);
+        try w.sync();
+        try std.testing.expect(send(background.web, "superview", Id, .{}) == w.content);
+        const closing_timer = o.retain(w.attachment_timer);
+        defer o.release(closing_timer);
+        closeWindow(w);
+        try std.testing.expect(!send(closing_timer, "isValid", bool, .{}));
+        send(closing_timer, "fire", void, .{});
+        pump();
+    }
+}
+
 fn testPageFullscreenOwnership() !void {
     for ([_]Window.Mode{ .regular, .private }) |mode| {
         const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
@@ -3742,15 +4041,41 @@ fn testPageFullscreenOwnership() !void {
         for ([_]isize{ 1, 2, 3 }) |state| {
             broder_test_web_fullscreen_state(web, state);
             try w.sync(); // Includes attach, layout and focus restoration.
-            timerCallback(null, o.sel("tick:"), null);
+            pump();
             try std.testing.expect(send(web, "superview", Id, .{}) == host);
             try std.testing.expectEqual(fullscreen_frame, send(web, "frame", o.Rect, .{}));
             try std.testing.expect(!send(web, "isHidden", bool, .{}));
         }
         broder_test_web_fullscreen_state(web, 0);
-        try w.sync();
+        // Fullscreen KVO alone must restore the normal hierarchy.
+        const exit_deadline = model.now() + 2;
+        while (send(web, "superview", Id, .{}) != w.content and model.now() < exit_deadline) pump();
         try std.testing.expect(send(web, "superview", Id, .{}) == w.content);
         try std.testing.expectEqual(native_ui.bounds(w.content), send(web, "frame", o.Rect, .{}));
         try std.testing.expect(w.web() == web);
+        // Expiry/selection can happen while WebKit owns the view. Even an
+        // expired background page remains untouched until the exit callback.
+        broder_test_web_fullscreen_state(web, 1);
+        native_ui.add(host, web);
+        native_ui.frame(web, fullscreen_frame);
+        _ = try w.store.add(.web, null, true);
+        try w.sync();
+        const fullscreen_tab = w.tabs.items[0];
+        try w.store.db.execute("UPDATE tab_focus SET last_active_at=? WHERE tab_id=?", &.{ .{ .real = model.now() - 59.9 }, value(fullscreen_tab.id) });
+        try w.attach();
+        broder_test_web_fullscreen_state(web, 2);
+        const expiry_deadline = model.now() + 2;
+        while (w.attachment_timer != null and model.now() < expiry_deadline) pump();
+        try std.testing.expect(w.attachment_timer == null);
+        try std.testing.expect(send(web, "superview", Id, .{}) == host);
+        try std.testing.expectEqual(fullscreen_frame, send(web, "frame", o.Rect, .{}));
+        try std.testing.expect(!send(web, "isHidden", bool, .{}));
+        broder_test_web_fullscreen_state(web, 3);
+        try w.attach();
+        try std.testing.expect(send(web, "superview", Id, .{}) == host);
+        broder_test_web_fullscreen_state(web, 0);
+        const detached_deadline = model.now() + 2;
+        while (send(web, "superview", Id, .{}) != null and model.now() < detached_deadline) pump();
+        try std.testing.expect(send(web, "superview", Id, .{}) == null);
     }
 }

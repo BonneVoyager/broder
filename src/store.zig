@@ -239,7 +239,7 @@ pub const Store = struct {
         return self.db.query(@embedFile("search.sql"), &.{ obj(self.window), t(query), obj(try self.selected()) });
     }
     pub fn attached(self: Store, at: f64) !sql.Query {
-        return self.db.query("SELECT tabs.id FROM tabs JOIN windows ON tabs.window_id=windows.id LEFT JOIN tab_focus ON tab_focus.tab_id=tabs.id WHERE tabs.window_id=? AND tabs.kind='web' AND (tabs.id=windows.selected_tab_id OR tab_focus.last_active_at>?) ORDER BY (tabs.id=windows.selected_tab_id) DESC,tab_focus.sequence DESC LIMIT 10", &.{ obj(self.window), .{ .real = at - 60 } });
+        return self.db.query("SELECT tabs.id,CASE WHEN tabs.id=windows.selected_tab_id THEN NULL ELSE tab_focus.last_active_at+60 END FROM tabs JOIN windows ON tabs.window_id=windows.id LEFT JOIN tab_focus ON tab_focus.tab_id=tabs.id WHERE tabs.window_id=? AND tabs.kind='web' AND (tabs.id=windows.selected_tab_id OR tab_focus.last_active_at+60>?) ORDER BY (tabs.id=windows.selected_tab_id) DESC,tab_focus.sequence DESC LIMIT 10", &.{ obj(self.window), .{ .real = at } });
     }
 };
 pub fn record(db: Database, url: o.Id, title: []const u8, at: f64, aliases: []const o.Id) !?i64 {
@@ -414,6 +414,7 @@ test "attachment projection pins selected and expires idle pages with ten-view l
     defer recent.deinit();
     var count: usize = 0;
     while (try recent.next()) {
+        if (count == 0) try std.testing.expect(recent.isNull(1)) else try std.testing.expect(recent.real(1) > now());
         count += 1;
     }
     try std.testing.expectEqual(@as(usize, 10), count);
@@ -422,6 +423,20 @@ test "attachment projection pins selected and expires idle pages with ten-view l
     try std.testing.expect(try expired.next());
     try std.testing.expectEqualStrings(o.text(try s.selected()), expired.text(0));
     try std.testing.expect(!try expired.next());
+    try s.db.execute("UPDATE tab_focus SET last_active_at=100 WHERE tab_id != ?", &.{obj(try s.selected())});
+    const before = try s.attached(159.99);
+    defer before.deinit();
+    var retained: usize = 0;
+    while (try before.next()) {
+        if (retained > 0) try std.testing.expectEqual(@as(f64, 160), before.real(1));
+        retained += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 10), retained);
+    const boundary = try s.attached(160);
+    defer boundary.deinit();
+    try std.testing.expect(try boundary.next());
+    try std.testing.expect(boundary.isNull(1));
+    try std.testing.expect(!try boundary.next());
 }
 test "history ordering literal search aliases deletion and zoom persistence" {
     const p = o.pool();
