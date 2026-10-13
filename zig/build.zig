@@ -16,6 +16,10 @@ pub fn build(b: *std.Build) void {
     tests.root_module.strip = strip;
     tests.use_llvm = llvm;
     const run_tests = b.addRunArtifact(tests);
+    if (b.option(bool, "visible-tests", "Show test windows on the desktop (default: hidden)") orelse false) {
+        run_tests.setEnvironmentVariable("BRODER_VISIBLE_TESTS", "1");
+        run_tests.has_side_effects = true;
+    } else run_tests.removeEnvironmentVariable("BRODER_VISIBLE_TESTS");
     if (b.option([]const u8, "snapshot", "Save a native test-window PNG")) |path| {
         run_tests.setEnvironmentVariable("BRODER_ZIG_SNAPSHOT", path);
         run_tests.has_side_effects = true;
@@ -24,7 +28,7 @@ pub fn build(b: *std.Build) void {
         run_tests.setEnvironmentVariable("BRODER_PALETTE_BENCHMARK", "1");
         run_tests.has_side_effects = true;
     }
-    const test_step = b.step("test", "Run Zig/native tests and UI API compile checks");
+    const test_step = b.step("test", "Run hidden Zig/native tests and UI API compile checks");
     test_step.dependOn(&run_tests.step);
     const api_checks = b.addSystemCommand(&.{ "python3", "tests/test_ui_compile.py" });
     api_checks.setCwd(b.path("."));

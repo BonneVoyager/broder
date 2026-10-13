@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const o = @import("objc.zig");
 const native_ui = @import("ui_native.zig");
 const ui = @import("ui.zig");
@@ -460,7 +461,7 @@ const Window = struct {
                 try other.store.select(r.tab);
                 self.dismissPalette();
                 try other.sync();
-                send(other.native, "makeKeyAndOrderFront:", void, .{@as(Id, null)});
+                presentWindow(other.native);
                 return;
             };
         }
@@ -889,6 +890,13 @@ fn load(w: *Window, tab: *Tab, url: Id) !void {
 fn makeWindow(existing: Id, url: Id) !*Window {
     return makeWindowWithInitial(existing, url, true);
 }
+fn hiddenTests() bool {
+    return builtin.is_test and getenv("BRODER_VISIBLE_TESTS") == null;
+}
+fn presentWindow(native: Id) void {
+    // Tests use real windows/view trees without ordering them onto the desktop.
+    if (!hiddenTests()) send(native, "makeKeyAndOrderFront:", void, .{@as(Id, null)});
+}
 fn makeWindowWithInitial(existing: Id, url: Id, create_initial: bool) !*Window {
     const db = database orelse return error.NoDatabase;
     const w = try alloc.create(Window);
@@ -920,7 +928,7 @@ fn makeWindowWithInitial(existing: Id, url: Id, create_initial: bool) !*Window {
         send(native, "setFrame:display:", void, .{ NSRectFromString(saved), true });
     } else send(native, "center", void, .{});
     try w.sync();
-    send(native, "makeKeyAndOrderFront:", void, .{@as(Id, null)});
+    presentWindow(native);
     if (w.store.palette) try w.presentPalette(false, false);
     return w;
 }
@@ -1212,7 +1220,9 @@ fn moveTab(w: *Window, i: usize) !void {
     other.dismissPalette();
 }
 fn currentModifiers() usize {
-    return send(o.cls("NSEvent"), "modifierFlags", usize, .{});
+    // Read the event being handled, not the user's current physical keyboard.
+    // Besides avoiding a release-before-dispatch race, this isolates local test input.
+    return send(send(application, "currentEvent", Id, .{}), "modifierFlags", usize, .{});
 }
 fn resultCallback(w: *Window, sender: ui.Button) void {
     w.selection = @as(usize, @intCast(sender.tag()));
@@ -1709,10 +1719,10 @@ fn start() !void {
     }
     const active_id = try db.setting("active_window");
     for (windows.items) |w| if (eq(w.store.window, active_id)) {
-        send(w.native, "makeKeyAndOrderFront:", void, .{@as(Id, null)});
+        presentWindow(w.native);
     };
     timer = o.retain(send(o.cls("NSTimer"), "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:", Id, .{ @as(f64, 0.5), delegate, o.sel("tick:"), @as(Id, null), true }));
-    send(application, "activateIgnoringOtherApps:", void, .{true});
+    if (!hiddenTests()) send(application, "activateIgnoringOtherApps:", void, .{true});
 }
 pub fn register() void {
     ui.register();
@@ -1763,6 +1773,7 @@ test "AppKit window palette and live WebKit tab identity" {
     defer o.release(p);
     register();
     application = send(o.cls("NSApplication"), "sharedApplication", Id, .{});
+    broder_test_prepare(o.cls("BroderWindow"), hiddenTests());
     delegate = o.new("BroderDelegate");
     defer o.release(delegate);
     installMenu();
@@ -1799,8 +1810,10 @@ test "AppKit window palette and live WebKit tab identity" {
         terminating = false;
     }
     const w = try makeWindow(null, null);
+    try std.testing.expect(broder_test_desktop_isolated());
     if (getenv("BRODER_PALETTE_BENCHMARK") != null) {
         try benchmarkPalette(w);
+        try std.testing.expect(broder_test_desktop_isolated());
         return;
     }
     try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
@@ -1818,6 +1831,7 @@ test "AppKit window palette and live WebKit tab identity" {
     // Row identities and the active field editor survive live filtering.
     const palette_input = w.input;
     const editor = send(w.input, "currentEditor", Id, .{});
+    try std.testing.expect(editor != null);
     const row = w.palette_rows.?.rows[0].button;
     const footer = w.footer;
     const primary_button = w.palette_actions.?.primary;
@@ -1830,6 +1844,12 @@ test "AppKit window palette and live WebKit tab identity" {
     try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
     try std.testing.expectEqual(primary_button, w.palette_actions.?.primary);
     try std.testing.expectEqual(capsule, w.palette_actions.?.capsule);
+    ui.native.textField(w.input).selectAll();
+    try std.testing.expect(broder_test_key(w.native, "x", 0, 7));
+    try std.testing.expectEqualStrings("x", ui.native.textField(w.input).text());
+    // Text editing must notify the real delegate and filter without calling search here.
+    try std.testing.expectEqualStrings("Search for “x”", o.text(w.results.items[w.results.items.len - 1].title));
+    try std.testing.expect(send(w.input, "currentEditor", Id, .{}) == editor);
     const icon_bytes = @embedFile("fixtures/favicon.png");
     broder_test_icons_start(send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ icon_bytes.ptr, icon_bytes.len }));
     defer broder_test_icons_stop();
@@ -1840,7 +1860,18 @@ test "AppKit window palette and live WebKit tab identity" {
     // Use local HTML so this test never depends on DNS or a network service.
     ui.native.textField(w.input).setText("about:blank");
     try w.search();
-    try w.activateResult(0);
+    // Clicking through the decorative Return keycap must hit its owning button.
+    const primary_key = ui.native.id(w.palette_actions.?.primary_key.root);
+    const key_bounds = native_ui.bounds(primary_key);
+    try std.testing.expect(broder_test_click(primary_key, key_bounds.size.width / 2, key_bounds.size.height / 2, ui.native.id(w.palette_actions.?.primary), command));
+    try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+    try std.testing.expect(w.input == null and w.selected().?.web == original);
+    try w.store.close(w.tabs.items[1].id);
+    try w.sync();
+    try w.presentPalette(true, false);
+    ui.native.textField(w.input).setText("about:blank");
+    try w.search();
+    try testClick(ui.native.id(w.palette_actions.?.primary));
     try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
     const moved = w.selected().?;
     _ = send(moved.web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Zig integration fixture</title><link rel=icon href=/missing.png><h1 id='fixture'>Native WebKit</h1>"), a.url("https://broder.test/fixture") });
@@ -1868,6 +1899,10 @@ test "AppKit window palette and live WebKit tab identity" {
     try std.testing.expectEqual(tab_button, moved.cell.?.button);
     try std.testing.expectEqual(other_button, w.tabs.items[0].cell.?.button);
     const tracker = ui.native.id(moved.cell.?.root);
+    if (hiddenTests()) {
+        send(tracker, "updateTrackingAreas", void, .{});
+        try std.testing.expect(!send(ui.native.id(moved.cell.?.icon), "isHidden", bool, .{}));
+    }
     send(tracker, "mouseEntered:", void, .{@as(Id, null)});
     try std.testing.expect(send(ui.native.id(moved.cell.?.icon), "isHidden", bool, .{}));
     try std.testing.expect(!send(ui.native.id(moved.cell.?.close), "isHidden", bool, .{}));
@@ -1889,7 +1924,10 @@ test "AppKit window palette and live WebKit tab identity" {
     // A persistent close control closes its current tab after indices shift.
     _ = try w.store.add(.web, null, true);
     try w.sync();
-    w.selected().?.cell.?.close.click();
+    const closing_cell = w.selected().?.cell.?;
+    // A click over the favicon/close slot must not be misreported as a tab-body click.
+    try std.testing.expect(!broder_test_click(ui.native.id(closing_cell.root), 18, 15, ui.native.id(closing_cell.button), 0));
+    try std.testing.expect(broder_test_click(ui.native.id(closing_cell.root), 18, 15, ui.native.id(closing_cell.close), 0));
     try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
     try std.testing.expectEqual(tab_button, moved.cell.?.button);
     // Close a disposable third tab, preserving the live WebKit identity fixture.
@@ -1918,7 +1956,7 @@ test "AppKit window palette and live WebKit tab identity" {
         try std.testing.expectEqualStrings(if (is_tab) "Switch to Tab" else if (result.address == null) "Run Command" else "Open", w.palette_actions.?.primary_label.text());
         try std.testing.expectEqual(result.address == null, send(ui.native.id(w.palette_actions.?.background), "isHidden", bool, .{}));
         try std.testing.expectEqual(result.address == null, send(ui.native.id(w.palette_actions.?.complete), "isHidden", bool, .{}));
-        try std.testing.expect(textCommand(w, ui.native.textField(w.input), .down));
+        try std.testing.expect(broder_test_key(w.native, "\u{f701}", 0, 125));
         try std.testing.expectEqual(action_button, w.palette_actions.?.primary);
         try std.testing.expectEqual(action_capsule, w.palette_actions.?.capsule);
     }
@@ -1952,8 +1990,7 @@ test "AppKit window palette and live WebKit tab identity" {
     const target = if (active() == other) w else other;
     const untouched = if (target == other) w else other;
     try std.testing.expect(active() != target);
-    const escape = ui.Button{ .node = v(target.palette_escape) };
-    escape.click();
+    try testClick(target.palette_escape);
     try std.testing.expect(target.input == null);
     try std.testing.expect(untouched.input != null);
 
@@ -1987,13 +2024,14 @@ test "AppKit window palette and live WebKit tab identity" {
     try std.testing.expectEqual(position, scroll.position());
     try std.testing.expect(w.native_page == page);
     try std.testing.expectEqual(controls.checkbox, w.settings_controls.?.checkbox);
-    send(ui.native.id(controls.checkbox), "performClick:", void, .{@as(Id, null)});
+    try testClick(ui.native.id(controls.checkbox));
     try std.testing.expect(!blocker.?.enabled());
     try std.testing.expectEqual(position, scroll.position());
     try std.testing.expect(w.native_page == page);
     // Structural settings changes still rebuild, but restore the viewport.
     refreshNative(.settings);
     try std.testing.expectEqual(position, w.native_scroll.?.position());
+    try std.testing.expect(broder_test_desktop_isolated());
 }
 
 fn snapshot(w: *Window, path: []const u8) !void {
@@ -2010,6 +2048,14 @@ extern "c" fn broder_test_icon_fetch(Id, ?*anyopaque, *const fn (?*anyopaque, Id
 extern "c" fn broder_test_icons_start(Id) void;
 extern "c" fn broder_test_icons_stop() void;
 extern "c" fn broder_test_icon_requests() c_int;
+extern "c" fn broder_test_prepare(Id, bool) void;
+extern "c" fn broder_test_desktop_isolated() bool;
+extern "c" fn broder_test_click(Id, f64, f64, Id, usize) bool;
+extern "c" fn broder_test_key(Id, [*:0]const u8, usize, u16) bool;
+fn testClick(control_: Id) !void {
+    const bounds = native_ui.bounds(control_);
+    try std.testing.expect(broder_test_click(control_, bounds.origin.x + bounds.size.width / 2, bounds.origin.y + bounds.size.height / 2, control_, 0));
+}
 extern "c" fn broder_test_key_event(Id, [*:0]const u8, usize, u16) Id;
 fn testShortcut(w: *Window, chars: [*:0]const u8, modifiers: usize, code: u16) !bool {
     const event = broder_test_key_event(w.native, chars, modifiers, code);
@@ -2030,6 +2076,7 @@ fn pump() void {
 
 extern "c" fn broder_test_clock() f64;
 fn benchmarkPalette(w: *Window) !void {
+    std.debug.print("PALETTE_MODE hidden={any} render=update_and_displayIfNeeded\n", .{hiddenTests()});
     const db = w.store.db;
     const queries = [_][]const u8{ "", "e", "ex", "exa", "example", "example 9", "zz-no-such-page-zz", "example 9", "example", "exa", "ex", "" };
     for ([_]usize{ 1000, 10000, 100000 }) |count| {

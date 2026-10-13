@@ -145,8 +145,14 @@ void broder_ui_bind(void *view, unsigned slot, void *scope, void *context,
         options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect | NSTrackingEnabledDuringMouseDrag
         owner:self userInfo:nil];
     [self addTrackingArea:self.area];
-    NSPoint point = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
-    [self setHovering:self.window && NSPointInRect(point, self.visibleRect)];
+    // Hidden windows cannot be hovered. Do not let the real desktop pointer
+    // influence an unordered test window's icons or screenshot.
+    BOOL hovering = NO;
+    if (self.window.visible) {
+        NSPoint point = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
+        hovering = NSPointInRect(point, self.visibleRect);
+    }
+    [self setHovering:hovering];
 }
 @end
 void broder_ui_hover_swap(void *parent, void *normal, void *hover) {
