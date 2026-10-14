@@ -1243,8 +1243,7 @@ fn perform(w: *Window, action: Action) !void {
     switch (action) {
         .new_tab => try w.presentPalette(true, false),
         .new_window => {
-            const other = try w.childWindow(null, true);
-            if (other.mode == .regular) try other.presentPalette(true, false);
+            _ = try w.childWindow(null, true);
         },
         .new_private_window => {
             _ = try makeWindowMode(null, null, true, .private, null);
@@ -2849,6 +2848,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try std.testing.expectEqualStrings("about:blank", o.text(w.selected().?.url));
     send(delegate, "application:openURLs:", void, .{ application, incoming });
     try std.testing.expectEqual(count_before + 2, w.tabs.items.len);
+    try testNewWindowPalette(w);
     try testWebMenus(w);
     try testStickyTabs();
     try testTabInsertion();
@@ -2868,6 +2868,60 @@ test "AppKit window palette and live WebKit tab identity" {
 
 extern "c" fn CGColorGetAlpha(Id) f64;
 extern "c" fn broder_test_layer_alpha(Id, f64) f64;
+
+fn testNewWindowPalette(parent: *Window) !void {
+    const parent_count = parent.tabs.items.len;
+    const parent_tab = parent.selected();
+    for ([_]enum { startup, new_window }{ .startup, .new_window }) |creation| {
+        for ([_]bool{ true, false }) |use_return| {
+            const window_count = windows.items.len;
+            if (creation == .startup) {
+                // The fresh-start path uses this same window constructor.
+                _ = try makeWindow(null, null);
+            } else {
+                // Cmd+N follows the actual window/menu action, without desktop input.
+                try std.testing.expect(broder_test_key(parent.native, "n", command, 45));
+            }
+            try std.testing.expectEqual(window_count + 1, windows.items.len);
+            const created = windows.items[windows.items.len - 1];
+            defer if (!created.closed) send(created.native, "performClose:", void, .{@as(Id, null)});
+            try std.testing.expect(created != parent and created.input != null);
+            try std.testing.expectEqual(@as(usize, 1), created.tabs.items.len);
+            const empty = created.selected().?;
+            const web = empty.web;
+            const cell = ui.native.id(empty.cell.?.root);
+            try std.testing.expect(empty.kind == .web and o.text(empty.url).len == 0);
+            const address = "about:blank";
+            // Real field-editor typing must filter through the native delegate;
+            // neither search() nor activateResult() is called directly by this test.
+            for (address) |letter| {
+                const character = [_:0]u8{letter};
+                try std.testing.expect(broder_test_key(created.native, &character, 0, 0));
+            }
+            try std.testing.expectEqualStrings(address, ui.native.textField(created.input).text());
+            try std.testing.expect(eqText(created.results.items[0].action, "navigate"));
+            try std.testing.expectEqualStrings("Open", created.palette_actions.?.primary_label.text());
+            if (use_return) {
+                try std.testing.expect(broder_test_key(created.native, "\r", 0, 36));
+            } else {
+                try testClick(ui.native.id(created.palette_actions.?.primary));
+            }
+            try std.testing.expectEqual(@as(usize, 1), created.tabs.items.len);
+            try std.testing.expectEqual(@as(usize, 1), try created.store.count());
+            try std.testing.expect(created.input == null and !created.store.palette);
+            try std.testing.expect(created.selected() == empty and empty.web == web);
+            try std.testing.expectEqual(cell, ui.native.id(empty.cell.?.root));
+            try std.testing.expectEqualStrings(address, o.text(empty.url));
+            try std.testing.expect(eq(try created.store.selected(), empty.id));
+            const deadline = model.now() + 8;
+            while (!eqText(send(send(web, "URL", Id, .{}), "absoluteString", Id, .{}), address) and model.now() < deadline) pump();
+            try std.testing.expectEqualStrings(address, a.absolute(send(web, "URL", Id, .{})));
+            try std.testing.expectEqual(parent_count, parent.tabs.items.len);
+            try std.testing.expect(parent.selected() == parent_tab);
+            try std.testing.expect(broder_test_desktop_isolated());
+        }
+    }
+}
 
 fn expectTabFades(w: *Window, cell: tab_cell.Cell, viewport: o.Rect) !void {
     const mask = send(send(w.strip_tabs, "layer", Id, .{}), "mask", Id, .{});
