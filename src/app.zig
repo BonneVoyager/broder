@@ -18,6 +18,7 @@ const downloads = @import("downloads.zig");
 const observations = @import("observations.zig");
 const web_inspector = @import("web_inspector.zig");
 const file_types = @import("file_types.zig");
+const passkeys = @import("passkeys.zig");
 var blocker: ?adblock.Blocker = null;
 var download_manager: ?downloads.Manager = null;
 extern "c" fn broder_tab_drag_bind(Id, Id, Id, Id, Id) void;
@@ -80,6 +81,7 @@ const Tab = struct {
         o.release(self.favicon);
         o.release(self.icon_candidates);
         if (self.web != null) {
+            passkeys.unregister(self.web);
             web_inspector.close(self.web);
             send(self.web, "stopLoading", void, .{});
             send(self.web, "setNavigationDelegate:", void, .{@as(Id, null)});
@@ -280,6 +282,7 @@ const Window = struct {
                     defer o.release(config);
                     self.configureWeb(config);
                     tab.web = send(send(o.cls("BroderWebView"), "alloc", Id, .{}), "initWithFrame:configuration:", Id, .{ o.rect(0, 0, 1180, 759), config });
+                    _ = passkeys.register(tab.web);
                     _ = web_inspector.configureWindow(tab.web);
                     send(tab.web, "setNavigationDelegate:", void, .{delegate});
                     send(tab.web, "setUIDelegate:", void, .{delegate});
@@ -354,9 +357,11 @@ const Window = struct {
         }
         self.scheduleAttachmentExpiry(expiry);
         for (self.tabs.items) |tab| {
+            if (tab.web == null) continue;
+            if (current != tab) passkeys.cancel(tab.web);
             // WebKit temporarily replaces this view with a placeholder and owns
             // its parent/frame throughout entry, presentation and exit.
-            if (tab.web == null or webFullscreen(tab.web)) continue;
+            if (webFullscreen(tab.web)) continue;
             var keep = false;
             for (ids[0..n]) |id| {
                 if (eq(id, tab.id)) {
@@ -852,10 +857,10 @@ const Window = struct {
         self.native_scroll = ui.scroll(v(page), v(doc), .{ .frame = o.rect(left, 74, width, @max(0, native_ui.bounds(page).size.height - 74)) });
         o.release(doc);
         var y: f64 = 12;
-        const passkeys = settingsGroup(doc, "Passkeys", width, y, 130);
+        const passkey_group = settingsGroup(doc, "Passkeys", width, y, 130);
         y += 154;
-        _ = ui.label(v(passkeys), .{ .text = "Phone passkeys are unavailable in this development build.", .frame = o.rect(12, 36, width - 96, 24), .font_size = 13, .color = .primary });
-        _ = ui.label(v(passkeys), .{ .text = "Your phone manages the passkeys. Broder does not save them in its profile.", .frame = o.rect(12, @as(f64, 70), width - 96, 44), .font_size = 13, .color = .secondary });
+        _ = ui.label(v(passkey_group), .{ .text = if (passkeys.available()) "Use phone passkeys by scanning a QR code when a website asks you to sign in." else "Phone passkeys are unavailable on this macOS version.", .frame = o.rect(12, 36, width - 96, 32), .font_size = 13, .color = .primary });
+        _ = ui.label(v(passkey_group), .{ .text = "Keep Bluetooth on and your phone nearby. Your phone stores the passkeys; Broder does not save them or pair with your phone.", .frame = o.rect(12, @as(f64, 70), width - 96, 44), .font_size = 13, .color = .secondary });
         const count = try self.store.db.scalar("SELECT count(*) FROM site_zoom", &.{});
         const zoom_box = settingsGroup(doc, "Zoom", width, y, 112 + @as(f64, @floatFromInt(count)) * 38);
         y += 136 + @as(f64, @floatFromInt(count)) * 38;
@@ -1917,6 +1922,7 @@ fn historyEntry(w: *Window, sender: ui.Button) void {
     w.sync() catch |e| report(e);
 }
 fn didStart(_: Id, _: o.Sel, web: Id, _: Id) callconv(.c) void {
+    passkeys.cancel(web);
     if (forWeb(web)) |found| {
         if (found.window.file_panel) |panel| if (panel.tab == found.tab) found.window.cancelFilePanel();
         if (found.window.dialog) |d| if (d.tab == found.tab) {

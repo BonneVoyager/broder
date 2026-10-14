@@ -8,4 +8,5 @@ test {
     _ = @import("policies.zig");
     _ = @import("adblock.zig");
     _ = @import("downloads.zig");
+    _ = @import("passkeys.zig");
 }

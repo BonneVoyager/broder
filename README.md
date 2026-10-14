@@ -137,9 +137,30 @@ Link menus contain Open Link in New Tab and Open Link in New Window. Use
 **Develop → Show Web Inspector** (`⌥⌘I`) or a non-link menu's **Inspect Element**
 to inspect a page in WebKit's separate inspector window.
 
-The Zig implementation is now the default, but full parity with the former
-Swift app is **not established**. Phone passkeys and several other features
-remain unported. See [MIGRATION.md](MIGRATION.md) for the remaining work.
+## Phone passkeys
+
+Broder supports QR-based FIDO hybrid authentication and registration using a
+nearby phone. Scan the QR code with the phone's camera, leave Bluetooth on on
+both devices, and approve the request on the phone. Each request uses a fresh
+QR code; Broder does not save credentials or phone pairing secrets.
+
+The Zig protocol implementation handles CBOR, caBLE v2 advertisements, the
+Noise handshake, encrypted CTAP messages, account selection, PRF and largeBlob
+extensions. CoreBluetooth discovers the phone. Foundation's
+`URLSessionWebSocketTask` handles the tunnel's asynchronous DNS, TLS and network
+I/O; this does not depend on Zig's `std.Io` networking backend. Native callbacks
+are delivered on the main queue, without blocking it while waiting for I/O.
+
+WebKit validates website origins and RP IDs and constructs native JavaScript
+credentials. The integration uses the former Swift app's runtime-checked
+AuthenticationServices integration. Request interception, routing, cancellation
+and session teardown live in Zig; Settings reports when the current macOS version
+is unsupported. Local Mac credential-store provisioning and physical security
+keys are not part of this phone flow. Conditional autofill probes do not open
+dialogs or start Bluetooth. Cancellation, navigation, tab changes, and window
+closure release the session; explicit requests expire after two minutes.
+
+Full parity with the former Swift app is **not established** for other features.
 
 ## Private windows
 
@@ -174,6 +195,7 @@ or activate the application. `zig build test` never installs the normal app.
 ```sh
 zig build test -Dsnapshot=/tmp/broder.png --summary all
 zig build test -Doptimize=safe --summary all
+zig build test -Doptimize=debug -Dtest-filter=FIDO --summary all
 zig build test -Doptimize=fast -Dstrip=true --summary all
 zig build test -Dpalette-benchmark=true -Doptimize=fast -Dstrip=true
 ```
@@ -181,3 +203,8 @@ zig build test -Dpalette-benchmark=true -Doptimize=fast -Dstrip=true
 See [TESTING.md](TESTING.md) for coverage, limitations, and the explicit visible
 mode. Benchmark output identifies hidden versus visible presentation; view
 update timings are not input-to-screen latency.
+
+FIDO tests use the preserved independently generated protocol vectors, malformed
+and tampered messages, a local WebSocket fixture, and hidden native WebKit views.
+They do not scan Bluetooth or authenticate a real account. A real phone scan is
+still required to verify hardware interoperability.

@@ -20,11 +20,14 @@ pub fn build(b: *std.Build) void {
     run.setCwd(b.path("."));
     run.step.dependOn(&bundle.install.step);
     b.step("run", "Install and open Broder.app").dependOn(&run.step);
-    const tests = b.addTest(.{ .root_module = nativeModule(b, target, optimize, sdk, "src/tests.zig") });
+    const filter = b.option([]const u8, "test-filter", "Run native tests matching this name");
+    const tests = b.addTest(.{ .root_module = nativeModule(b, target, optimize, sdk, "src/tests.zig"), .filters = if (filter) |f| &.{f} else &.{} });
+    tests.root_module.addAnonymousImport("fido_vectors", .{ .root_source_file = b.path("test/fido_vectors.zig") });
     tests.root_module.strip = strip;
     tests.use_llvm = llvm;
     tests.root_module.addCSourceFile(.{ .file = b.path("test/native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     tests.root_module.addCSourceFile(.{ .file = b.path("test/drag_artifacts.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+    tests.root_module.addCSourceFile(.{ .file = b.path("test/fido_native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     const run_tests = b.addRunArtifact(tests);
     if (b.option(bool, "visible-tests", "Show test windows on the desktop (default: hidden)") orelse false) {
         run_tests.setEnvironmentVariable("BRODER_VISIBLE_TESTS", "1");
@@ -88,6 +91,11 @@ fn nativeModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     m.linkFramework("CoreGraphics", .{});
     m.linkFramework("ImageIO", .{});
     m.linkFramework("UniformTypeIdentifiers", .{ .needed = true });
+    m.linkFramework("AuthenticationServices", .{});
+    m.linkFramework("CoreBluetooth", .{});
+    m.linkFramework("CoreImage", .{});
+    m.linkFramework("Security", .{});
+    m.linkSystemLibrary("z", .{});
     m.linkSystemLibrary("objc", .{});
     m.linkSystemLibrary("sqlite3", .{});
     m.addCSourceFile(.{ .file = b.path("src/blocks.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
@@ -95,6 +103,9 @@ fn nativeModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     m.addCSourceFile(.{ .file = b.path("src/tab_drag.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/ui_callbacks.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/favicon_bridge.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+    m.addCSourceFile(.{ .file = b.path("src/webauthn_bridge.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+    m.addCSourceFile(.{ .file = b.path("src/passkeys_native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+    m.addCSourceFile(.{ .file = b.path("src/fido_zlib.c"), .flags = &.{} });
     return m;
 }
 
@@ -120,6 +131,7 @@ fn addBundle(b: *std.Build, app: *std.Build.Step.Compile) Bundle {
     _ = files.addCopyFile(b.path("resources/Info.plist"), "Contents/Info.plist");
     _ = files.addCopyFile(b.path("resources/AppIcon.icns"), "Contents/Resources/AppIcon.icns");
     _ = files.addCopyFile(b.path("src/unicode/LICENSE.txt"), "Contents/Resources/Unicode-LICENSE.txt");
+    _ = files.addCopyFile(b.path("THIRD_PARTY_NOTICES.md"), "Contents/Resources/THIRD_PARTY_NOTICES.md");
     _ = files.add("Contents/PkgInfo", "APPL????");
 
     const sign = b.addRunArtifact(packager);
