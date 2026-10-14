@@ -1,5 +1,5 @@
 //! caBLE v2 / Noise KNpsk0, ported from Broder's Swift implementation.
-//! See THIRD_PARTY_NOTICES.md. All keys are ephemeral; never log them or QR data.
+//! All keys are ephemeral; never log them or QR data.
 const std = @import("std");
 const cbor = @import("cbor.zig");
 const V = cbor.Value;

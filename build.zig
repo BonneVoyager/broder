@@ -131,7 +131,6 @@ fn addBundle(b: *std.Build, app: *std.Build.Step.Compile) Bundle {
     _ = files.addCopyFile(b.path("resources/Info.plist"), "Contents/Info.plist");
     _ = files.addCopyFile(b.path("resources/AppIcon.icns"), "Contents/Resources/AppIcon.icns");
     _ = files.addCopyFile(b.path("src/unicode/LICENSE.txt"), "Contents/Resources/Unicode-LICENSE.txt");
-    _ = files.addCopyFile(b.path("THIRD_PARTY_NOTICES.md"), "Contents/Resources/THIRD_PARTY_NOTICES.md");
     _ = files.add("Contents/PkgInfo", "APPL????");
 
     const sign = b.addRunArtifact(packager);
