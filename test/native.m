@@ -128,6 +128,9 @@ void broder_test_open_panel_complete(void *urls, bool accepted) {
 // without asking NSMenu to enter a desktop popup/tracking loop.
 @interface BroderTestHitResult : NSObject
 @property(nonatomic, strong) NSURL *absoluteLinkURL;
+@property(nonatomic, strong) NSURL *absoluteImageURL;
+@property(nonatomic, strong) NSURL *absoluteMediaURL;
+@property(nonatomic) NSInteger elementType;
 @property(nonatomic) BOOL isContentEditable;
 @end
 @implementation BroderTestHitResult @end
@@ -139,11 +142,15 @@ void broder_test_open_panel_complete(void *urls, bool accepted) {
 - (void)_webView:(WKWebView *)web getContextMenuFromProposedMenu:(NSMenu *)proposed
     forElement:(id)element userInfo:(id)info completionHandler:(void (^)(NSMenu *))completion;
 @end
-void *broder_test_context_menu(void *webValue, void *proposed, void *url, bool editable) {
+void *broder_test_context_media_menu(void *webValue, void *proposed, void *url,
+    void *image, void *media, NSInteger elementType, bool editable) {
     WKWebView *web = (__bridge WKWebView *)webValue;
     BroderTestContextElement *element = [BroderTestContextElement new];
     element.hitTestResult = [BroderTestHitResult new];
     element.hitTestResult.absoluteLinkURL = (__bridge NSURL *)url;
+    element.hitTestResult.absoluteImageURL = (__bridge NSURL *)image;
+    element.hitTestResult.absoluteMediaURL = (__bridge NSURL *)media;
+    element.hitTestResult.elementType = elementType;
     element.hitTestResult.isContentEditable = editable;
     __block NSMenu *result;
     __block NSUInteger calls = 0;
@@ -151,6 +158,26 @@ void *broder_test_context_menu(void *webValue, void *proposed, void *url, bool e
         getContextMenuFromProposedMenu:(__bridge NSMenu *)proposed forElement:element userInfo:nil
         completionHandler:^(NSMenu *menu) { result = menu; calls += 1; }];
     return calls == 1 ? (__bridge_retained void *)result : NULL;
+}
+void *broder_test_context_menu(void *webValue, void *proposed, void *url, bool editable) {
+    return broder_test_context_media_menu(webValue, proposed, url, NULL, NULL, 0, editable);
+}
+
+// Copy actions run through AppKit against a private pasteboard, leaving the
+// user's clipboard untouched while verifying actual URL text and menu dispatch.
+static NSPasteboard *copyPasteboard;
+static IMP originalGeneralPasteboard;
+static NSPasteboard *testGeneralPasteboard(id cls, SEL selector) { return copyPasteboard; }
+void broder_test_clipboard_install(bool enabled) {
+    Method method = class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard));
+    if (enabled) {
+        copyPasteboard = [NSPasteboard pasteboardWithUniqueName];
+        originalGeneralPasteboard = method_setImplementation(method, (IMP)testGeneralPasteboard);
+    } else {
+        method_setImplementation(method, originalGeneralPasteboard);
+        [copyPasteboard releaseGlobally];
+        copyPasteboard = nil;
+    }
 }
 
 @interface BroderTestNavigationAction : NSObject

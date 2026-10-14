@@ -8,8 +8,11 @@ pub fn configure(preferences: o.Id) bool {
     return true;
 }
 
-pub fn configureWindow(web: o.Id) bool {
+pub fn configureWindow(web: o.Id, delegate: o.Id) bool {
     if (!responds(web, "_setInspectorAttachmentView:")) return false;
+    if (get(web)) |inspector| {
+        if (responds(inspector, "setDelegate:")) send(inspector, "setDelegate:", void, .{delegate});
+    }
     if (responds(web, "_inspectorAttachmentView")) {
         const current = send(web, "_inspectorAttachmentView", o.Id, .{});
         const frame = send(current, "frame", o.Rect, .{});
@@ -36,16 +39,19 @@ pub fn available(web: o.Id) bool {
     return responds(preferences, "_setDeveloperExtrasEnabled:") and responds(web, "_setInspectorAttachmentView:") and get(web) != null;
 }
 
-pub fn show(web: o.Id) bool {
+pub fn show(web: o.Id, delegate: o.Id) bool {
     const preferences = send(send(web, "configuration", o.Id, .{}), "preferences", o.Id, .{});
-    if (!configure(preferences) or !configureWindow(web)) return false;
+    if (!configure(preferences) or !configureWindow(web, delegate)) return false;
     const inspector = get(web) orelse return false;
     send(inspector, "show", void, .{});
     return true;
 }
 
 pub fn close(web: o.Id) void {
-    if (get(web)) |inspector| send(inspector, "close", void, .{});
+    if (get(web)) |inspector| {
+        if (responds(inspector, "setDelegate:")) send(inspector, "setDelegate:", void, .{@as(o.Id, null)});
+        send(inspector, "close", void, .{});
+    }
 }
 
 fn responds(object: o.Id, comptime selector: [*:0]const u8) bool {

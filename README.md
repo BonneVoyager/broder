@@ -133,9 +133,13 @@ Pages opened by `window.open()` can close their own tab with `window.close()`,
 including after moving to another window.
 
 Page context menus start with Back and Forward, disabled when unavailable.
-Link menus contain Open Link in New Tab and Open Link in New Window. Use
+Link menus contain Open Link in New Tab and Open Link in New Window. Targeting
+an image, video, or audio adds Copy Image URL, Copy Video URL, or Copy Audio URL,
+including media inside links. Use
 **Develop → Show Web Inspector** (`⌥⌘I`) or a non-link menu's **Inspect Element**
-to inspect a page in WebKit's separate inspector window.
+to inspect a page in WebKit's separate inspector window. The inspector's Open in
+New Window action opens resources in Broder, using the inspected page's browsing
+session.
 
 ## Phone passkeys
 
