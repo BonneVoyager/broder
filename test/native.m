@@ -368,6 +368,7 @@ void broder_test_private_server_stop(void *value) {
 @property NSInteger draggingSequenceNumber;
 @property NSInteger numberOfValidItemsForDrop;
 @property NSDraggingFormation draggingFormation;
+@property BOOL animatesToDestination;
 @property(strong) NSMutableArray<NSDraggingItem *> *items;
 @end
 @implementation BroderTestDrag
@@ -438,15 +439,33 @@ bool broder_test_drag_images(void *value) {
 
 @interface BroderTestDragSession : NSObject
 @property BOOL animatesToStartingPositionsOnCancelOrFail;
+@property(strong) NSArray<NSDraggingItem *> *items;
+@property(strong) id source;
+@property NSPoint draggingLocation;
 @end
-@implementation BroderTestDragSession @end
+@implementation BroderTestDragSession
+- (void)enumerateDraggingItemsWithOptions:(NSDraggingItemEnumerationOptions)options forView:(NSView *)view
+    classes:(NSArray<Class> *)classes searchOptions:(NSDictionary *)search usingBlock:(void (^)(NSDraggingItem *, NSInteger, BOOL *))block {
+    BOOL stop = NO;
+    for (NSUInteger i = 0; i < self.items.count && !stop; i++) block(self.items[i], i, &stop);
+}
+@end
+@interface NSObject (BroderTestTabPreview)
+- (void)setContentsDragPreview:(BOOL)contents;
+@end
 static NSUInteger tabDragStarts;
+static BroderTestDragSession *tabDragSession;
 static id captureTabDrag(id source, SEL selector, NSArray *items, NSEvent *event, id sessionSource) {
     NSDraggingItem *item = items.firstObject;
     if (sessionSource == source && items.count == 1 && item.imageComponents.count &&
         [item.item stringForType:@"org.libred.broder.tab"].length) tabDragStarts++;
-    [(id<NSDraggingSource>)source draggingSession:nil willBeginAtPoint:NSZeroPoint];
-    return [BroderTestDragSession new];
+    tabDragSession = [BroderTestDragSession new];
+    tabDragSession.items = items;
+    tabDragSession.source = source;
+    tabDragSession.draggingLocation = [((NSView *)source).window convertPointToScreen:event.locationInWindow];
+    tabDragSession.animatesToStartingPositionsOnCancelOrFail = YES;
+    [(id<NSDraggingSource>)source draggingSession:(id)tabDragSession willBeginAtPoint:NSZeroPoint];
+    return tabDragSession;
 }
 void broder_test_tab_drag_end(void *value, bool dropped) {
     [(__bridge id<NSDraggingSource>)value draggingSession:nil endedAtPoint:NSZeroPoint
@@ -473,7 +492,71 @@ bool broder_test_tab_drag_start(void *value) {
     [NSApp postEvent:drag atStart:YES];
     [button mouseDown:down];
     object_setClass(button, original);
-    return tabDragStarts == before + 1 && broder_test_desktop_isolated();
+    return tabDragStarts == before + 1 && !tabDragSession.animatesToStartingPositionsOnCancelOrFail
+        && broder_test_desktop_isolated();
+}
+
+bool broder_test_tab_drag_fixed_size(void *value, bool contentsAllowed) {
+    id<NSDraggingSource> source = (__bridge id<NSDraggingSource>)value;
+    NSImage *image = [(id)source valueForKey:@"dragImage"];
+    NSSize size = image.size;
+    NSPoint grab = [[(id)source valueForKey:@"dragGrabOffset"] pointValue];
+    if (size.width != 234 || size.height != 30) return false;
+    // Native source movement callbacks are the same over tabs, page content,
+    // and outside the source window/application. Never post global input.
+    NSPoint points[] = {NSMakePoint(80, 20), NSMakePoint(600, 400), NSMakePoint(-1000, -1000), NSMakePoint(10000, 10000)};
+    for (NSUInteger i = 0; i < sizeof(points) / sizeof(points[0]); i++) {
+        tabDragSession.draggingLocation = points[i];
+        // Use the session's cursor coordinates, regardless of image-origin
+        // coordinates supplied with a movement callback.
+        [source draggingSession:(id)tabDragSession movedToPoint:NSMakePoint(points[i].x - 40, points[i].y - 20)];
+        NSRect frame = [[(id)source valueForKey:@"dragFrame"] rectValue];
+        if (contentsAllowed) {
+            if (frame.size.width != 320 || frame.size.height != 220 || frame.origin.x != points[i].x - 160
+                || frame.origin.y != points[i].y - 205) return false;
+            if ([(id)source valueForKey:@"dragImage"] != [(id)source valueForKey:@"contentsPreview"]) return false;
+        } else {
+            if (!NSEqualSizes(frame.size, size) || frame.origin.x != points[i].x - grab.x
+                || frame.origin.y != points[i].y - grab.y) return false;
+            if ([(id)source valueForKey:@"dragImage"] != image || [[(id)source valueForKey:@"dragShowingContents"] boolValue]) return false;
+        }
+        // AppKit may retain cached component copies on the original item;
+        // a nil provider is the documented way to hide its native drag image.
+        for (NSDraggingItem *item in tabDragSession.items) if (item.imageComponentsProvider) return false;
+    }
+    [(id)source setContentsDragPreview:NO];
+    NSRect tabFrame = [[(id)source valueForKey:@"dragFrame"] rectValue];
+    if (!NSEqualSizes(tabFrame.size, size) || [(id)source valueForKey:@"dragImage"] != image) return false;
+    return broder_test_desktop_isolated();
+}
+
+bool broder_test_tab_preview_contents(void *value) {
+    NSImage *image = [(__bridge id)value valueForKey:@"contentsPreview"];
+    NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:image.TIFFRepresentation];
+    if (!rep || image.size.width != 320 || image.size.height != 220) return false;
+    // Page pixels must reach the top of the preview too: no extra title bar.
+    for (NSNumber *y in @[@12, @(rep.pixelsHigh / 2)]) {
+        NSColor *pixel = [[rep colorAtX:rep.pixelsWide - 20 y:y.integerValue] colorUsingColorSpace:NSColorSpace.deviceRGBColorSpace];
+        if (pixel.alphaComponent <= 0.9 || pixel.blueComponent <= pixel.redComponent + 0.3) return false;
+    }
+    return true;
+}
+
+void broder_test_tab_drag_release(void *value, double x, double y, bool escape) {
+    id<NSDraggingSource> source = (__bridge id<NSDraggingSource>)value;
+    tabDragSession.draggingLocation = NSMakePoint(x, y);
+    [source draggingSession:(id)tabDragSession movedToPoint:NSMakePoint(x, y)];
+    [(id)source setValue:@(escape) forKey:@"dragCancelledByEscape"];
+    [source draggingSession:(id)tabDragSession endedAtPoint:NSMakePoint(x, y) operation:NSDragOperationNone];
+}
+
+void broder_test_tab_drag_move(void *value, void *viewValue, double x, double y) {
+    id<NSDraggingSource> source = (__bridge id<NSDraggingSource>)value;
+    NSView *view = (__bridge NSView *)viewValue;
+    NSPoint point = NSMakePoint(x, y);
+    if (view) point = [view.window convertPointToScreen:[view convertPoint:point toView:nil]];
+    tabDragSession.draggingLocation = point;
+    [source draggingSession:(id)tabDragSession movedToPoint:point];
 }
 
 static char fullscreenStateKey;

@@ -7,12 +7,67 @@ pub const fade_width: f64 = 24;
 pub const sticky_gap: f64 = 4;
 pub const Edge = struct { position: f64, fade: f64 };
 
-/// The midpoint of each cell divides its before/after drop targets.
+/// External drops divide each cell into before/after targets at its midpoint.
 pub fn insertionSlot(x: f64, count: usize) usize {
     const cell = @import("tab_cell.zig");
     if (!std.math.isFinite(x) or x < cell.inset + cell.width / 2) return 0;
     const slot = @floor((x - cell.inset - cell.width / 2) / cell.stride) + 1;
     return @intFromFloat(@min(slot, @as(f64, @floatFromInt(count))));
+}
+
+/// Swap as the pointer enters a tab's bounds. The source's preview slot is a
+/// gap, so hovering there (or between tabs) holds the last order without jitter.
+pub fn reorderSlot(x: f64, count: usize, source: usize, current: usize) usize {
+    const cell = @import("tab_cell.zig");
+    if (count == 0) return 0;
+    const destination = if (!std.math.isFinite(x)) current else if (x <= cell.inset) 0 else if (x >= cell.naturalX(count - 1) + cell.width) count - 1 else destination: {
+        const target: usize = @intFromFloat(@floor((x - cell.inset) / cell.stride));
+        // The five-point gutter is outside either tab's bounds.
+        if (x > cell.naturalX(target) + cell.width) break :destination current;
+        break :destination target;
+    };
+    return destination + @intFromBool(destination > source);
+}
+
+test "tab reordering triggers at the neighboring bounds and holds in gaps" {
+    const cell = @import("tab_cell.zig");
+    const right_edge = cell.naturalX(1);
+    const left_edge = cell.naturalX(0) + cell.width;
+    try std.testing.expectEqual(@as(usize, 0), reorderSlot(right_edge - 0.1, 4, 0, 0));
+    try std.testing.expectEqual(@as(usize, 2), reorderSlot(right_edge, 4, 0, 0));
+    // The newly opened gap remains stable through periodic hover/drop updates.
+    try std.testing.expectEqual(@as(usize, 2), reorderSlot(right_edge, 4, 0, 1));
+    try std.testing.expectEqual(@as(usize, 2), reorderSlot(left_edge + 0.1, 4, 0, 1));
+    try std.testing.expectEqual(@as(usize, 0), reorderSlot(left_edge, 4, 0, 1));
+    try std.testing.expectEqual(@as(usize, 0), reorderSlot(left_edge, 4, 1, 1));
+    try std.testing.expectEqual(@as(usize, 0), reorderSlot(left_edge, 4, 1, 0));
+    try std.testing.expectEqual(@as(usize, 4), reorderSlot(cell.naturalX(3), 4, 0, 0));
+    try std.testing.expectEqual(@as(usize, 0), reorderSlot(-100, 4, 3, 3));
+    try std.testing.expectEqual(@as(usize, 4), reorderSlot(10000, 4, 0, 0));
+    try std.testing.expectEqual(@as(usize, 2), reorderSlot(std.math.nan(f64), 4, 0, 1));
+    try std.testing.expectEqual(@as(usize, 0), reorderSlot(10000, 0, 0, 0));
+}
+
+/// Preview a move without changing the saved order or the cells' action tags.
+pub fn reorderedIndex(index: usize, source: usize, slot: usize) usize {
+    const destination = if (slot > source) slot - 1 else slot;
+    if (index == source) return destination;
+    if (source < index and index <= destination) return index - 1;
+    if (destination <= index and index < source) return index + 1;
+    return index;
+}
+
+test "tab reorder preview moves neighbors and preserves both no-op slots" {
+    for ([_]usize{ 1, 2 }) |slot| {
+        for (0..5) |i| try std.testing.expectEqual(i, reorderedIndex(i, 1, slot));
+    }
+    const right = [_]usize{ 0, 3, 1, 2, 4 };
+    const left = [_]usize{ 1, 2, 3, 0, 4 };
+    for (0..5) |i| {
+        try std.testing.expectEqual(right[i], reorderedIndex(i, 1, 4));
+        try std.testing.expectEqual(left[i], reorderedIndex(i, 3, 0));
+    }
+    try std.testing.expectEqual(@as(usize, 4), reorderedIndex(0, 0, 5));
 }
 
 test "tab insertion uses cell midpoints and clamps both ends" {

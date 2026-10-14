@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Broder tab drag artifacts</title>
+<style>
+  :root { color-scheme: light dark; font: 15px system-ui, sans-serif; background: light-dark(#f5f6f8, #16181c); color: light-dark(#20242b, #e5e8ec); }
+  body { margin: 24px auto; max-width: 1600px; padding: 0 24px; }
+  h1 { font-size: 26px; margin-bottom: 8px; } h2 { margin-top: 32px; font-size: 20px; } h3 { margin: 0 0 8px; font-size: 17px; }
+  p { max-width: 1000px; line-height: 1.5; } a { color: light-dark(#1456aa, #8cbcff); }
+  nav { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+  .controls { position: sticky; top: 0; z-index: 1; padding: 12px; background: light-dark(#f5f6f8, #16181c); border-bottom: 1px solid #8885; }
+  select, button { font: inherit; padding: 6px 10px; margin-right: 12px; }
+  article { margin: 18px 0; padding: 18px; border: 1px solid #8885; border-radius: 10px; background: light-dark(white, #22252b); }
+  figure { margin: 0; min-width: 0; } figcaption { padding: 6px 0; font-size: 13px; }
+  .scenes { display: grid; grid-template-columns: 1fr; gap: 16px; }
+  .compare .scenes:has(.previous) { grid-template-columns: 1fr 1fr; }
+  .previous { display: none; } .compare .previous { display: block; }
+  .scene { display: block; width: 100%; height: auto; border: 1px solid #8883; }
+  .strips { margin-top: 12px; } .strip { max-width: 100%; height: auto; display: block; border: 1px solid #8883; }
+  .ghost { display: block; max-width: 100%; height: auto; background: repeating-conic-gradient(#ddd 0% 25%, #fff 0% 50%) 0 0 / 12px 12px; }
+  details { margin-top: 12px; } pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; } .muted { color: light-dark(#5e6570, #b7bfca); }
+  .failed { color: light-dark(#b32424, #ff9999); } [hidden] { display: none !important; }
+  @media (max-width: 800px) { body { padding: 0 12px; } .compare .scenes:has(.previous) { grid-template-columns: 1fr; } }
+</style>
+<h1>Tab drag test artifacts</h1>
+<p id="result"></p>
+<p class="muted">These images render real AppKit views, WebKit snapshots, and the production drag image at its recorded position. The orange cross marks the test cursor. Windows hidden or closed during a drag are omitted. This report does not capture desktop compositing or the timing of move/return animations.</p>
+<p id="previous"></p>
+<div class="controls">
+  <label>Scenario <select id="scenario"><option value="all">All scenarios</option></select></label>
+  <label><input type="checkbox" id="compare"> Compare with previous run</label>
+</div>
+<nav id="navigation"></nav>
+<main id="stages"></main>
+<script src="manifest.js"></script>
+<script>
+  const data = window.dragArtifacts;
+  const result = document.querySelector('#result');
+  result.textContent = `${data.status.toUpperCase()} · ${data.stages.length} checkpoints · ${data.run}`;
+  if (data.status === 'failed') result.className = 'failed';
+  const el = (tag, text, cls) => { const n = document.createElement(tag); if (text) n.textContent = text; if (cls) n.className = cls; return n; };
+  const picture = (path, label, cls, size) => { const f = el('figure'); const link = el('a'); link.href = path; link.target = '_blank'; const img = el('img', null, cls); img.src = path; img.alt = label; img.loading = 'lazy'; if (size) { img.width = size.width; img.height = size.height; } link.append(img); f.append(link, el('figcaption', label)); return f; };
+  if (data.previous) { const a = el('a', `Previous run: ${data.previous} (${data.previousStatus})`); a.href = `../${data.previous}/index.html`; document.querySelector('#previous').append(a); }
+  else { document.querySelector('#compare').disabled = true; document.querySelector('#previous').textContent = 'The next run will include side-by-side comparisons with these images.'; }
+  const scenarios = [...new Set(data.stages.map(s => s.scenario))];
+  const select = document.querySelector('#scenario');
+  const main = document.querySelector('#stages');
+  for (const scenario of scenarios) {
+    const title = scenario.replaceAll('-', ' ');
+    const option = el('option', title); option.value = scenario; select.append(option);
+    const a = el('a', title); a.href = `#${scenario}`; a.addEventListener('click', () => { select.value = scenario; select.dispatchEvent(new Event('change')); }); document.querySelector('#navigation').append(a);
+    const section = el('section'); section.id = scenario; section.append(el('h2', title));
+    for (const [index, stage] of data.stages.entries()) {
+      if (stage.scenario !== scenario) continue;
+      const article = el('article'); article.append(el('h3', `${String(index + 1).padStart(2, '0')} · ${stage.stage.replaceAll('-', ' ')}`), el('p', stage.description));
+      const scenes = el('div', null, 'scenes'); scenes.append(picture(stage.scene, 'Current run', 'scene', stage.camera));
+      if (stage.previousScene) { const prior = picture(stage.previousScene, 'Previous run — same checkpoint', 'scene', stage.camera); prior.className = 'previous'; scenes.append(prior); }
+      article.append(scenes);
+      const strips = el('div', null, 'strips');
+      for (const [i, window] of stage.windows.entries()) {
+        const label = `Window ${i + 1}${window.closed ? ' — closed' : window.hiddenDuringDrag ? ' — hidden during drag' : ''}`;
+        if (window.strip) strips.append(picture(window.strip, label + ' · native strip at full resolution', 'strip', {width: window.frame.width, height: 40}));
+        else strips.append(el('p', label, 'muted'));
+      }
+      if (stage.ghost) strips.append(picture(stage.ghost.image, `Drag image · ${stage.ghost.contents ? 'page contents' : 'tab'} · ${stage.ghost.width} × ${stage.ghost.height} points`, 'ghost', stage.ghost));
+      article.append(strips);
+      const details = el('details'); details.append(el('summary', 'Recorded geometry, tab order, visibility and capture notes'), el('pre', JSON.stringify(stage, null, 2))); article.append(details);
+      section.append(article);
+    }
+    main.append(section);
+  }
+  select.addEventListener('change', () => { for (const s of main.children) s.hidden = select.value !== 'all' && s.id !== select.value; });
+  document.querySelector('#compare').addEventListener('change', e => { main.classList.toggle('compare', e.target.checked); if (e.target.checked) for (const image of main.querySelectorAll('.previous img')) image.loading = 'eager'; });
+</script>
+</html>

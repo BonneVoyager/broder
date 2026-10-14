@@ -20,7 +20,7 @@ const web_inspector = @import("web_inspector.zig");
 const file_types = @import("file_types.zig");
 var blocker: ?adblock.Blocker = null;
 var download_manager: ?downloads.Manager = null;
-extern "c" fn broder_tab_drag_bind(Id, Id, Id) void;
+extern "c" fn broder_tab_drag_bind(Id, Id, Id, Id, Id) void;
 extern "c" fn broder_tab_drag_indicator(Id, f64, bool) void;
 extern "c" fn broder_permission(Id, isize) void;
 const Id = o.Id;
@@ -152,6 +152,8 @@ const Window = struct {
     strip_doc: Id,
     strip_tabs: Id,
     tab_drag_active: bool = false,
+    tab_drag_external: bool = false,
+    tab_drag_window_hidden: bool = false,
     tab_drop_slot: usize = 0,
     strip_fades: tab_strip.Fades,
     new_tab_button: ?ui.Button = null,
@@ -398,7 +400,6 @@ const Window = struct {
                 send(ui.native.id(tab.cell.?.button), "setMenu:", void, .{menu});
                 o.release(menu);
             }
-            broder_tab_drag_bind(ui.native.id(tab.cell.?.button), self.strip_doc, tab.id);
             self.updateTab(tab, i, current);
             const cell = ui.native.id(tab.cell.?.root);
             const parent = if (tab == current) self.strip_doc else self.strip_tabs;
@@ -422,6 +423,8 @@ const Window = struct {
         const title = if (tab == current and tab.kind == .web and o.text(tab.url).len > 0) o.text(tab.url) else o.text(tab.title);
         if (tab.cell) |*cell| {
             cell.update(index, title, tab == current, tab.favicon, tab.kind.symbol());
+            const preview_content = if (tab.kind == .web and o.text(tab.url).len > 0) tab.web else if (tab == current) self.content else null;
+            broder_tab_drag_bind(ui.native.id(cell.button), self.strip_doc, tab.id, preview_content, tab.title);
             if (self.mode == .private) {
                 cell.setStyle(.classic);
                 native_ui.background(ui.native.id(cell.root), if (tab == current) self.contentBackground() else privateColor(0.18), 6);
@@ -435,7 +438,10 @@ const Window = struct {
         };
     }
     fn layoutTabs(self: *Window) void {
-        const x = tab_cell.naturalX(self.tabs.items.len);
+        self.layoutTabsAnimated(false);
+    }
+    fn layoutTabsAnimated(self: *Window, animate: bool) void {
+        const x = tab_cell.naturalX(self.tabs.items.len + @intFromBool(self.tab_drag_external));
         if (self.new_tab_button) |button| {
             const frame = o.rect(x, 5, 28, 30);
             if (!std.meta.eql(button.view().frame(), frame)) button.view().setFrame(frame);
@@ -444,7 +450,7 @@ const Window = struct {
         if (!std.meta.eql(v(self.strip_doc).frame(), frame)) native_ui.frame(self.strip_doc, frame);
         if (!std.meta.eql(v(self.strip_tabs).frame(), frame)) native_ui.frame(self.strip_tabs, frame);
         const viewport = native_ui.bounds(send(self.strip, "contentView", Id, .{}));
-        for (self.tabs.items) |tab| if (tab.cell) |*cell| cell.layoutDragging(viewport, self.tab_drag_active);
+        for (self.tabs.items) |tab| if (tab.cell) |*cell| cell.layoutReordering(viewport, self.tab_drag_active, animate);
         self.updateTabFades(viewport);
     }
     fn updateTabFades(self: *Window, viewport: o.Rect) void {
@@ -1139,6 +1145,9 @@ fn makeWindowWithInitial(existing: Id, url: Id, create_initial: bool) !*Window {
     return makeWindowMode(existing, url, create_initial, .regular, null);
 }
 fn makeWindowMode(existing: Id, url: Id, create_initial: bool, mode: Window.Mode, parent: ?*Window) !*Window {
+    return makeWindowModeAt(existing, url, create_initial, mode, parent, null);
+}
+fn makeWindowModeAt(existing: Id, url: Id, create_initial: bool, mode: Window.Mode, parent: ?*Window, initial_frame: ?o.Rect) !*Window {
     if (parent) |p| if (p.closed or p.mode != mode) return error.InvalidParentWindow;
     var registered = false;
     const is_private = mode == .private;
@@ -1215,7 +1224,9 @@ fn makeWindowMode(existing: Id, url: Id, create_initial: bool, mode: Window.Mode
     } else if (url != null) {
         _ = try w.store.add(.web, url, true);
     }
-    if (try db.string("SELECT frame FROM windows WHERE id=?", &.{value(w.store.window)})) |saved| {
+    if (initial_frame) |frame| {
+        send(native, "setFrame:display:", void, .{ frame, true });
+    } else if (try db.string("SELECT frame FROM windows WHERE id=?", &.{value(w.store.window)})) |saved| {
         send(native, "setFrame:display:", void, .{ NSRectFromString(saved), true });
     } else send(native, "center", void, .{});
     if (w.storage_owner) |storage| storage.storage_users += 1;
@@ -1573,8 +1584,62 @@ fn windowForStrip(strip: Id) ?*Window {
     for (windows.items) |w| if (!w.closed and w.strip_doc == strip) return w;
     return null;
 }
+fn tabForDrag(id: Id) ?struct { window: *Window, index: usize } {
+    for (windows.items) |w| {
+        if (w.closed) continue;
+        for (w.tabs.items, 0..) |tab, i| if (eq(tab.id, id)) return .{ .window = w, .index = i };
+    }
+    return null;
+}
+export fn broder_tab_drag_accept(strip: Id, source_strip: Id, id: Id) bool {
+    const target = windowForStrip(strip) orelse return false;
+    const source = windowForStrip(source_strip) orelse return false;
+    const found = tabForDrag(id) orelse return false;
+    return found.window == source and source.store.db.handle == target.store.db.handle and source.mode == target.mode;
+}
+export fn broder_tab_drag_cell(strip: Id, id: Id) Id {
+    const w = windowForStrip(strip) orelse return null;
+    for (w.tabs.items) |tab| if (eq(tab.id, id)) return if (tab.cell) |cell| ui.native.id(cell.root) else null;
+    return null;
+}
+export fn broder_tab_drag_source_moved(strip: Id, id: Id, x: f64, y: f64) void {
+    const w = windowForStrip(strip) orelse return;
+    if (w.tab_drag_window_hidden or w.tabs.items.len != 1 or !eq(w.tabs.items[0].id, id)) return;
+    const frame = v(w.native).frame();
+    const outside = x < frame.origin.x or x >= frame.origin.x + frame.size.width or y < frame.origin.y or y >= frame.origin.y + frame.size.height;
+    if (!outside) return;
+    // Latch for this drag. The old window bounds are no longer a destination;
+    // only cancellation may restore the source window.
+    w.tab_drag_window_hidden = true;
+    if (!hiddenTests()) send(w.native, "orderOut:", void, .{@as(Id, null)});
+}
+export fn broder_tab_drag_source_end(strip: Id) void {
+    const w = windowForStrip(strip) orelse return;
+    if (!w.tab_drag_window_hidden) return;
+    w.tab_drag_window_hidden = false;
+    presentWindow(w.native);
+}
+export fn broder_tab_drag_detach(strip: Id, id: Id, x: f64, y: f64) Id {
+    const w = windowForStrip(strip) orelse return null;
+    const found = tabForDrag(id) orelse return null;
+    if (found.window != w) return null;
+    var frame = v(w.native).frame();
+    frame.origin.x = x - tab_cell.width / 2 - 82;
+    frame.origin.y = y - frame.size.height + 20;
+    const other = makeWindowModeAt(null, null, false, w.mode, w, frame) catch |err| {
+        report(err);
+        return null;
+    };
+    moveTabTo(w, found.index, other, 0, false) catch |err| {
+        report(err);
+        send(other.native, "performClose:", void, .{@as(Id, null)});
+        return null;
+    };
+    return other.strip_doc;
+}
 export fn broder_tab_drag_begin(strip: Id, id: Id) void {
     const w = windowForStrip(strip) orelse return;
+    w.tab_drag_external = false;
     // A selected tab can be pinned far from its list position. Reveal its real
     // slot before the destination switches to the unpinned, ordered strip.
     for (w.tabs.items) |tab| if (eq(tab.id, id)) {
@@ -1591,7 +1656,6 @@ export fn broder_tab_drag_begin(strip: Id, id: Id) void {
 export fn broder_tab_drag_hover(strip: Id, source: Id, pointer_x: f64, autoscroll: bool) void {
     const w = windowForStrip(strip) orelse return;
     w.tab_drag_active = true;
-    w.layoutTabs();
     const clip = send(w.strip, "contentView", Id, .{});
     var viewport = native_ui.bounds(clip);
     var x = pointer_x;
@@ -1603,26 +1667,45 @@ export fn broder_tab_drag_hover(strip: Id, source: Id, pointer_x: f64, autoscrol
         x += next - viewport.origin.x;
         viewport = native_ui.bounds(clip);
     }
-    w.tab_drop_slot = tab_strip.insertionSlot(x, w.tabs.items.len);
-    var changes_position = true;
+    var source_index: ?usize = null;
     for (w.tabs.items, 0..) |tab, i| {
         if (eq(tab.id, source)) {
-            // Either boundary next to the source produces the same final order.
-            changes_position = w.tab_drop_slot != i and w.tab_drop_slot != i + 1;
+            source_index = i;
             break;
         }
     }
+    w.tab_drop_slot = if (source_index) |index|
+        tab_strip.reorderSlot(x, w.tabs.items.len, index, w.tabs.items[index].cell.?.drag_index orelse index)
+    else
+        tab_strip.insertionSlot(x, w.tabs.items.len);
+    w.tab_drag_external = source != null and source_index == null;
+    for (w.tabs.items, 0..) |tab, i| if (tab.cell) |*cell| {
+        cell.drag_index = if (source_index) |index| tab_strip.reorderedIndex(i, index, w.tab_drop_slot) else if (w.tab_drag_external) i + @intFromBool(i >= w.tab_drop_slot) else null;
+    };
+    w.layoutTabsAnimated(true);
     const marker = tab_cell.naturalX(w.tab_drop_slot) - 2.5;
-    broder_tab_drag_indicator(strip, std.math.clamp(marker, viewport.origin.x + 1.5, viewport.origin.x + viewport.size.width - 1.5), changes_position);
+    broder_tab_drag_indicator(strip, std.math.clamp(marker, viewport.origin.x + 1.5, viewport.origin.x + viewport.size.width - 1.5), source == null);
 }
 export fn broder_tab_drag_exit(strip: Id) void {
     const w = windowForStrip(strip) orelse return;
     if (!w.tab_drag_active) return;
     w.tab_drag_active = false;
-    w.layoutTabs();
+    w.tab_drag_external = false;
+    for (w.tabs.items) |tab| if (tab.cell) |*cell| {
+        cell.drag_index = null;
+    };
+    w.layoutTabsAnimated(true);
 }
 fn commitTabDrop(w: *Window, id: Id, files: Id) !void {
     if (id != null) {
+        const source = tabForDrag(id) orelse return error.TabNotFound;
+        if (source.window != w) {
+            if (source.window.store.db.handle != w.store.db.handle or source.window.mode != w.mode) return error.IncompatibleWindow;
+            const slot = w.tab_drop_slot;
+            broder_tab_drag_exit(w.strip_doc);
+            try moveTabTo(source.window, source.index, w, slot, false);
+            return;
+        }
         try w.store.dropTab(id, w.tab_drop_slot);
     } else {
         if (send(files, "count", usize, .{}) == 0) return error.NoFiles;
@@ -1630,6 +1713,10 @@ fn commitTabDrop(w: *Window, id: Id, files: Id) !void {
         w.dismissPalette();
     }
     w.tab_drag_active = false;
+    w.tab_drag_external = false;
+    for (w.tabs.items) |tab| if (tab.cell) |*cell| {
+        cell.drag_index = null;
+    };
     try w.sync();
 }
 export fn broder_tab_drag_drop(strip: Id, id: Id, files: Id) bool {
@@ -1724,15 +1811,20 @@ fn moveItem(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
 }
 fn moveTab(w: *Window, i: usize) !void {
     const other = try w.childWindow(null, false);
+    try moveTabTo(w, i, other, other.tabs.items.len, true);
+}
+fn moveTabTo(w: *Window, i: usize, other: *Window, slot: usize, replace_empty: bool) !void {
     try other.tabs.ensureUnusedCapacity(alloc, 1);
     const tab = w.tabs.items[i];
-    try w.store.move(tab.id, &other.store);
+    try w.store.moveTo(tab.id, &other.store, slot, replace_empty);
     if (w.file_panel) |panel| if (panel.tab == tab) w.cancelFilePanel();
     if (tab.cell) |*cell| cell.remove();
     tab.cell = null;
     _ = w.tabs.orderedRemove(i);
     other.tabs.appendAssumeCapacity(tab);
-    try w.sync();
+    if (w.tabs.items.len == 0 and !replace_empty) {
+        send(w.native, "performClose:", void, .{@as(Id, null)});
+    } else try w.sync();
     try other.sync();
     other.dismissPalette();
 }
@@ -2760,7 +2852,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try testWebMenus(w);
     try testStickyTabs();
     try testTabInsertion();
-    try testTabDragging();
+    try testTabDragArtifacts();
     try testWebFileDrops();
     try testWebFilePanels();
     try testPopupClosure();
@@ -3767,13 +3859,74 @@ extern "c" fn broder_test_drag_file_urls_only(Id, Id) void;
 extern "c" fn broder_test_drag_target(Id) Id;
 extern "c" fn broder_test_drag_images(Id) bool;
 extern "c" fn broder_test_tab_drag_start(Id) bool;
+extern "c" fn broder_test_tab_drag_fixed_size(Id, bool) bool;
 extern "c" fn broder_test_tab_drag_end(Id, bool) void;
+extern "c" fn broder_test_tab_drag_release(Id, f64, f64, bool) void;
+extern "c" fn broder_test_tab_preview_contents(Id) bool;
+extern "c" fn broder_test_tab_drag_move(Id, Id, f64, f64) void;
+const DragArtifactWindow = extern struct { native: Id, hidden: bool, closed: bool, tabs: Id };
+extern "c" fn broder_test_drag_artifacts_begin() bool;
+extern "c" fn broder_test_drag_artifacts_finish(bool) void;
+extern "c" fn broder_test_drag_artifact([*:0]const u8, [*:0]const u8, [*:0]const u8, Id, [*]const DragArtifactWindow, usize) bool;
+
+fn testTabDragArtifacts() !void {
+    try std.testing.expect(broder_test_drag_artifacts_begin());
+    var passed = false;
+    defer broder_test_drag_artifacts_finish(passed);
+    const old_appearance = o.retain(send(application, "appearance", Id, .{}));
+    const old_current = o.retain(send(o.cls("NSAppearance"), "currentAppearance", Id, .{}));
+    defer {
+        send(application, "setAppearance:", void, .{old_appearance});
+        send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{old_current});
+        o.release(old_appearance);
+        o.release(old_current);
+    }
+    const appearance = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str("NSAppearanceNameAqua")});
+    send(application, "setAppearance:", void, .{appearance});
+    send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{appearance});
+    try testTabDragging();
+    try testMultiWindowTabDragging();
+    passed = true;
+}
+
+fn dragSnapshot(scenario: [:0]const u8, stage: [:0]const u8, description: [:0]const u8, source: Id, fixtures: []const *Window) !void {
+    if (getenv("BRODER_DRAG_SNAPSHOTS") == null) return;
+    var entries: [8]DragArtifactWindow = undefined;
+    std.debug.assert(fixtures.len <= entries.len);
+    for (fixtures, 0..) |w, i| {
+        var buffer: [8192]u8 = undefined;
+        var used: usize = 0;
+        for (w.tabs.items, 0..) |tab, index| {
+            const cell = tab.cell orelse continue;
+            const line = try std.fmt.bufPrint(buffer[used..], "[{d}] {s}{s}: x={d:.1}, preview_index={?}, hidden={any}\n", .{
+                index,                      o.text(tab.title), if (tab == w.selected()) " (selected)" else "",
+                cell.root.frame().origin.x, cell.drag_index,   send(ui.native.id(cell.root), "isHidden", bool, .{}),
+            });
+            used += line.len;
+        }
+        entries[i] = .{ .native = w.native, .hidden = w.tab_drag_window_hidden, .closed = w.closed, .tabs = str(buffer[0..used]) };
+    }
+    try std.testing.expect(broder_test_drag_artifact(scenario.ptr, stage.ptr, description.ptr, source, entries[0..fixtures.len].ptr, fixtures.len));
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+fn dragFixtureWindow(w: *Window, x: f64, y: f64) void {
+    send(w.native, "setFrame:display:", void, .{ o.rect(x, y, 900, 540), true });
+    send(w.native, "setAppearance:", void, .{send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str(if (w.mode == .private) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua")})});
+}
 
 fn testTabDragging() !void {
     const w = try makeWindowWithInitial(null, null, false);
     defer send(w.native, "performClose:", void, .{@as(Id, null)});
     for (0..8) |_| _ = try w.store.add(.web, null, false);
+    for ([_][]const u8{ "Workspace", "Documentation", "Project", "Issues", "Pull requests", "Notes", "Downloads", "History" }, 0..) |title, index| {
+        try w.store.db.execute("UPDATE tabs SET title=? WHERE window_id=? AND position=?", &.{ .{ .text = title }, value(w.store.window), .{ .integer = @intCast(index) } });
+    }
     try w.sync();
+    dragFixtureWindow(w, 100, 300);
+    // Later click regressions need the reordered tab to remain in the viewport.
+    send(w.native, "setFrame:display:", void, .{ o.rect(100, 300, 1180, 540), true });
+    errdefer dragSnapshot("reordering", "failure", "State at the failing assertion, before fixture teardown.", ui.native.id(w.selected().?.cell.?.button), &.{w}) catch {};
     const first = w.tabs.items[0];
     const second = w.tabs.items[1];
     const third = w.tabs.items[2];
@@ -3781,52 +3934,122 @@ fn testTabDragging() !void {
     const web = first.web;
     const cell = ui.native.id(first.cell.?.root);
     const indicator = send(w.strip_doc, "insertion", Id, .{});
+    try dragSnapshot("reordering", "before-drag", "Original order. The source is Workspace.", button, &.{w});
     try std.testing.expect(broder_test_tab_drag_start(button));
+    try dragSnapshot("reordering", "drag-start", "The source cell is hidden and its tab image becomes the ghost.", button, &.{w});
+    try std.testing.expect(broder_test_tab_drag_fixed_size(button, false));
     try std.testing.expect(w.input == null and w.selected() == first);
     try std.testing.expect(send(cell, "isHidden", bool, .{}));
-    // Both sides of the source are no-op drop slots, including the first tab.
+    // Hovering anywhere in the source's gap keeps its current position.
     for ([_]f64{ 50, 200 }) |x| {
         const unchanged = broder_test_drag_create(w.strip_doc, button, null, x);
         defer broder_test_drag_dispose(unchanged);
         try std.testing.expectEqual(@as(usize, 16), send(w.strip_doc, "draggingUpdated:", usize, .{unchanged}));
         try std.testing.expect(send(indicator, "isHidden", bool, .{}));
     }
-    const moving = broder_test_drag_create(w.strip_doc, button, null, tab_cell.naturalX(3) - 5);
+    // Entering the next tab's leading edge swaps immediately, while its gutter
+    // and the source gap hold the preview steady through repeated updates.
+    const boundary = broder_test_drag_create(w.strip_doc, button, null, tab_cell.naturalX(1) - 0.1);
+    defer broder_test_drag_dispose(boundary);
+    broder_test_tab_drag_move(button, w.strip_doc, tab_cell.naturalX(1) - 0.1, 20);
+    _ = send(w.strip_doc, "draggingUpdated:", usize, .{boundary});
+    try dragSnapshot("reordering", "before-right-boundary", "Just before the next tab's bounds: no reorder.", button, &.{w});
+    try std.testing.expectEqual(@as(?usize, 0), first.cell.?.drag_index);
+    broder_test_drag_location(boundary, w.strip_doc, tab_cell.naturalX(1), 20);
+    broder_test_tab_drag_move(button, w.strip_doc, tab_cell.naturalX(1), 20);
+    for (0..3) |_| {
+        _ = send(w.strip_doc, "draggingUpdated:", usize, .{boundary});
+        try std.testing.expectEqual(@as(?usize, 1), first.cell.?.drag_index);
+        try std.testing.expectEqual(tab_cell.naturalX(0), second.cell.?.root.frame().origin.x);
+    }
+    try dragSnapshot("reordering", "at-right-boundary", "At the leading edge: Documentation moves left, without a blue insertion marker.", button, &.{w});
+    broder_test_drag_location(boundary, w.strip_doc, tab_cell.naturalX(0) + tab_cell.width + 0.1, 20);
+    broder_test_tab_drag_move(button, w.strip_doc, tab_cell.naturalX(0) + tab_cell.width + 0.1, 20);
+    _ = send(w.strip_doc, "draggingUpdated:", usize, .{boundary});
+    try dragSnapshot("reordering", "gutter-holds-order", "Moving into the gutter retains the preview order.", button, &.{w});
+    try std.testing.expectEqual(@as(?usize, 1), first.cell.?.drag_index);
+    broder_test_drag_location(boundary, w.strip_doc, tab_cell.naturalX(0) + tab_cell.width, 20);
+    broder_test_tab_drag_move(button, w.strip_doc, tab_cell.naturalX(0) + tab_cell.width, 20);
+    _ = send(w.strip_doc, "draggingUpdated:", usize, .{boundary});
+    try dragSnapshot("reordering", "at-left-boundary", "At the left tab's trailing edge: Workspace returns to its original slot.", button, &.{w});
+    try std.testing.expectEqual(@as(?usize, 0), first.cell.?.drag_index);
+    const moving = broder_test_drag_create(w.strip_doc, button, null, tab_cell.naturalX(2));
     defer broder_test_drag_dispose(moving);
+    broder_test_tab_drag_move(button, w.strip_doc, tab_cell.naturalX(2), 20);
     try std.testing.expectEqual(@as(usize, 16), send(w.strip_doc, "draggingEntered:", usize, .{moving}));
+    try dragSnapshot("reordering", "jump-two-slots", "Both neighbors move left; saved order remains unchanged until drop.", button, &.{w});
     try std.testing.expectEqual(@as(usize, 3), w.tab_drop_slot);
-    try std.testing.expect(!send(indicator, "isHidden", bool, .{}));
+    try std.testing.expect(send(indicator, "isHidden", bool, .{}));
+    try std.testing.expectEqual(tab_cell.naturalX(0), second.cell.?.root.frame().origin.x);
+    try std.testing.expectEqual(tab_cell.naturalX(1), third.cell.?.root.frame().origin.x);
+    try std.testing.expectEqual(tab_cell.naturalX(2), first.cell.?.root.frame().origin.x);
+    // Previewing does not mutate the saved order, action tags, selection or page.
+    try std.testing.expect(w.tabs.items[0] == first and w.tabs.items[1] == second and w.tabs.items[2] == third);
+    try std.testing.expectEqual(@as(isize, 1), send(ui.native.id(second.cell.?.button), "tag", isize, .{}));
+    try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT position FROM tabs WHERE id=?", &.{.{ .text = o.text(first.id) }}));
+    send(moving, "setAnimatesToDestination:", void, .{true});
     try std.testing.expect(send(w.strip_doc, "prepareForDragOperation:", bool, .{moving}));
+    try std.testing.expect(!send(moving, "animatesToDestination", bool, .{}));
     try std.testing.expect(send(w.strip_doc, "performDragOperation:", bool, .{moving}));
+    try dragSnapshot("reordering", "drop-before-handoff", "Order is committed while the real source cell remains hidden.", button, &.{w});
     try std.testing.expect(w.tabs.items[0] == second and w.tabs.items[1] == third and w.tabs.items[2] == first);
     try std.testing.expect(w.selected() == first and first.web == web and ui.native.id(first.cell.?.button) == button);
     try std.testing.expect(!w.tab_drag_active and send(indicator, "isHidden", bool, .{}));
     try std.testing.expect(send(cell, "isHidden", bool, .{}));
     broder_test_tab_drag_end(button, true);
+    try dragSnapshot("reordering", "drag-end", "The real cell is visible at its new position and the ghost is gone.", button, &.{w});
     try std.testing.expect(!send(cell, "isHidden", bool, .{}));
-    // Cancelling and foreign-window drops cannot change either window's order.
+    // Cancelling and incompatible-window drops cannot change either order.
     try std.testing.expect(broder_test_tab_drag_start(button));
     const cancelled = broder_test_drag_create(w.strip_doc, button, null, 30);
     defer broder_test_drag_dispose(cancelled);
+    broder_test_tab_drag_move(button, w.strip_doc, 30, 20);
     _ = send(w.strip_doc, "draggingEntered:", usize, .{cancelled});
+    try dragSnapshot("cancellation", "active-reorder", "A second drag previews Workspace at the left edge.", button, &.{w});
+    try std.testing.expectEqual(tab_cell.naturalX(0), first.cell.?.root.frame().origin.x);
+    try std.testing.expectEqual(tab_cell.naturalX(1), second.cell.?.root.frame().origin.x);
+    try std.testing.expectEqual(tab_cell.naturalX(2), third.cell.?.root.frame().origin.x);
     send(w.strip_doc, "draggingExited:", void, .{cancelled});
+    broder_test_tab_drag_move(button, w.root, 400, 200);
+    try dragSnapshot("cancellation", "outside-strip", "Leaving the strip restores neighbors while keeping the source cell hidden.", button, &.{w});
     try std.testing.expect(w.tabs.items[2] == first and !w.tab_drag_active);
+    try std.testing.expectEqual(tab_cell.naturalX(0), second.cell.?.root.frame().origin.x);
+    try std.testing.expectEqual(tab_cell.naturalX(1), third.cell.?.root.frame().origin.x);
+    try std.testing.expectEqual(tab_cell.naturalX(2), first.cell.?.root.frame().origin.x);
     try std.testing.expect(send(indicator, "isHidden", bool, .{}));
     try std.testing.expect(send(cell, "isHidden", bool, .{})); // Still dragging outside.
-    // Re-entering at either side of the source clears a previously visible marker.
+    // Re-entering and reversing to either side of the source restores its slot.
     for ([_]f64{ 50, 200 }) |offset| {
         _ = send(w.strip_doc, "draggingEntered:", usize, .{cancelled});
-        try std.testing.expect(!send(indicator, "isHidden", bool, .{}));
+        try std.testing.expectEqual(tab_cell.naturalX(0), first.cell.?.root.frame().origin.x);
         const unchanged = broder_test_drag_create(w.strip_doc, button, null, tab_cell.naturalX(2) + offset);
         defer broder_test_drag_dispose(unchanged);
         _ = send(w.strip_doc, "draggingUpdated:", usize, .{unchanged});
         try std.testing.expect(send(indicator, "isHidden", bool, .{}));
+        try std.testing.expectEqual(tab_cell.naturalX(0), second.cell.?.root.frame().origin.x);
+        try std.testing.expectEqual(tab_cell.naturalX(1), third.cell.?.root.frame().origin.x);
+        try std.testing.expectEqual(tab_cell.naturalX(2), first.cell.?.root.frame().origin.x);
         try std.testing.expect(send(w.strip_doc, "performDragOperation:", bool, .{unchanged}));
         try std.testing.expect(w.tabs.items[2] == first and send(cell, "isHidden", bool, .{}));
     }
     broder_test_tab_drag_end(button, false);
+    try dragSnapshot("cancellation", "cancelled", "Cancellation restores the committed order and reveals the source cell.", button, &.{w});
     try std.testing.expect(!send(cell, "isHidden", bool, .{}));
-    const other = try makeWindowWithInitial(null, null, false);
+    // Escape can end the source while the destination still has a live preview.
+    // Restore its final frame while hidden, before handing back the real cell.
+    try std.testing.expect(broder_test_tab_drag_start(button));
+    broder_test_tab_drag_move(button, w.strip_doc, 30, 20);
+    _ = send(w.strip_doc, "draggingEntered:", usize, .{cancelled});
+    try dragSnapshot("cancellation", "cancel-with-active-preview", "Cancellation can begin with a destination preview still active.", button, &.{w});
+    try std.testing.expectEqual(tab_cell.naturalX(0), first.cell.?.root.frame().origin.x);
+    broder_test_tab_drag_end(button, false);
+    try dragSnapshot("cancellation", "active-preview-restored", "The preview is cleared before the real cell is revealed.", button, &.{w});
+    try std.testing.expect(!w.tab_drag_active and !send(cell, "isHidden", bool, .{}));
+    try std.testing.expect(w.tabs.items[2] == first and first.cell.?.drag_index == null);
+    try std.testing.expectEqual(tab_cell.naturalX(2), first.cell.?.root.frame().origin.x);
+    try std.testing.expectEqual(tab_cell.naturalX(0), second.cell.?.root.frame().origin.x);
+    try std.testing.expectEqual(tab_cell.naturalX(1), third.cell.?.root.frame().origin.x);
+    const other = try makeWindowMode(null, null, false, .private, null);
     defer send(other.native, "performClose:", void, .{@as(Id, null)});
     try std.testing.expectEqual(@as(usize, 0), send(other.strip_doc, "draggingEntered:", usize, .{moving}));
     try std.testing.expect(!send(other.strip_doc, "performDragOperation:", bool, .{moving}));
@@ -3969,6 +4192,205 @@ fn testFileResult(web: Id, multiple: bool) !void {
     const first = "{\"trusted\":true,\"files\":[{\"name\":\"Café # 100%.txt\",\"size\":6,\"type\":\"text/plain\",\"bytes\":[117,112,108,111,97,100]}";
     try std.testing.expectEqualStrings(if (multiple) first ++ ",{\"name\":\"bytes.bin\",\"size\":4,\"type\":\"application/macbinary\",\"bytes\":[0,255,10,128]}]}" else first ++ "]}", o.text(result));
 }
+fn testDragFixturePage(w: *Window) !void {
+    const web = w.selected().?.web;
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Tab drag preview</title><body style='margin:0;background:#176bc0;color:white;height:100vh;font:18px system-ui'><main style='padding:48px'><h1>Live contents</h1><p>This page stays alive while its tab moves between windows.</p><p>The drag preview shows these page pixels, without a title bar.</p></main><script>window.dragSentinel='preserved'</script>"), a.url("https://tab-drag.broder.test/preview") });
+    const loaded_deadline = model.now() + 8;
+    while ((!eqText(send(web, "title", Id, .{}), "Tab drag preview") or send(web, "isLoading", bool, .{})) and model.now() < loaded_deadline) pump();
+    try std.testing.expectEqualStrings("Tab drag preview", o.text(send(web, "title", Id, .{})));
+    try w.store.db.execute("UPDATE tabs SET title='Tab drag preview' WHERE id=?", &.{value(w.selected().?.id)});
+    try w.sync();
+}
+
+fn testMultiWindowTabDragging() !void {
+    const source = try makeWindowWithInitial(null, null, true);
+    defer if (!source.closed) send(source.native, "performClose:", void, .{@as(Id, null)});
+    source.dismissPalette();
+    _ = try source.store.add(.web, null, false);
+    try source.sync();
+    dragFixtureWindow(source, 100, 300);
+    errdefer dragSnapshot("cross-window", "failure-source", "Source state at the failing assertion, before teardown.", null, &.{source}) catch {};
+    const page = source.selected().?;
+    const web = page.web;
+    try testDragFixturePage(source);
+    const origin = try testJavaScript(web, "String(performance.timeOrigin)");
+    defer o.release(origin);
+    const button = ui.native.id(page.cell.?.button);
+    // Hover and out-of-strip dragging share the same real WebKit snapshot.
+    send(button, "mouseEntered:", void, .{@as(Id, null)});
+    const preview_deadline = model.now() + 8;
+    while (!send(button, "previewReady", bool, .{}) and model.now() < preview_deadline) pump();
+    try std.testing.expect(send(button, "previewReady", bool, .{}));
+    try std.testing.expect(broder_test_tab_preview_contents(button));
+    send(button, "mouseExited:", void, .{@as(Id, null)});
+    const destination = try makeWindowWithInitial(null, null, false);
+    defer if (!destination.closed) send(destination.native, "performClose:", void, .{@as(Id, null)});
+    for (0..2) |_| _ = try destination.store.add(.web, null, false);
+    try destination.sync();
+    dragFixtureWindow(destination, 1100, 200);
+    errdefer dragSnapshot("cross-window", "failure", "Both windows at the failing assertion, before teardown.", button, &.{ source, destination }) catch {};
+    const before = destination.tabs.items[0];
+    const after = destination.tabs.items[1];
+    try dragSnapshot("cross-window", "before-drag", "Two compatible windows; the blue page will move into the right window.", button, &.{ source, destination });
+    try std.testing.expect(broder_test_tab_drag_start(button));
+    try dragSnapshot("cross-window", "drag-start", "The web tab starts with a normal tab-shaped ghost.", button, &.{ source, destination });
+    try std.testing.expect(broder_test_tab_drag_fixed_size(button, true));
+    broder_test_tab_drag_move(button, source.root, 450, 220);
+    try dragSnapshot("cross-window", "outside-source-strip", "Over page content, the ghost changes to the same titleless WebKit preview used on hover.", button, &.{ source, destination });
+    const drop = broder_test_drag_create(destination.strip_doc, button, null, tab_cell.naturalX(1));
+    defer broder_test_drag_dispose(drop);
+    broder_test_tab_drag_move(button, destination.strip_doc, tab_cell.naturalX(1), 20);
+    try std.testing.expectEqual(@as(usize, 16), send(destination.strip_doc, "draggingEntered:", usize, .{drop}));
+    try dragSnapshot("cross-window", "destination-enter", "Entering the other tab strip restores the tab image and opens an insertion gap.", button, &.{ source, destination });
+    try std.testing.expect(destination.tab_drag_external);
+    try std.testing.expectEqual(tab_cell.naturalX(2), after.cell.?.root.frame().origin.x);
+    try std.testing.expectEqual(@as(usize, 2), destination.tabs.items.len);
+    try std.testing.expect(!send(button, "dragShowingContents", bool, .{}));
+    send(destination.strip_doc, "draggingExited:", void, .{drop});
+    broder_test_tab_drag_move(button, destination.root, 450, 220);
+    try dragSnapshot("cross-window", "destination-exit", "Leaving the destination removes its gap and restores the contents preview.", button, &.{ source, destination });
+    try std.testing.expect(send(button, "dragShowingContents", bool, .{}));
+    try std.testing.expectEqual(tab_cell.naturalX(1), after.cell.?.root.frame().origin.x);
+    broder_test_tab_drag_move(button, destination.strip_doc, tab_cell.naturalX(1), 20);
+    _ = send(destination.strip_doc, "draggingEntered:", usize, .{drop});
+    try dragSnapshot("cross-window", "destination-reenter", "Re-entry recreates the same tab image and target gap.", button, &.{ source, destination });
+    try std.testing.expect(send(destination.strip_doc, "performDragOperation:", bool, .{drop}));
+    try dragSnapshot("cross-window", "drop-before-handoff", "The live page has moved; its destination cell stays hidden until the ghost handoff.", button, &.{ source, destination });
+    try std.testing.expectEqual(@as(usize, 1), source.tabs.items.len);
+    try std.testing.expect(destination.tabs.items[0] == before and destination.tabs.items[1] == page and destination.tabs.items[2] == after);
+    try std.testing.expect(destination.selected() == page and page.web == web);
+    try std.testing.expect(send(ui.native.id(page.cell.?.root), "isHidden", bool, .{}));
+    broder_test_tab_drag_end(button, true);
+    try dragSnapshot("cross-window", "drag-end", "The page and its real tab now belong to the destination window; the ghost is gone.", button, &.{ source, destination });
+    try std.testing.expect(!send(ui.native.id(page.cell.?.root), "isHidden", bool, .{}));
+    const state = try testJavaScript(web, "window.dragSentinel");
+    defer o.release(state);
+    try std.testing.expectEqualStrings("preserved", o.text(state));
+    const moved_origin = try testJavaScript(web, "String(performance.timeOrigin)");
+    defer o.release(moved_origin);
+    try std.testing.expectEqualStrings(o.text(origin), o.text(moved_origin));
+    // Built-in pages keep their normal tab image over the page and outside the
+    // window, even when a contents-preview transition is requested.
+    for ([_]model.Kind{ .settings, .history, .downloads }) |kind| {
+        const native = try makeWindowWithInitial(null, null, false);
+        defer if (!native.closed) send(native.native, "performClose:", void, .{@as(Id, null)});
+        _ = try native.store.add(kind, null, true);
+        try native.sync();
+        dragFixtureWindow(native, 100, 300);
+        const native_button = ui.native.id(native.selected().?.cell.?.button);
+        const scenario: [:0]const u8 = switch (kind) {
+            .settings => "native-settings",
+            .history => "native-history",
+            .downloads => "native-downloads",
+            else => unreachable,
+        };
+        errdefer dragSnapshot(scenario, "failure", "Native-page state at the failing assertion.", native_button, &.{native}) catch {};
+        try dragSnapshot(scenario, "before-drag", "A built-in page uses native views.", native_button, &.{native});
+        try std.testing.expect(broder_test_tab_drag_start(native_button));
+        try dragSnapshot(scenario, "drag-start", "The native page starts with a normal tab ghost.", native_button, &.{native});
+        try std.testing.expect(broder_test_tab_drag_fixed_size(native_button, false));
+        // The size helper visits outside coordinates; end that session before
+        // checking an inside-to-outside sequence with a fresh visibility latch.
+        broder_test_tab_drag_end(native_button, false);
+        try std.testing.expect(broder_test_tab_drag_start(native_button));
+        broder_test_tab_drag_move(native_button, native.root, 450, 220);
+        try dragSnapshot(scenario, "outside-strip", "The ghost stays tab-shaped over native page content.", native_button, &.{native});
+        const native_frame = v(native.native).frame();
+        broder_test_tab_drag_move(native_button, null, native_frame.origin.x - 80, native_frame.origin.y - 80);
+        try dragSnapshot(scenario, "outside-window", "The single-tab source hides; its ghost remains a normal tab image.", native_button, &.{native});
+        broder_test_tab_drag_end(native_button, false);
+        try dragSnapshot(scenario, "cancelled", "Cancellation restores the native-page window and its tab.", native_button, &.{native});
+        try std.testing.expect(!native.tab_drag_window_hidden);
+    }
+    // A one-tab source hides as the cursor exits; Escape restores it. Releasing
+    // there creates a window, moves the live page and closes the empty source.
+    const solo = try makeWindowWithInitial(null, null, true);
+    defer if (!solo.closed) send(solo.native, "performClose:", void, .{@as(Id, null)});
+    solo.dismissPalette();
+    dragFixtureWindow(solo, 100, 300);
+    try testDragFixturePage(solo);
+    const single_tab = solo.selected().?;
+    const single_web = single_tab.web;
+    const single_button = ui.native.id(single_tab.cell.?.button);
+    errdefer dragSnapshot("single-tab", "failure", "Single-tab source state at the failing assertion.", single_button, &.{solo}) catch {};
+    const frame = v(solo.native).frame();
+    const x = frame.origin.x - 80;
+    const y = frame.origin.y - 80;
+    try dragSnapshot("single-tab", "before-drag", "A one-tab window with a real web page.", single_button, &.{solo});
+    try std.testing.expect(broder_test_tab_drag_start(single_button));
+    try dragSnapshot("single-tab", "drag-start", "The source window is still present at drag start.", single_button, &.{solo});
+    broder_test_tab_drag_move(single_button, solo.root, 450, 220);
+    try dragSnapshot("single-tab", "outside-strip-inside-window", "Leaving the strip shows page contents while the source window stays present.", single_button, &.{solo});
+    broder_test_tab_drag_move(single_button, null, x, y);
+    try dragSnapshot("single-tab", "source-hidden", "Leaving the window latches its hidden state; only the contents ghost remains in the scene.", single_button, &.{solo});
+    try std.testing.expect(solo.tab_drag_window_hidden and !solo.closed);
+    // Passing through either the old content area or its former tab strip must
+    // not make the source reappear while the ghost is still being dragged.
+    broder_test_tab_drag_move(single_button, null, frame.origin.x + frame.size.width / 2, frame.origin.y + frame.size.height / 2);
+    try dragSnapshot("single-tab", "back-through-old-content", "Returning to the former content area keeps the source window hidden.", single_button, &.{solo});
+    try std.testing.expect(solo.tab_drag_window_hidden);
+    broder_test_tab_drag_move(single_button, null, frame.origin.x + 200, frame.origin.y + frame.size.height - 20);
+    try dragSnapshot("single-tab", "back-through-old-strip", "Returning to the former tab strip also keeps the source hidden.", single_button, &.{solo});
+    try std.testing.expect(solo.tab_drag_window_hidden);
+    broder_test_tab_drag_move(single_button, null, x, y);
+    try std.testing.expect(solo.tab_drag_window_hidden);
+    try std.testing.expect(solo.selected() == single_tab);
+    const window_count = windows.items.len;
+    broder_test_tab_drag_release(single_button, x, y, true);
+    try dragSnapshot("single-tab", "escape-restored", "A simulated Escape cancellation restores the original window and removes the ghost.", single_button, &.{solo});
+    try std.testing.expect(!solo.tab_drag_window_hidden and !solo.closed);
+    try std.testing.expectEqual(window_count, windows.items.len);
+    try std.testing.expect(broder_test_tab_drag_start(single_button));
+    broder_test_tab_drag_move(single_button, null, frame.origin.x + 200, frame.origin.y + frame.size.height - 20);
+    try std.testing.expect(!solo.tab_drag_window_hidden);
+    broder_test_tab_drag_move(single_button, null, x, y);
+    try dragSnapshot("single-tab", "release-outside-before-drop", "A fresh drag hides the source again before release outside every strip.", single_button, &.{solo});
+    try std.testing.expect(solo.tab_drag_window_hidden);
+    broder_test_tab_drag_release(single_button, x, y, false);
+    try std.testing.expect(solo.closed and solo.tabs.items.len == 0);
+    const detached = windows.items[windows.items.len - 1];
+    defer if (!detached.closed) send(detached.native, "performClose:", void, .{@as(Id, null)});
+    try dragSnapshot("single-tab", "new-window", "Release creates a new window at the drop location and closes the empty source.", null, &.{ solo, detached });
+    try std.testing.expectEqual(window_count + 1, windows.items.len);
+    try std.testing.expect(detached.selected() == single_tab and single_tab.web == single_web);
+    try std.testing.expectEqual(@as(i64, 0), try detached.store.db.scalar("SELECT count(*) FROM windows WHERE id=?", &.{value(solo.store.window)}));
+    try std.testing.expectEqual(@as(usize, 1), detached.tabs.items.len);
+    // Moving the last private tab must keep its shared storage alive in the
+    // destination, and must not expose it to regular or independent windows.
+    const private = try makeWindowMode(null, null, true, .private, null);
+    defer if (!private.closed) send(private.native, "performClose:", void, .{@as(Id, null)});
+    const related = try private.childWindow(null, false);
+    defer if (!related.closed) send(related.native, "performClose:", void, .{@as(Id, null)});
+    private.dismissPalette();
+    dragFixtureWindow(private, 100, 300);
+    dragFixtureWindow(related, 1100, 200);
+    const independent = try makeWindowMode(null, null, true, .private, null);
+    defer if (!independent.closed) send(independent.native, "performClose:", void, .{@as(Id, null)});
+    const private_tab = private.selected().?;
+    const private_web = private_tab.web;
+    const private_data = websiteData(private_web);
+    try std.testing.expect(!broder_tab_drag_accept(private.strip_doc, destination.strip_doc, page.id));
+    try std.testing.expect(!broder_tab_drag_accept(destination.strip_doc, private.strip_doc, private_tab.id));
+    try std.testing.expect(!broder_tab_drag_accept(independent.strip_doc, private.strip_doc, private_tab.id));
+    try std.testing.expect(broder_tab_drag_accept(related.strip_doc, private.strip_doc, private_tab.id));
+    const private_button = ui.native.id(private_tab.cell.?.button);
+    try dragSnapshot("private-transfer", "before-drag", "Related private windows can share a live tab; incompatible storage groups are rejected.", private_button, &.{ private, related });
+    try std.testing.expect(broder_test_tab_drag_start(private_button));
+    const private_drop = broder_test_drag_create(related.strip_doc, private_button, null, 30);
+    defer broder_test_drag_dispose(private_drop);
+    broder_test_tab_drag_move(private_button, related.strip_doc, 30, 20);
+    try std.testing.expectEqual(@as(usize, 16), send(related.strip_doc, "draggingEntered:", usize, .{private_drop}));
+    try dragSnapshot("private-transfer", "destination-enter", "The related private destination accepts the normal tab ghost.", private_button, &.{ private, related });
+    try std.testing.expect(send(related.strip_doc, "performDragOperation:", bool, .{private_drop}));
+    broder_test_tab_drag_end(private_button, true);
+    try dragSnapshot("private-transfer", "drag-end", "The empty private source closes while its live tab and shared storage survive in the destination.", null, &.{ private, related });
+    try std.testing.expect(private.closed and related.selected() == private_tab);
+    try std.testing.expect(private_tab.web == private_web and websiteData(private_web) == private_data);
+    try std.testing.expectEqual(@as(usize, 1), private.storage_users);
+    try std.testing.expectEqual(@as(usize, 1), try related.store.count());
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
 fn testWebFileDrops() !void {
     const files = try TestFiles.init();
     defer files.deinit();

@@ -24,6 +24,7 @@ pub fn build(b: *std.Build) void {
     tests.root_module.strip = strip;
     tests.use_llvm = llvm;
     tests.root_module.addCSourceFile(.{ .file = b.path("test/native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+    tests.root_module.addCSourceFile(.{ .file = b.path("test/drag_artifacts.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     const run_tests = b.addRunArtifact(tests);
     if (b.option(bool, "visible-tests", "Show test windows on the desktop (default: hidden)") orelse false) {
         run_tests.setEnvironmentVariable("BRODER_VISIBLE_TESTS", "1");
@@ -41,6 +42,12 @@ pub fn build(b: *std.Build) void {
         run_tests.setEnvironmentVariable("BRODER_SELECTION_SNAPSHOTS", path);
         run_tests.has_side_effects = true;
     }
+    if (b.option([]const u8, "drag-snapshots", "Directory for drag-stage screenshots and comparison reports")) |path| {
+        run_tests.setEnvironmentVariable("BRODER_DRAG_SNAPSHOTS", path);
+        run_tests.setEnvironmentVariable("BRODER_DRAG_REPORT_TEMPLATE", "test/drag_artifacts.html");
+        run_tests.setCwd(b.path("."));
+        run_tests.has_side_effects = true;
+    } else run_tests.removeEnvironmentVariable("BRODER_DRAG_SNAPSHOTS");
     if (b.option(bool, "palette-benchmark", "Measure live palette filtering and drawing") orelse false) {
         run_tests.setEnvironmentVariable("BRODER_PALETTE_BENCHMARK", "1");
         run_tests.has_side_effects = true;

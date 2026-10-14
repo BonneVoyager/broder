@@ -103,10 +103,19 @@ it, in opening order. A sticky selected tab returns to its natural slot before
 insertion. **Next Tab** is `⌘⇧]` or `⌃Tab`; **Previous Tab** is `⌘⇧[` or
 `⌃⇧Tab`. Both wrap around the tab list.
 
-Drag a tab within its window to reorder it without reloading its page. The tab
-strip marks the insertion position and scrolls at either edge while dragging;
-releasing outside the strip or pressing Escape cancels the move. Tab order is
-saved automatically.
+Drag a tab within or between windows without reloading its page. The tab
+strip slides neighboring tabs into their new positions as the pointer enters
+their bounds, then settles the dragged tab into its slot on release. Hovering
+shows a contents preview without a title; a web page's drag image uses that same
+preview outside a tab strip and switches back to a tab image inside either
+window's strip. Built-in pages keep their tab image throughout the drag. Each image
+keeps its fixed size, without a native shrink animation. The strip scrolls at
+either edge while dragging. Release outside all tab strips to open a new window;
+press Escape to cancel. A one-tab source window disappears as the drag leaves
+it and stays hidden for the rest of the drag. It closes after a successful move
+and returns on cancellation. Tab order is saved automatically. Private tabs move
+only between windows sharing their
+private browsing session.
 
 Drop files from Finder onto the tab strip to open them at a specific position.
 Files appear as tab-shaped previews during the drag; multiple files open as

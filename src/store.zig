@@ -149,16 +149,28 @@ pub const Store = struct {
         return id;
     }
     pub fn move(self: *Store, id: o.Id, destination: *Store) !void {
-        if (self.db.handle != destination.db.handle or std.mem.eql(u8, o.text(self.window), o.text(destination.window))) return;
-        if (try self.db.scalar("SELECT count(*) FROM tabs WHERE id=? AND window_id=?", &.{ obj(id), obj(self.window) }) == 0) return;
+        try self.moveTo(id, destination, try destination.count(), true);
+    }
+    /// Insert a live tab at an ordinal boundary in another window, atomically.
+    /// Dragging the last tab closes its old window instead of creating a replacement.
+    pub fn moveTo(self: *Store, id: o.Id, destination: *Store, slot: usize, replace_empty: bool) !void {
+        if (self.db.handle != destination.db.handle) return error.IncompatibleWindow;
+        if (std.mem.eql(u8, o.text(self.window), o.text(destination.window))) return;
+        if (try self.db.scalar("SELECT count(*) FROM tabs WHERE id=? AND window_id=?", &.{ obj(id), obj(self.window) }) == 0) return error.TabNotFound;
         try self.db.exec("BEGIN IMMEDIATE");
         errdefer self.db.exec("ROLLBACK") catch {};
+        const count_ = try destination.count();
+        const position = if (slot < count_)
+            try self.db.scalar("SELECT position FROM tabs WHERE window_id=? ORDER BY position LIMIT 1 OFFSET ?", &.{ obj(destination.window), .{ .integer = @intCast(slot) } })
+        else
+            try self.db.scalar("SELECT COALESCE(MAX(position),-1)+1 FROM tabs WHERE window_id=?", &.{obj(destination.window)});
         try self.detachSource(id);
-        try self.db.execute("UPDATE tabs SET window_id=?,position=(SELECT COALESCE(MAX(position),-1)+1 FROM tabs WHERE window_id=?) WHERE id=?", &.{ obj(destination.window), obj(destination.window), obj(id) });
+        try self.db.execute("UPDATE tabs SET position=position+1 WHERE window_id=? AND position>=?", &.{ obj(destination.window), .{ .integer = position } });
+        try self.db.execute("UPDATE tabs SET window_id=?,position=? WHERE id=? AND window_id=?", &.{ obj(destination.window), .{ .integer = position }, obj(id), obj(self.window) });
         try self.selectAfterRemoval(id);
         try destination.selectRow(id);
         try self.db.exec("COMMIT");
-        if (try self.count() == 0) {
+        if (replace_empty and try self.count() == 0) {
             _ = try self.add(.web, null, true);
         }
     }
@@ -400,6 +412,34 @@ test "cross-window move preserves identity and focus; SQL search spans windows" 
     try std.testing.expectEqual(@as(usize, 1), try first.count());
     try std.testing.expectEqual(@as(usize, 1), try second.count());
 }
+test "dragging between windows inserts at a boundary and leaves an empty source" {
+    const p = o.pool();
+    defer o.release(p);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var source = try Store.init(db, null);
+    defer source.deinit();
+    var destination = try Store.init(db, null);
+    defer destination.deinit();
+    const moved = try source.add(.web, null, true);
+    const first = try destination.add(.web, null, true);
+    const removed = try destination.add(.web, null, false);
+    const last = try destination.add(.web, null, false);
+    try destination.close(removed); // Preserve a gap in persisted positions.
+    try source.moveTo(moved, &destination, 1, false);
+    try expectTabOrder(source, &.{});
+    try expectTabOrder(destination, &.{ first, moved, last });
+    try std.testing.expect(try source.selected() == null);
+    try std.testing.expectEqualStrings(o.text(moved), o.text(try destination.selected()));
+    const foreign_db = try Database.openEphemeral();
+    defer foreign_db.deinit();
+    var foreign = try Store.init(foreign_db, null);
+    defer foreign.deinit();
+    try std.testing.expectError(error.IncompatibleWindow, destination.moveTo(moved, &foreign, 0, false));
+    try expectTabOrder(destination, &.{ first, moved, last });
+    try expectTabOrder(foreign, &.{});
+}
+
 test "attachment projection pins selected and expires idle pages with ten-view limit" {
     const p = o.pool();
     defer o.release(p);

@@ -4,6 +4,7 @@ const ui = @import("ui.zig");
 const o = @import("objc.zig");
 const n = @import("ui_native.zig");
 extern "c" fn broder_ui_hover_swap(o.Id, o.Id, o.Id) void;
+extern "c" fn broder_tab_drag_move(o.Id, f64, bool) void;
 extern "c" fn getenv([*:0]const u8) ?[*:0]const u8;
 
 pub const SelectionStyle = enum { soft, classic, contrast, filled, underline, outline };
@@ -63,6 +64,7 @@ pub const Cell = struct {
     sticky: bool = false,
     image: o.Id = null, // Borrowed from the NSImageView, which owns it.
     index: ?usize = null,
+    drag_index: ?usize = null,
     pub fn init(scope: *ui.Scope, parent: ui.View, context: anytype, comptime select: anytype, comptime close: anytype, symbol: []const u8) Cell {
         const root = ui.native.view(n.view("BroderUIHoverHost", o.rect(0, 5, 234, 30)));
         n.add(ui.native.id(parent), ui.native.id(root));
@@ -127,13 +129,16 @@ pub const Cell = struct {
         self.layoutDragging(viewport, false);
     }
     pub fn layoutDragging(self: *Cell, viewport: o.Rect, dragging: bool) void {
-        const natural = naturalX(self.index orelse return);
+        self.layoutReordering(viewport, dragging, false);
+    }
+    pub fn layoutReordering(self: *Cell, viewport: o.Rect, dragging: bool, animate: bool) void {
+        const natural = naturalX(self.drag_index orelse self.index orelse return);
         const x = if (!dragging and (self.selected orelse false))
             std.math.clamp(natural, viewport.origin.x + inset, @max(viewport.origin.x + inset, viewport.origin.x + viewport.size.width - width - inset))
         else
             natural;
         const frame = o.rect(x, 5, width, 30);
-        if (!std.meta.eql(self.root.frame(), frame)) self.root.setFrame(frame);
+        if (!std.meta.eql(self.root.frame(), frame)) broder_tab_drag_move(ui.native.id(self.root), x, animate);
         self.sticky = !dragging and (self.selected orelse false) and x != natural;
     }
     pub fn update(self: *Cell, index: usize, title: []const u8, selected: bool, image: o.Id, symbol: []const u8) void {
