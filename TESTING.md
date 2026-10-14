@@ -200,3 +200,6 @@ events, recursive folder uploads, the requesting window, cancellation without a
 change event, and late sheet completion after tab switching, navigation, moving,
 tab closure and window closure in both regular and private browsing. The hook
 does not replace WebKit's file selection or sandbox-access handling.
+Picker filter checks cover mixed extensions/MIME types, image/audio/video
+wildcards, deduplication, unknown-type fallback, custom extensions, and clearing
+filters for unrestricted or folder inputs.

@@ -17,6 +17,7 @@ const adblock = @import("adblock.zig");
 const downloads = @import("downloads.zig");
 const observations = @import("observations.zig");
 const web_inspector = @import("web_inspector.zig");
+const file_types = @import("file_types.zig");
 var blocker: ?adblock.Blocker = null;
 var download_manager: ?downloads.Manager = null;
 extern "c" fn broder_tab_drag_bind(Id, Id, Id) void;
@@ -2271,6 +2272,7 @@ fn openPanel(_: Id, _: o.Sel, web: Id, parameters: Id, _: Id, handler: Id) callc
     send(panel, "setAllowsMultipleSelection:", void, .{send(parameters, "allowsMultipleSelection", bool, .{})});
     send(panel, "setCanCreateDirectories:", void, .{false});
     send(panel, "setTreatsFilePackagesAsDirectories:", void, .{directories});
+    file_types.configure(panel, parameters, directories);
     const session = broder_open_panel_create(panel, handler, w, filePanelFinished);
     w.file_panel = .{ .tab = found.tab, .session = session };
     broder_open_panel_begin(session, w.native);
@@ -4033,13 +4035,21 @@ fn testWebFilePanels() !void {
         w.dismissPalette();
         const web = w.web();
         try testFilePage(web);
+        o.release(try testJavaScript(web, "single.accept='.txt,image/*,application/pdf'; 'accept filter'"));
         try testOpenFilePanel(w, .single, false, false);
+        const content_types = send(broder_test_open_panel(), "allowedContentTypes", Id, .{});
+        try std.testing.expectEqual(@as(usize, 3), send(content_types, "count", usize, .{}));
+        inline for (.{ "public.plain-text", "public.image", "com.adobe.pdf" }) |identifier| {
+            const type_ = send(o.cls("UTType"), "typeWithIdentifier:", Id, .{str(identifier)});
+            try std.testing.expect(send(content_types, "containsObject:", bool, .{type_}));
+        }
         const single = send(o.cls("NSArray"), "arrayWithObject:", Id, .{send(files.urls, "firstObject", Id, .{})});
         broder_test_open_panel_complete(single, true);
         try std.testing.expect(w.file_panel == null);
         try testFileResult(web, false);
         o.release(try testJavaScript(web, "window.result=''; 'reset'"));
         try testOpenFilePanel(w, .multiple, true, false);
+        try std.testing.expectEqual(@as(usize, 0), send(send(broder_test_open_panel(), "allowedContentTypes", Id, .{}), "count", usize, .{}));
         broder_test_open_panel_complete(files.urls, true);
         try testFileResult(web, true);
         o.release(try testJavaScript(web, "window.result=''; 'reset'"));
@@ -4048,8 +4058,21 @@ fn testWebFilePanels() !void {
         const cancelled = try testJavaScript(web, "window.result");
         defer o.release(cancelled);
         try std.testing.expectEqualStrings("", o.text(cancelled));
+        inline for (.{
+            .{ "single.accept='audio/*,video/*'; 'accept filter'", @as(usize, 2) },
+            .{ "single.accept='.txt,text/plain,.txt'; 'accept filter'", @as(usize, 1) },
+            .{ "single.accept='application/x-broder-unknown'; 'accept filter'", @as(usize, 0) },
+            .{ "single.accept='.broder-test-ext'; 'accept filter'", @as(usize, 1) },
+        }) |filter| {
+            o.release(try testJavaScript(web, filter[0]));
+            try testOpenFilePanel(w, .single, false, false);
+            try std.testing.expectEqual(filter[1], send(send(broder_test_open_panel(), "allowedContentTypes", Id, .{}), "count", usize, .{}));
+            broder_test_open_panel_complete(null, false);
+        }
+        o.release(try testJavaScript(web, "directory.accept='.txt'; 'directory filter'"));
         // Selecting a directory is handed to WebKit for recursive enumeration.
         try testOpenFilePanel(w, .directory, false, true);
+        try std.testing.expectEqual(@as(usize, 0), send(send(broder_test_open_panel(), "allowedContentTypes", Id, .{}), "count", usize, .{}));
         const directory = send(o.cls("NSArray"), "arrayWithObject:", Id, .{files.directory});
         broder_test_open_panel_complete(directory, true);
         const directory_deadline = model.now() + 8;

@@ -80,6 +80,7 @@ fn nativeModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     m.linkFramework("QuartzCore", .{});
     m.linkFramework("CoreGraphics", .{});
     m.linkFramework("ImageIO", .{});
+    m.linkFramework("UniformTypeIdentifiers", .{ .needed = true });
     m.linkSystemLibrary("objc", .{});
     m.linkSystemLibrary("sqlite3", .{});
     m.addCSourceFile(.{ .file = b.path("src/blocks.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
