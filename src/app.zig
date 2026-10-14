@@ -2233,6 +2233,19 @@ fn createWeb(_: Id, _: o.Sel, web: Id, configuration: Id, action: Id, _: Id) cal
     };
     return null;
 }
+fn webClosed(_: Id, _: o.Sel, web: Id) callconv(.c) void {
+    const found = forWeb(web) orelse return;
+    const w = found.window;
+    if (w.tabs.items.len == 1) {
+        send(w.native, "performClose:", void, .{@as(Id, null)});
+        return;
+    }
+    w.store.close(found.tab.id) catch |e| {
+        report(e);
+        return;
+    };
+    w.sync() catch |e| report(e);
+}
 fn alert(_: Id, _: o.Sel, web: Id, message: Id, _: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
         broder_alert_done(handler);
@@ -2435,6 +2448,7 @@ pub fn register() void {
     o.method(d, "application:openURLs:", &openURLs, "v@:@@");
     o.method(d, "_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:", &contextMenu, "v@:@@@@@?");
     o.method(d, "_webView:dragDestinationActionMaskForDraggingInfo:", &webDragActions, "Q@:@@");
+    o.method(d, "webViewDidClose:", &webClosed, "v@:@");
     o.method(d, "openLinkTab:", &openLinkTab, "v@:@");
     o.method(d, "openLinkWindow:", &openLinkWindow, "v@:@");
     o.method(d, "contextBack:", &contextBack, "v@:@");
@@ -2749,6 +2763,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try testTabDragging();
     try testWebFileDrops();
     try testWebFilePanels();
+    try testPopupClosure();
     try testPageFullscreenOwnership();
     try testMetadataObservations();
     try testTabSyncFailureCleanup();
@@ -3749,6 +3764,7 @@ extern "c" fn broder_test_drag_create(Id, Id, Id, f64) Id;
 extern "c" fn broder_test_drag_dispose(Id) void;
 extern "c" fn broder_test_drag_location(Id, Id, f64, f64) void;
 extern "c" fn broder_test_drag_file_urls_only(Id, Id) void;
+extern "c" fn broder_test_drag_target(Id) Id;
 extern "c" fn broder_test_drag_images(Id) bool;
 extern "c" fn broder_test_tab_drag_start(Id) bool;
 extern "c" fn broder_test_tab_drag_end(Id, bool) void;
@@ -3922,9 +3938,21 @@ const TestFiles = struct {
         o.release(self.urls);
     }
 };
+var file_fixture_sequence: usize = 0;
 fn testFilePage(web: Id) !void {
-    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(@embedFile("fixtures/files.html")), a.url("https://broder.test/files") });
+    file_fixture_sequence += 1;
+    var title_buffer: [80]u8 = undefined;
+    const title = try std.fmt.bufPrint(&title_buffer, "File integration test {d}", .{file_fixture_sequence});
+    var html_buffer: [4096]u8 = undefined;
+    const html = try std.fmt.bufPrint(&html_buffer, "{s}<script>document.title='{s}'</script>", .{ @embedFile("fixtures/files.html"), title });
+    // A reused title can describe the previous document before navigation
+    // starts. Wait for a unique marker from this document's script instead.
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(html), a.url("https://broder.test/files") });
     const deadline = model.now() + 8;
+    while ((!eqText(send(web, "title", Id, .{}), title) or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings(title, o.text(send(web, "title", Id, .{})));
+    try std.testing.expect(!send(web, "isLoading", bool, .{}));
+    o.release(try testJavaScript(web, "document.title='File integration test'; 'ready'"));
     while (!eqText(send(web, "title", Id, .{}), "File integration test") and model.now() < deadline) pump();
     try std.testing.expectEqualStrings("File integration test", o.text(send(web, "title", Id, .{})));
 }
@@ -4113,6 +4141,61 @@ fn testWebFilePanels() !void {
             broder_test_open_panel_complete(files.urls, true);
             pump();
         }
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+fn testPopupClosure() !void {
+    const files = try TestFiles.init();
+    defer files.deinit();
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer if (!w.closed) closeWindow(w);
+        w.dismissPalette();
+        const source = w.selected().?;
+        try testFilePage(source.web);
+        const preferences = send(send(source.web, "configuration", Id, .{}), "preferences", Id, .{});
+        // Allow the test script to open a popup without WindowServer input.
+        send(preferences, "setJavaScriptCanOpenWindowsAutomatically:", void, .{true});
+        for (0..3) |scenario| {
+            const opened = try testJavaScript(source.web, "window.popup=window.open('about:blank', 'broder-test-popup'); String(!!popup)");
+            defer o.release(opened);
+            try std.testing.expectEqualStrings("true", o.text(opened));
+            const opened_deadline = model.now() + 8;
+            while (w.tabs.items.len != 2 and model.now() < opened_deadline) pump();
+            try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+            try std.testing.expect(w.selected() == source);
+            const popup = w.tabs.items[1];
+            const popup_web = o.retain(popup.web);
+            defer o.release(popup_web);
+            var child: ?*Window = null;
+            defer if (child) |other| if (!other.closed) closeWindow(other);
+            if (scenario == 1) {
+                try w.store.select(popup.id);
+                try w.sync();
+            } else if (scenario == 2) {
+                const next = windows.items.len;
+                try moveTab(w, 1);
+                child = windows.items[next];
+                try std.testing.expect(child.?.web() == popup_web);
+            }
+            o.release(try testJavaScript(source.web, "popup.close(); 'closed'"));
+            const closed_deadline = model.now() + 8;
+            while ((forWeb(popup_web) != null or (child != null and !child.?.closed)) and model.now() < closed_deadline) pump();
+            try std.testing.expect(forWeb(popup_web) == null);
+            try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+            try std.testing.expect(w.selected() == source and !w.closed);
+            if (child) |other| try std.testing.expect(other.closed);
+            // Duplicate/late delegate delivery cannot close the opener.
+            send(delegate, "webViewDidClose:", void, .{popup_web});
+            try std.testing.expect(!w.closed and w.tabs.items.len == 1);
+        }
+        const alive = try testJavaScript(source.web, "document.title");
+        defer o.release(alive);
+        try std.testing.expectEqualStrings("File integration test", o.text(alive));
+        const drag = broder_test_drag_create(source.web, null, files.urls, 30);
+        defer broder_test_drag_dispose(drag);
+        try std.testing.expect(broder_test_drag_target(drag) == source.web);
     }
     try std.testing.expect(broder_test_desktop_isolated());
 }

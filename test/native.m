@@ -378,6 +378,16 @@ void broder_test_private_server_stop(void *value) {
 }
 @end
 
+@interface NSView (BroderTestDragHit)
+- (NSView *)_hitTest:(NSPoint *)point dragTypes:(NSSet<NSPasteboardType> *)types;
+@end
+void *broder_test_drag_target(void *value) {
+    BroderTestDrag *drag = (__bridge BroderTestDrag *)value;
+    NSView *root = drag.draggingDestinationWindow.contentView;
+    NSPoint point = [root.superview convertPoint:drag.draggingLocation fromView:nil];
+    return (__bridge void *)[root _hitTest:&point dragTypes:[NSSet setWithArray:drag.draggingPasteboard.types]];
+}
+
 void *broder_test_drag_create(void *stripValue, void *sourceValue, void *filesValue, double x) {
     NSView *strip = (__bridge NSView *)stripValue;
     NSButton *source = (__bridge NSButton *)sourceValue;

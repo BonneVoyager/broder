@@ -120,6 +120,8 @@ Website file inputs open a native macOS picker attached to their browser window,
 including multiple-file and folder uploads, with native file-type filters from
 the input's `accept` hints. Changing tabs or closing/navigating
 the page cancels an unfinished picker.
+Pages opened by `window.open()` can close their own tab with `window.close()`,
+including after moving to another window.
 
 Page context menus start with Back and Forward, disabled when unavailable.
 Link menus contain Open Link in New Tab and Open Link in New Window. Use

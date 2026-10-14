@@ -203,3 +203,9 @@ does not replace WebKit's file selection or sandbox-access handling.
 Picker filter checks cover mixed extensions/MIME types, image/audio/video
 wildcards, deduplication, unknown-type fallback, custom extensions, and clearing
 filters for unrestricted or folder inputs.
+
+Popup lifecycle checks use real JavaScript `window.open()`/`window.close()` and
+WebKit delegate delivery. They cover background and selected popups, moving a
+live popup to a child window, closing its last tab/window, duplicate callbacks,
+and preservation of the opener in regular and private browsing. A native drag
+hit test also verifies that the surviving page remains the file-drop destination.
