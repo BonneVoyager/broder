@@ -1540,6 +1540,15 @@ fn webScroll(self: Id, _: o.Sel, event: Id) callconv(.c) void {
     }
     o.superVoid(self, "WKWebView", "scrollWheel:", event);
 }
+fn webDragActions(_: Id, _: o.Sel, web: Id, _: Id) callconv(.c) usize {
+    const found = forWeb(web) orelse return 0;
+    const w = found.window;
+    if (w.selected() != found.tab or w.overlay != null) return 0;
+    // WKDragDestinationActionDHTML | WKDragDestinationActionEdit. WebKit owns
+    // trusted DOM events, file inputs and sandbox access to dropped files.
+    // Keep Load disabled so an unhandled file drop cannot replace the website.
+    return 1 | 2;
+}
 fn rootResize(self: Id, _: o.Sel, _: o.Size) callconv(.c) void {
     for (windows.items) |w| if (!w.closed and w.root == self) {
         w.layout();
@@ -2377,6 +2386,7 @@ pub fn register() void {
     o.method(d, "windowDidBecomeKey:", &activated, "v@:@");
     o.method(d, "application:openURLs:", &openURLs, "v@:@@");
     o.method(d, "_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:", &contextMenu, "v@:@@@@@?");
+    o.method(d, "_webView:dragDestinationActionMaskForDraggingInfo:", &webDragActions, "Q@:@@");
     o.method(d, "openLinkTab:", &openLinkTab, "v@:@");
     o.method(d, "openLinkWindow:", &openLinkWindow, "v@:@");
     o.method(d, "contextBack:", &contextBack, "v@:@");
@@ -2689,6 +2699,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try testStickyTabs();
     try testTabInsertion();
     try testTabDragging();
+    try testWebFileDrops();
     try testPageFullscreenOwnership();
     try testMetadataObservations();
     try testTabSyncFailureCleanup();
@@ -3687,6 +3698,8 @@ fn testDownloadProgressEvents() !void {
 
 extern "c" fn broder_test_drag_create(Id, Id, Id, f64) Id;
 extern "c" fn broder_test_drag_dispose(Id) void;
+extern "c" fn broder_test_drag_location(Id, Id, f64, f64) void;
+extern "c" fn broder_test_drag_file_urls_only(Id, Id) void;
 extern "c" fn broder_test_drag_images(Id) bool;
 extern "c" fn broder_test_tab_drag_start(Id) bool;
 extern "c" fn broder_test_tab_drag_end(Id, bool) void;
@@ -3835,6 +3848,105 @@ fn testTabDragging() !void {
     w.dismissPalette();
     try testClick(ui.native.id(first.cell.?.close));
     try std.testing.expectEqual(count + 1, w.tabs.items.len);
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+const TestFiles = struct {
+    directory: Id,
+    urls: Id,
+    fn init() !TestFiles {
+        const manager = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+        const directory = send(send(manager, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+        try std.testing.expect(send(manager, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
+        const text = send(directory, "URLByAppendingPathComponent:", Id, .{str("Café # 100%.txt")});
+        const binary = send(directory, "URLByAppendingPathComponent:", Id, .{str("bytes.bin")});
+        try std.testing.expect(send(str("upload"), "writeToURL:atomically:encoding:error:", bool, .{ text, true, @as(usize, 4), @as(Id, null) }));
+        const bytes = [_]u8{ 0, 255, 10, 128 };
+        const data = send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ &bytes, @as(usize, bytes.len) });
+        try std.testing.expect(send(data, "writeToURL:atomically:", bool, .{ binary, true }));
+        const urls = [_]Id{ text, binary };
+        return .{ .directory = o.retain(directory), .urls = o.retain(send(o.cls("NSArray"), "arrayWithObjects:count:", Id, .{ &urls, @as(usize, urls.len) })) };
+    }
+    fn deinit(self: TestFiles) void {
+        _ = send(send(o.cls("NSFileManager"), "defaultManager", Id, .{}), "removeItemAtURL:error:", bool, .{ self.directory, @as(Id, null) });
+        o.release(self.directory);
+        o.release(self.urls);
+    }
+};
+fn testFilePage(web: Id) !void {
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(@embedFile("fixtures/files.html")), a.url("https://broder.test/files") });
+    const deadline = model.now() + 8;
+    while (!eqText(send(web, "title", Id, .{}), "File integration test") and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings("File integration test", o.text(send(web, "title", Id, .{})));
+}
+fn testFileResult(web: Id, multiple: bool) !void {
+    const deadline = model.now() + 8;
+    var result: Id = null;
+    defer o.release(result);
+    while (model.now() < deadline) {
+        o.release(result);
+        result = try testJavaScript(web, "window.result");
+        if (o.text(result).len > 0) break;
+        pump();
+    }
+    const first = "{\"trusted\":true,\"files\":[{\"name\":\"Café # 100%.txt\",\"size\":6,\"type\":\"text/plain\",\"bytes\":[117,112,108,111,97,100]}";
+    try std.testing.expectEqualStrings(if (multiple) first ++ ",{\"name\":\"bytes.bin\",\"size\":4,\"type\":\"application/macbinary\",\"bytes\":[0,255,10,128]}]}" else first ++ "]}", o.text(result));
+}
+fn testWebFileDrops() !void {
+    const files = try TestFiles.init();
+    defer files.deinit();
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer if (!w.closed) closeWindow(w);
+        w.dismissPalette();
+        const web = w.web();
+        try testFilePage(web);
+        try std.testing.expectEqual(@as(usize, 3), send(delegate, "_webView:dragDestinationActionMaskForDraggingInfo:", usize, .{ web, @as(Id, null) }));
+        const drag = broder_test_drag_create(web, null, files.urls, 30);
+        defer broder_test_drag_dispose(drag);
+        broder_test_drag_file_urls_only(drag, files.urls);
+        // A cancelled native drag never exposes files to the website.
+        _ = send(web, "draggingEntered:", usize, .{drag});
+        _ = send(web, "draggingUpdated:", usize, .{drag});
+        o.release(try testJavaScript(web, "'flush drag IPC'"));
+        send(web, "draggingExited:", void, .{drag});
+        const cancelled = try testJavaScript(web, "window.result");
+        defer o.release(cancelled);
+        try std.testing.expectEqualStrings("", o.text(cancelled));
+        try std.testing.expectEqual(@as(usize, 1), send(web, "draggingEntered:", usize, .{drag}));
+        const deadline = model.now() + 3;
+        while (send(web, "draggingUpdated:", usize, .{drag}) == 0 and model.now() < deadline) pump();
+        try std.testing.expect(send(web, "prepareForDragOperation:", bool, .{drag}));
+        try std.testing.expect(send(web, "performDragOperation:", bool, .{drag}));
+        try testFileResult(web, true);
+        try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+        try std.testing.expectEqualStrings("File integration test", o.text(send(web, "title", Id, .{})));
+        // A drop outside the website's upload target must not replace the page
+        // with a local file. WebKit's default varies with the linked SDK.
+        o.release(try testJavaScript(web, "window.result = ''; 'reset'"));
+        broder_test_drag_location(drag, web, 30, 300);
+        _ = send(web, "draggingEntered:", usize, .{drag});
+        _ = send(web, "draggingUpdated:", usize, .{drag});
+        o.release(try testJavaScript(web, "'flush drag IPC'"));
+        try std.testing.expectEqual(@as(usize, 0), send(web, "draggingUpdated:", usize, .{drag}));
+        send(web, "draggingExited:", void, .{drag});
+        // Use the original NSURL pasteboard representation for native inputs.
+        const single = send(o.cls("NSArray"), "arrayWithObject:", Id, .{send(files.urls, "firstObject", Id, .{})});
+        const input_drag = broder_test_drag_create(web, null, single, 30);
+        defer broder_test_drag_dispose(input_drag);
+        broder_test_drag_location(input_drag, web, 30, 100);
+        _ = send(web, "draggingEntered:", usize, .{input_drag});
+        const input_deadline = model.now() + 3;
+        while (send(web, "draggingUpdated:", usize, .{input_drag}) == 0 and model.now() < input_deadline) pump();
+        try std.testing.expect(send(web, "prepareForDragOperation:", bool, .{input_drag}));
+        try std.testing.expect(send(web, "performDragOperation:", bool, .{input_drag}));
+        try testFileResult(web, false);
+        _ = try w.store.add(.web, a.url("about:blank"), true);
+        try w.sync();
+        try std.testing.expectEqual(@as(usize, 0), send(delegate, "_webView:dragDestinationActionMaskForDraggingInfo:", usize, .{ web, @as(Id, null) }));
+        try w.presentPalette(false, false);
+        try std.testing.expectEqual(@as(usize, 0), send(delegate, "_webView:dragDestinationActionMaskForDraggingInfo:", usize, .{ w.web(), @as(Id, null) }));
+    }
     try std.testing.expect(broder_test_desktop_isolated());
 }
 

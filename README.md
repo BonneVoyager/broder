@@ -113,8 +113,9 @@ Files appear as tab-shaped previews during the drag; multiple files open as
 adjacent tabs in their drag order, with the first selected. Pages load directly
 from `file://` URLs, with access to their containing folder for relative assets.
 Directories and missing or unreadable files are skipped. Formats WebKit cannot
-display show an explanation instead of downloading a duplicate. File uploads
-inside web pages keep their usual behavior.
+display show an explanation instead of downloading a duplicate. Drop files onto
+a website's upload target or file input to send them to that page. WebKit supplies
+native drag events and file access; unhandled page drops do not navigate away.
 
 Page context menus start with Back and Forward, disabled when unavailable.
 Link menus contain Open Link in New Tab and Open Link in New Window. Use

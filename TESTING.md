@@ -180,3 +180,14 @@ and cookie-free, and cancellable.
 
 `-Dsnapshot=/absolute/path.png` also writes `.private.png` and
 `.private-palette.png` for the private start page and command palette.
+
+## Website file drops
+
+The hidden native suite delivers real NSURL and file-URL-only pasteboards through
+WKWebView's drag destination methods. The page must receive trusted drag/drop
+events and read exact text and binary bytes, including filenames containing
+Unicode, spaces, `#`, and `%`. It also checks native file-input drops, cancellation,
+regular/private windows, rejection behind the palette or in background tabs,
+and unhandled drops that must leave the website in place. The existing tab-strip
+drop tests run alongside these checks. WindowServer dispatch from Finder still
+requires a deliberate visible session; no synthetic JavaScript drop is used.

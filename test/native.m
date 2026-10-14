@@ -317,6 +317,8 @@ void broder_test_private_server_stop(void *value) {
 @property(strong) id draggingSource;
 @property NSPoint draggingLocation;
 @property NSDragOperation draggingSourceOperationMask;
+@property(weak) NSWindow *draggingDestinationWindow;
+@property NSInteger draggingSequenceNumber;
 @property NSInteger numberOfValidItemsForDrop;
 @property NSDraggingFormation draggingFormation;
 @property(strong) NSMutableArray<NSDraggingItem *> *items;
@@ -336,6 +338,8 @@ void *broder_test_drag_create(void *stripValue, void *sourceValue, void *filesVa
     BroderTestDrag *drag = [BroderTestDrag new];
     drag.draggingPasteboard = [NSPasteboard pasteboardWithUniqueName];
     drag.draggingLocation = [strip convertPoint:NSMakePoint(x, 20) toView:nil];
+    drag.draggingDestinationWindow = strip.window;
+    drag.draggingSequenceNumber = 1;
     drag.draggingSource = source;
     drag.draggingSourceOperationMask = source ? NSDragOperationMove : NSDragOperationCopy;
     drag.items = [NSMutableArray array];
@@ -346,6 +350,22 @@ void *broder_test_drag_create(void *stripValue, void *sourceValue, void *filesVa
         for (NSURL *url in files) [drag.items addObject:[[NSDraggingItem alloc] initWithPasteboardWriter:url]];
     }
     return (__bridge_retained void *)drag;
+}
+void broder_test_drag_location(void *value, void *viewValue, double x, double y) {
+    BroderTestDrag *drag = (__bridge BroderTestDrag *)value;
+    NSView *view = (__bridge NSView *)viewValue;
+    drag.draggingLocation = [view convertPoint:NSMakePoint(x, y) toView:nil];
+}
+void broder_test_drag_file_urls_only(void *value, void *urlsValue) {
+    BroderTestDrag *drag = (__bridge BroderTestDrag *)value;
+    NSMutableArray *items = [NSMutableArray array];
+    for (NSURL *url in (__bridge NSArray *)urlsValue) {
+        NSPasteboardItem *item = [NSPasteboardItem new];
+        [item setString:url.absoluteString forType:NSPasteboardTypeFileURL];
+        [items addObject:item];
+    }
+    [drag.draggingPasteboard clearContents];
+    [drag.draggingPasteboard writeObjects:items];
 }
 void broder_test_drag_dispose(void *value) {
     BroderTestDrag *drag = (__bridge_transfer BroderTestDrag *)value;

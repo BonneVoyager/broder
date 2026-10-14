@@ -1,0 +1,30 @@
+<!doctype html>
+<title>File integration test</title>
+<style>
+  body { margin: 0; font: 16px system-ui; }
+  #drop { height: 80px; background: #edf3ff; }
+  input { display: block; height: 40px; }
+</style>
+<div id="drop">Drop files here</div>
+<input id="single" type="file">
+<input id="multiple" type="file" multiple>
+<input id="directory" type="file" webkitdirectory>
+<script>
+  window.events = [];
+  window.result = '';
+  async function read(files, trusted) {
+    const values = await Promise.all(Array.from(files, async file => ({
+      name: file.name.normalize('NFC'), size: file.size, type: file.type,
+      bytes: Array.from(new Uint8Array(await file.arrayBuffer()))
+    })));
+    window.result = JSON.stringify({trusted, files: values});
+  }
+  drop.addEventListener('dragenter', event => { events.push(event.type); event.preventDefault(); });
+  drop.addEventListener('dragover', event => { events.push(event.type); event.preventDefault(); });
+  drop.addEventListener('dragleave', event => { events.push(event.type); });
+  drop.addEventListener('drop', event => {
+    events.push(event.type); event.preventDefault(); read(event.dataTransfer.files, event.isTrusted);
+  });
+  for (const input of document.querySelectorAll('input'))
+    input.addEventListener('change', event => read(input.files, event.isTrusted));
+</script>
