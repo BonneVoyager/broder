@@ -16,6 +16,54 @@ void broder_block_release(void *block) { if (block) { id value = (__bridge_trans
 void broder_alert_done(void *block) { ((__bridge void (^)(void))block)(); }
 void broder_confirm_done(void *block, bool yes) { ((__bridge void (^)(BOOL))block)(yes); }
 void broder_prompt_done(void *block, void *text) { ((__bridge void (^)(NSString *))block)((__bridge NSString *)text); }
+void broder_open_panel_done(void *block, void *urls) { ((__bridge void (^)(NSArray<NSURL *> *))block)((__bridge NSArray *)urls); }
+
+// Own an asynchronous AppKit sheet and its WebKit block independently of the
+// tab/window lifetime. Cancellation invalidates the callback before late sheet
+// completion can run. Panel configuration and browser lifecycle live in Zig.
+@interface BroderOpenPanelSession : NSObject
+@property(strong) NSOpenPanel *panel;
+@property(copy) void (^completion)(NSArray<NSURL *> *);
+@property void *context;
+@property void (*done)(void *, void *);
+- (void)finish:(NSArray<NSURL *> *)urls;
+@end
+@implementation BroderOpenPanelSession
+- (void)finish:(NSArray<NSURL *> *)urls {
+    __attribute__((objc_precise_lifetime)) BroderOpenPanelSession *keep = self;
+    if (!self.completion) return;
+    void (^completion)(NSArray<NSURL *> *) = self.completion;
+    void (*done)(void *, void *) = self.done;
+    void *context = self.context;
+    self.completion = nil;
+    self.done = NULL;
+    self.context = NULL;
+    // Clear the browser's session before WebKit can request another panel.
+    done(context, (__bridge void *)keep);
+    completion(urls);
+}
+@end
+void *broder_open_panel_create(void *panel, void *block, void *context, void (*done)(void *, void *)) {
+    BroderOpenPanelSession *session = [BroderOpenPanelSession new];
+    session.panel = (__bridge NSOpenPanel *)panel;
+    session.completion = (__bridge id)block;
+    session.context = context;
+    session.done = done;
+    return (__bridge_retained void *)session;
+}
+void broder_open_panel_begin(void *value, void *window) {
+    BroderOpenPanelSession *session = (__bridge BroderOpenPanelSession *)value;
+    [session.panel beginSheetModalForWindow:(__bridge NSWindow *)window completionHandler:^(NSModalResponse response) {
+        [session finish:response == NSModalResponseOK ? session.panel.URLs : nil];
+    }];
+}
+void broder_open_panel_cancel(void *value) {
+    __attribute__((objc_precise_lifetime)) BroderOpenPanelSession *session = (__bridge BroderOpenPanelSession *)value;
+    NSOpenPanel *panel = session.panel;
+    [session finish:nil];
+    if (panel.sheetParent) [panel.sheetParent endSheet:panel returnCode:NSModalResponseCancel];
+    [panel orderOut:nil];
+}
 void broder_context_menu_done(void *block, void *menu) { ((__bridge void (^)(NSMenu *))block)((__bridge NSMenu *)menu); }
 void broder_destination(void *block, void *url) { ((__bridge void (^)(NSURL *))block)((__bridge NSURL *)url); }
 void broder_permission(void *block, long decision) { ((__bridge void (^)(WKPermissionDecision))block)(decision); }

@@ -35,6 +35,10 @@ extern "c" fn broder_alert_done(Id) void;
 extern "c" fn broder_confirm_done(Id, bool) void;
 extern "c" fn broder_prompt_done(Id, Id) void;
 extern "c" fn broder_context_menu_done(Id, Id) void;
+extern "c" fn broder_open_panel_done(Id, Id) void;
+extern "c" fn broder_open_panel_create(Id, Id, ?*anyopaque, *const fn (?*anyopaque, Id) callconv(.c) void) Id;
+extern "c" fn broder_open_panel_begin(Id, Id) void;
+extern "c" fn broder_open_panel_cancel(Id) void;
 extern "c" fn NSStringFromRect(o.Rect) Id;
 extern "c" fn NSRectFromString(Id) o.Rect;
 extern "c" var NSRunLoopCommonModes: Id;
@@ -110,6 +114,7 @@ const Result = struct {
     }
 };
 const Dialog = struct { tab: *Tab, block: Id, kind: enum { alert, confirm, prompt, media }, origin: Id = null, media_type: usize = 0 };
+const FilePanel = struct { tab: *Tab, session: Id };
 const WindowAction = struct { window: *Window, action: Action };
 fn commandClicked(context: WindowAction, _: ui.Button) void {
     perform(context.window, context.action) catch |err| report(err);
@@ -170,6 +175,7 @@ const Window = struct {
     find_input: Id = null,
     find_message: Id = null,
     dialog: ?Dialog = null,
+    file_panel: ?FilePanel = null,
     dialog_input: Id = null,
     history_input: Id = null,
     history_list: Id = null,
@@ -292,6 +298,7 @@ const Window = struct {
                 }
             }
             if (!found) {
+                if (self.file_panel) |panel| if (panel.tab == tab) self.cancelFilePanel();
                 if (self.dialog) |d| {
                     if (d.tab == tab) self.finishDialog(false);
                 }
@@ -304,9 +311,10 @@ const Window = struct {
     fn sync(self: *Window) !void {
         // Once committed, self.tabs must survive any later attachment/UI error.
         try self.syncTabs();
+        const tab = self.selected();
+        if (self.file_panel) |panel| if (tab != panel.tab) self.cancelFilePanel();
         self.renderTabs();
         try self.attach();
-        const tab = self.selected();
         const id = if (tab) |t| t.id else null;
         if (!eq(id, self.rendered_tab)) {
             self.dismissFind();
@@ -562,6 +570,7 @@ const Window = struct {
     }
     fn presentPalette(self: *Window, new_tab: bool, edit: bool) !void {
         if (self.dialog != null) return;
+        self.cancelFilePanel();
         self.dismissPalette();
         self.store.present(new_tab);
         const size = native_ui.bounds(self.root).size;
@@ -983,6 +992,7 @@ const Window = struct {
     }
 
     fn showDialog(self: *Window, tab: *Tab, message: Id, default_text: Id, block: Id, kind: @FieldType(Dialog, "kind")) void {
+        self.cancelFilePanel();
         if (self.dialog != null) self.finishDialog(false);
         self.dismissPalette();
         self.dialog = .{ .tab = tab, .block = broder_block_copy(block), .kind = kind };
@@ -1028,6 +1038,9 @@ const Window = struct {
         self.dialog = null;
         self.dialog_input = null;
         self.dismissPalette();
+    }
+    fn cancelFilePanel(self: *Window) void {
+        if (self.file_panel) |panel| broder_open_panel_cancel(panel.session);
     }
 };
 fn settingsGroup(parent: Id, title: []const u8, width: f64, y: f64, height: f64) Id {
@@ -1090,6 +1103,7 @@ fn userAgent() Id {
     return str(std.fmt.bufPrint(&buf, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{s} Safari/605.1.15", .{if (version == null) "26.0" else o.text(version)}) catch unreachable);
 }
 fn load(w: *Window, tab: *Tab, url: Id) !void {
+    if (w.file_panel) |panel| if (panel.tab == tab) w.cancelFilePanel();
     if (w.dialog) |d| if (d.tab == tab) {
         w.finishDialog(false);
     };
@@ -1543,7 +1557,7 @@ fn webScroll(self: Id, _: o.Sel, event: Id) callconv(.c) void {
 fn webDragActions(_: Id, _: o.Sel, web: Id, _: Id) callconv(.c) usize {
     const found = forWeb(web) orelse return 0;
     const w = found.window;
-    if (w.selected() != found.tab or w.overlay != null) return 0;
+    if (w.selected() != found.tab or w.overlay != null or w.file_panel != null) return 0;
     // WKDragDestinationActionDHTML | WKDragDestinationActionEdit. WebKit owns
     // trusted DOM events, file inputs and sandbox access to dropped files.
     // Keep Load disabled so an unhandled file drop cannot replace the website.
@@ -1712,6 +1726,7 @@ fn moveTab(w: *Window, i: usize) !void {
     try other.tabs.ensureUnusedCapacity(alloc, 1);
     const tab = w.tabs.items[i];
     try w.store.move(tab.id, &other.store);
+    if (w.file_panel) |panel| if (panel.tab == tab) w.cancelFilePanel();
     if (tab.cell) |*cell| cell.remove();
     tab.cell = null;
     _ = w.tabs.orderedRemove(i);
@@ -1811,6 +1826,7 @@ fn historyEntry(w: *Window, sender: ui.Button) void {
 }
 fn didStart(_: Id, _: o.Sel, web: Id, _: Id) callconv(.c) void {
     if (forWeb(web)) |found| {
+        if (found.window.file_panel) |panel| if (panel.tab == found.tab) found.window.cancelFilePanel();
         if (found.window.dialog) |d| if (d.tab == found.tab) {
             found.window.finishDialog(false);
         };
@@ -2237,6 +2253,35 @@ fn prompt(_: Id, _: o.Sel, web: Id, message: Id, default_text: Id, _: Id, handle
     };
     found.window.showDialog(found.tab, message, default_text, handler, .prompt);
 }
+fn openPanel(_: Id, _: o.Sel, web: Id, parameters: Id, _: Id, handler: Id) callconv(.c) void {
+    const found = forWeb(web) orelse {
+        broder_open_panel_done(handler, null);
+        return;
+    };
+    const w = found.window;
+    if (w.selected() != found.tab or w.overlay != null) {
+        broder_open_panel_done(handler, null);
+        return;
+    }
+    w.cancelFilePanel();
+    const panel = send(o.cls("NSOpenPanel"), "openPanel", Id, .{});
+    const directories = send(parameters, "allowsDirectories", bool, .{});
+    send(panel, "setCanChooseFiles:", void, .{!directories});
+    send(panel, "setCanChooseDirectories:", void, .{directories});
+    send(panel, "setAllowsMultipleSelection:", void, .{send(parameters, "allowsMultipleSelection", bool, .{})});
+    send(panel, "setCanCreateDirectories:", void, .{false});
+    send(panel, "setTreatsFilePackagesAsDirectories:", void, .{directories});
+    const session = broder_open_panel_create(panel, handler, w, filePanelFinished);
+    w.file_panel = .{ .tab = found.tab, .session = session };
+    broder_open_panel_begin(session, w.native);
+}
+fn filePanelFinished(context: ?*anyopaque, session: Id) callconv(.c) void {
+    const w: *Window = @ptrCast(@alignCast(context.?));
+    if (w.file_panel) |panel| if (panel.session == session) {
+        w.file_panel = null;
+        o.release(session);
+    };
+}
 fn attachmentExpired(_: Id, _: o.Sel, timer: Id) callconv(.c) void {
     const w = forNative(send(timer, "userInfo", Id, .{})) orelse return;
     if (w.attachment_timer != timer) return;
@@ -2258,6 +2303,7 @@ fn closing(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
 }
 fn closeWindow(w: *Window) void {
     if (w.closed) return;
+    w.cancelFilePanel();
     w.cancelAttachmentExpiry();
     w.stopObservingTabs();
     if (w.dialog != null) w.finishDialog(false);
@@ -2402,7 +2448,7 @@ pub fn register() void {
         .{ "download:decideDestinationUsingResponse:suggestedFilename:completionHandler:", &downloadDestination, "v@:@@@@?" },      .{ "downloadDidFinish:", &downloadFinished, "v@:@" },                                                      .{ "download:didFailWithError:resumeData:", &downloadFailed, "v@:@@@" },
         .{ "webView:didStartProvisionalNavigation:", &didStart, "v@:@@" },                                                          .{ "webView:didFinishNavigation:", &didFinish, "v@:@@" },                                                  .{ "webView:decidePolicyForNavigationAction:decisionHandler:", &decidePolicy, "v@:@@@?" },
         .{ "webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:", &createWeb, "@@:@@@@" },                   .{ "webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:", &alert, "v@:@@@@?" }, .{ "webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:", &confirm, "v@:@@@@?" },
-        .{ "webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:", &prompt, "v@:@@@@@?" },
+        .{ "webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:", &prompt, "v@:@@@@@?" }, .{ "webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:", &openPanel, "v@:@@@@@?" },
     }) |entry| o.method(d, entry[0], entry[1], entry[2]);
     o.objc_registerClassPair(d);
 }
@@ -2700,6 +2746,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try testTabInsertion();
     try testTabDragging();
     try testWebFileDrops();
+    try testWebFilePanels();
     try testPageFullscreenOwnership();
     try testMetadataObservations();
     try testTabSyncFailureCleanup();
@@ -3946,6 +3993,103 @@ fn testWebFileDrops() !void {
         try std.testing.expectEqual(@as(usize, 0), send(delegate, "_webView:dragDestinationActionMaskForDraggingInfo:", usize, .{ web, @as(Id, null) }));
         try w.presentPalette(false, false);
         try std.testing.expectEqual(@as(usize, 0), send(delegate, "_webView:dragDestinationActionMaskForDraggingInfo:", usize, .{ w.web(), @as(Id, null) }));
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn broder_test_open_panel_install(bool) void;
+extern "c" fn broder_test_open_panel() Id;
+extern "c" fn broder_test_open_panel_parent() Id;
+extern "c" fn broder_test_open_panel_complete(Id, bool) void;
+fn testOpenFilePanel(w: *Window, input: enum { single, multiple, directory }, multiple: bool, directories: bool) !void {
+    // Hidden WebKit views do not receive WindowServer mouse dispatch. Ask the
+    // real HTML input to activate; WebKit must invoke the production delegate.
+    o.release(try testJavaScript(w.web(), switch (input) {
+        .single => "single.click(); 'clicked'",
+        .multiple => "multiple.click(); 'clicked'",
+        .directory => "directory.click(); 'clicked'",
+    }));
+    const deadline = model.now() + 8;
+    while (w.file_panel == null and model.now() < deadline) pump();
+    try std.testing.expect(w.file_panel != null);
+    const panel = broder_test_open_panel();
+    try std.testing.expect(panel != null and broder_test_open_panel_parent() == w.native);
+    try std.testing.expectEqual(multiple, send(panel, "allowsMultipleSelection", bool, .{}));
+    try std.testing.expectEqual(directories, send(panel, "canChooseDirectories", bool, .{}));
+    try std.testing.expectEqual(!directories, send(panel, "canChooseFiles", bool, .{}));
+    try std.testing.expect(!send(panel, "canCreateDirectories", bool, .{}));
+}
+fn testWebFilePanels() !void {
+    broder_test_open_panel_install(true);
+    defer {
+        if (broder_test_open_panel() != null) broder_test_open_panel_complete(null, false);
+        broder_test_open_panel_install(false);
+    }
+    const files = try TestFiles.init();
+    defer files.deinit();
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer if (!w.closed) closeWindow(w);
+        w.dismissPalette();
+        const web = w.web();
+        try testFilePage(web);
+        try testOpenFilePanel(w, .single, false, false);
+        const single = send(o.cls("NSArray"), "arrayWithObject:", Id, .{send(files.urls, "firstObject", Id, .{})});
+        broder_test_open_panel_complete(single, true);
+        try std.testing.expect(w.file_panel == null);
+        try testFileResult(web, false);
+        o.release(try testJavaScript(web, "window.result=''; 'reset'"));
+        try testOpenFilePanel(w, .multiple, true, false);
+        broder_test_open_panel_complete(files.urls, true);
+        try testFileResult(web, true);
+        o.release(try testJavaScript(web, "window.result=''; 'reset'"));
+        try testOpenFilePanel(w, .single, false, false);
+        broder_test_open_panel_complete(null, false);
+        const cancelled = try testJavaScript(web, "window.result");
+        defer o.release(cancelled);
+        try std.testing.expectEqualStrings("", o.text(cancelled));
+        // Selecting a directory is handed to WebKit for recursive enumeration.
+        try testOpenFilePanel(w, .directory, false, true);
+        const directory = send(o.cls("NSArray"), "arrayWithObject:", Id, .{files.directory});
+        broder_test_open_panel_complete(directory, true);
+        const directory_deadline = model.now() + 8;
+        var enumerated = false;
+        while (!enumerated and model.now() < directory_deadline) {
+            const result = try testJavaScript(web, "String(directory.files.length === 2 && Array.from(directory.files).every(f => f.webkitRelativePath.includes('/')))");
+            enumerated = eqText(result, "true");
+            o.release(result);
+            if (!enumerated) pump();
+        }
+        try std.testing.expect(enumerated);
+        // Cancellation detaches the native callback from the browser before
+        // tab changes, navigation, movement, disposal or a late OK response.
+        for (0..5) |lifecycle| {
+            try testFilePage(w.web());
+            try testOpenFilePanel(w, .single, false, false);
+            switch (lifecycle) {
+                0 => {
+                    _ = try w.store.add(.web, a.url("about:blank"), true);
+                    try w.sync();
+                },
+                1 => try load(w, w.selected().?, a.url("about:blank")),
+                2 => {
+                    const child_index = windows.items.len;
+                    const selected = w.selected().?;
+                    const index = std.mem.indexOfScalar(*Tab, w.tabs.items, selected).?;
+                    try moveTab(w, index);
+                    closeWindow(windows.items[child_index]);
+                },
+                3 => {
+                    try w.store.close(w.selected().?.id);
+                    try w.sync();
+                },
+                4 => closeWindow(w),
+                else => unreachable,
+            }
+            try std.testing.expect(w.file_panel == null);
+            broder_test_open_panel_complete(files.urls, true);
+            pump();
+        }
     }
     try std.testing.expect(broder_test_desktop_isolated());
 }

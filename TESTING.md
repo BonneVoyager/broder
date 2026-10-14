@@ -191,3 +191,12 @@ regular/private windows, rejection behind the palette or in background tabs,
 and unhandled drops that must leave the website in place. The existing tab-strip
 drop tests run alongside these checks. WindowServer dispatch from Finder still
 requires a deliberate visible session; no synthetic JavaScript drop is used.
+
+HTML file inputs also exercise the real WebKit upload-panel delegate and a real
+NSOpenPanel. A test-only presentation hook captures the configured sheet and
+supplies its selection/cancellation without displaying a system dialog. Checks
+cover single/multiple uploads, exact page-readable bytes and trusted change
+events, recursive folder uploads, the requesting window, cancellation without a
+change event, and late sheet completion after tab switching, navigation, moving,
+tab closure and window closure in both regular and private browsing. The hook
+does not replace WebKit's file selection or sandbox-access handling.

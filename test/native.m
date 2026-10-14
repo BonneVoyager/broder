@@ -77,6 +77,53 @@ bool broder_test_desktop_isolated(void) {
     return true;
 }
 
+// Keep the production NSOpenPanel and sheet completion ABI. Replace only its
+// presentation and user selection so tests never open a system dialog.
+static NSOpenPanel *uploadPanel;
+static NSWindow *uploadParent;
+static NSArray<NSURL *> *uploadURLs;
+static void (^uploadCompletion)(NSModalResponse);
+static IMP originalUploadBegin, originalUploadURLs;
+static void hiddenUploadBegin(NSOpenPanel *panel, SEL selector, NSWindow *window, void (^completion)(NSModalResponse)) {
+    NSCAssert(!uploadCompletion, @"Finish the previous test picker first");
+    uploadPanel = panel;
+    uploadParent = window;
+    uploadCompletion = [completion copy];
+}
+static NSArray<NSURL *> *selectedUploadURLs(NSOpenPanel *panel, SEL selector) {
+    if (panel == uploadPanel) return uploadURLs;
+    return ((NSArray *(*)(id, SEL))originalUploadURLs)(panel, selector);
+}
+void broder_test_open_panel_install(bool enabled) {
+    Class cls = NSOpenPanel.class;
+    SEL begin = @selector(beginSheetModalForWindow:completionHandler:);
+    SEL urls = @selector(URLs);
+    if (enabled) {
+        Method beginMethod = class_getInstanceMethod(cls, begin);
+        Method urlsMethod = class_getInstanceMethod(cls, urls);
+        originalUploadBegin = method_getImplementation(beginMethod);
+        originalUploadURLs = method_getImplementation(urlsMethod);
+        class_replaceMethod(cls, begin, (IMP)hiddenUploadBegin, method_getTypeEncoding(beginMethod));
+        class_replaceMethod(cls, urls, (IMP)selectedUploadURLs, method_getTypeEncoding(urlsMethod));
+    } else {
+        NSCAssert(!uploadCompletion, @"Unfinished test picker");
+        class_replaceMethod(cls, begin, originalUploadBegin, "v@:@@?");
+        class_replaceMethod(cls, urls, originalUploadURLs, "@@:");
+    }
+}
+void *broder_test_open_panel(void) { return (__bridge void *)uploadPanel; }
+void *broder_test_open_panel_parent(void) { return (__bridge void *)uploadParent; }
+void broder_test_open_panel_complete(void *urls, bool accepted) {
+    NSCAssert(uploadCompletion, @"No pending test picker");
+    uploadURLs = (__bridge NSArray *)urls;
+    void (^completion)(NSModalResponse) = uploadCompletion;
+    uploadCompletion = nil;
+    completion(accepted ? NSModalResponseOK : NSModalResponseCancel);
+    uploadURLs = nil;
+    uploadPanel = nil;
+    uploadParent = nil;
+}
+
 // Exercise the registered WebKit delegate selector and its actual block ABI
 // without asking NSMenu to enter a desktop popup/tracking loop.
 @interface BroderTestHitResult : NSObject

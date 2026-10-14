@@ -116,6 +116,9 @@ Directories and missing or unreadable files are skipped. Formats WebKit cannot
 display show an explanation instead of downloading a duplicate. Drop files onto
 a website's upload target or file input to send them to that page. WebKit supplies
 native drag events and file access; unhandled page drops do not navigate away.
+Website file inputs open a native macOS picker attached to their browser window,
+including multiple-file and folder uploads. Changing tabs or closing/navigating
+the page cancels an unfinished picker.
 
 Page context menus start with Back and Forward, disabled when unavailable.
 Link menus contain Open Link in New Tab and Open Link in New Window. Use
