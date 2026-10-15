@@ -1,0 +1,24 @@
+--- a/src/dev.zig
++++ b/src/dev.zig
+@@ -10,6 +10,7 @@
+ 
+     /// stage3 features
+     full,
++    broder,
+ 
+     /// - `zig cc`
+     /// - `zig c++`
+@@ -67,6 +68,13 @@
+     pub inline fn supports(comptime dev_env: Env, comptime feature: Feature) bool {
+         return switch (dev_env) {
+             .full => true,
++            .broder => switch (feature) {
++                .stdio_listen, .incremental, .legalize, .aarch64_backend,
++                .macho_linker, .macho2_linker, .elf_linker, .elf2_linker,
++                .version_command, .env_command, .help_command, .make_executable, .make_writable,
++                => true,
++                else => Env.sema.supports(feature),
++            },
+             .bootstrap => switch (feature) {
+                 .build_exe_command,
+                 .build_obj_command,

@@ -160,7 +160,7 @@ static void closeTabDragOverlay(NSPanel *overlay) {
     self.dragImage = nil;
     self.dragTabImage = nil;
     self.dragOverlay = nil;
-    // Restore order and sticky positioning while the source is still hidden.
+    // Restore the final layout while the source is still hidden.
     [self.strip clearDrag];
     NSWindow *window = cell.window;
     NSRect destination = [window convertRectToScreen:[cell convertRect:cell.bounds toView:nil]];

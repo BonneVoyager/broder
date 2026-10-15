@@ -1,54 +1,51 @@
-//! Fade only the scrolling background tabs; the selected cell stays above the mask.
+//! Equal-width tabs share the available space, leaving New Tab reachable.
 const std = @import("std");
-const o = @import("objc.zig");
-const n = @import("ui_native.zig");
 
-pub const fade_width: f64 = 24;
-pub const sticky_gap: f64 = 4;
-pub const Edge = struct { position: f64, fade: f64 };
+pub const inset: f64 = 2;
+pub const max_width: f64 = 234;
+pub const button_width: f64 = 28;
 
-/// External drops divide each cell into before/after targets at its midpoint.
-pub fn insertionSlot(x: f64, count: usize) usize {
-    const cell = @import("tab_cell.zig");
-    if (!std.math.isFinite(x) or x < cell.inset + cell.width / 2) return 0;
-    const slot = @floor((x - cell.inset - cell.width / 2) / cell.stride) + 1;
-    return @intFromFloat(@min(slot, @as(f64, @floatFromInt(count))));
-}
+pub const Layout = struct {
+    count: usize,
+    width: f64,
+    gap: f64,
 
-/// Swap as the pointer enters a tab's bounds. The source's preview slot is a
-/// gap, so hovering there (or between tabs) holds the last order without jitter.
-pub fn reorderSlot(x: f64, count: usize, source: usize, current: usize) usize {
-    const cell = @import("tab_cell.zig");
-    if (count == 0) return 0;
-    const destination = if (!std.math.isFinite(x)) current else if (x <= cell.inset) 0 else if (x >= cell.naturalX(count - 1) + cell.width) count - 1 else destination: {
-        const target: usize = @intFromFloat(@floor((x - cell.inset) / cell.stride));
-        // The five-point gutter is outside either tab's bounds.
-        if (x > cell.naturalX(target) + cell.width) break :destination current;
-        break :destination target;
-    };
-    return destination + @intFromBool(destination > source);
-}
+    pub fn init(available: f64, count: usize) Layout {
+        const space = @max(0, available - inset * 2 - button_width - 5);
+        const n: f64 = @floatFromInt(@max(1, count));
+        // Even very crowded strips fit: neither gutters nor an arbitrary minimum
+        // tab width may force a tab outside the viewport.
+        const gap = @min(5, space / (n * 6));
+        return .{ .count = count, .width = @min(max_width, @max(0, (space - gap * (n - 1)) / n)), .gap = gap };
+    }
 
-test "tab reordering triggers at the neighboring bounds and holds in gaps" {
-    const cell = @import("tab_cell.zig");
-    const right_edge = cell.naturalX(1);
-    const left_edge = cell.naturalX(0) + cell.width;
-    try std.testing.expectEqual(@as(usize, 0), reorderSlot(right_edge - 0.1, 4, 0, 0));
-    try std.testing.expectEqual(@as(usize, 2), reorderSlot(right_edge, 4, 0, 0));
-    // The newly opened gap remains stable through periodic hover/drop updates.
-    try std.testing.expectEqual(@as(usize, 2), reorderSlot(right_edge, 4, 0, 1));
-    try std.testing.expectEqual(@as(usize, 2), reorderSlot(left_edge + 0.1, 4, 0, 1));
-    try std.testing.expectEqual(@as(usize, 0), reorderSlot(left_edge, 4, 0, 1));
-    try std.testing.expectEqual(@as(usize, 0), reorderSlot(left_edge, 4, 1, 1));
-    try std.testing.expectEqual(@as(usize, 0), reorderSlot(left_edge, 4, 1, 0));
-    try std.testing.expectEqual(@as(usize, 4), reorderSlot(cell.naturalX(3), 4, 0, 0));
-    try std.testing.expectEqual(@as(usize, 0), reorderSlot(-100, 4, 3, 3));
-    try std.testing.expectEqual(@as(usize, 4), reorderSlot(10000, 4, 0, 0));
-    try std.testing.expectEqual(@as(usize, 2), reorderSlot(std.math.nan(f64), 4, 0, 1));
-    try std.testing.expectEqual(@as(usize, 0), reorderSlot(10000, 0, 0, 0));
-}
+    pub fn x(self: Layout, index: usize) f64 {
+        return inset + @as(f64, @floatFromInt(index)) * (self.width + self.gap);
+    }
 
-/// Preview a move without changing the saved order or the cells' action tags.
+    pub fn buttonX(self: Layout) f64 {
+        return if (self.count == 0) inset else self.x(self.count - 1) + self.width + 5;
+    }
+
+    /// External drops divide each cell at its midpoint.
+    pub fn insertionSlot(self: Layout, pointer: f64) usize {
+        if (self.count == 0 or !std.math.isFinite(pointer) or pointer < inset + self.width / 2) return 0;
+        const slot = @floor((pointer - inset - self.width / 2) / @max(0.001, self.width + self.gap)) + 1;
+        return @intFromFloat(@min(slot, @as(f64, @floatFromInt(self.count))));
+    }
+
+    /// Swap at neighboring bounds; hold the last order inside gutters.
+    pub fn reorderSlot(self: Layout, pointer: f64, source: usize, current: usize) usize {
+        if (self.count == 0) return 0;
+        const destination = if (!std.math.isFinite(pointer)) current else if (pointer <= inset) 0 else if (pointer >= self.x(self.count - 1) + self.width) self.count - 1 else destination: {
+            const target: usize = @intFromFloat(@floor((pointer - inset) / @max(0.001, self.width + self.gap)));
+            if (pointer > self.x(target) + self.width) break :destination current;
+            break :destination target;
+        };
+        return destination + @intFromBool(destination > source);
+    }
+};
+
 pub fn reorderedIndex(index: usize, source: usize, slot: usize) usize {
     const destination = if (slot > source) slot - 1 else slot;
     if (index == source) return destination;
@@ -57,84 +54,40 @@ pub fn reorderedIndex(index: usize, source: usize, slot: usize) usize {
     return index;
 }
 
-test "tab reorder preview moves neighbors and preserves both no-op slots" {
-    for ([_]usize{ 1, 2 }) |slot| {
-        for (0..5) |i| try std.testing.expectEqual(i, reorderedIndex(i, 1, slot));
+test "equal tab widths fit every tab and New Tab across window sizes and counts" {
+    for ([_]f64{ 180, 586, 1086, 1900 }) |available| {
+        for ([_]usize{ 0, 1, 2, 4, 8, 12, 24, 100, 1000 }) |count| {
+            const layout = Layout.init(available, count);
+            try std.testing.expect(layout.width >= 0 and layout.width <= max_width);
+            try std.testing.expect(layout.buttonX() + button_width <= available - inset + 0.000001);
+            for (0..count) |i| {
+                try std.testing.expect(layout.x(i) >= inset);
+                try std.testing.expect(layout.x(i) + layout.width < layout.buttonX());
+                const middle = layout.x(i) + layout.width / 2;
+                try std.testing.expectEqual(i, layout.insertionSlot(middle - 0.00001));
+                try std.testing.expectEqual(i + 1, layout.insertionSlot(middle + 0.00001));
+            }
+        }
     }
+    try std.testing.expectEqual(max_width, Layout.init(1086, 2).width);
+    try std.testing.expect(Layout.init(586, 12).width < Layout.init(1086, 12).width);
+}
+
+test "compressed tab reorder bounds and gutters preserve stable preview slots" {
+    for ([_]f64{ 586, 1086, 1900 }) |available| {
+        const layout = Layout.init(available, 8);
+        try std.testing.expectEqual(@as(usize, 0), layout.reorderSlot(layout.x(1) - 0.1, 0, 0));
+        try std.testing.expectEqual(@as(usize, 2), layout.reorderSlot(layout.x(1), 0, 0));
+        try std.testing.expectEqual(@as(usize, 2), layout.reorderSlot(layout.x(0) + layout.width + 0.1, 0, 1));
+        try std.testing.expectEqual(@as(usize, 0), layout.reorderSlot(layout.x(0) + layout.width, 0, 1));
+        try std.testing.expectEqual(@as(usize, 8), layout.reorderSlot(10000, 0, 0));
+        try std.testing.expectEqual(@as(usize, 0), layout.reorderSlot(-100, 7, 7));
+    }
+    for ([_]usize{ 1, 2 }) |slot| for (0..5) |i| try std.testing.expectEqual(i, reorderedIndex(i, 1, slot));
     const right = [_]usize{ 0, 3, 1, 2, 4 };
     const left = [_]usize{ 1, 2, 3, 0, 4 };
     for (0..5) |i| {
         try std.testing.expectEqual(right[i], reorderedIndex(i, 1, 4));
         try std.testing.expectEqual(left[i], reorderedIndex(i, 3, 0));
     }
-    try std.testing.expectEqual(@as(usize, 4), reorderedIndex(0, 0, 5));
-}
-
-test "tab insertion uses cell midpoints and clamps both ends" {
-    const cell = @import("tab_cell.zig");
-    try std.testing.expectEqual(@as(usize, 0), insertionSlot(-100, 4));
-    for (0..4) |i| {
-        const middle = cell.naturalX(i) + cell.width / 2;
-        try std.testing.expectEqual(i, insertionSlot(middle - 1, 4));
-        try std.testing.expectEqual(i + 1, insertionSlot(middle, 4));
-    }
-    try std.testing.expectEqual(@as(usize, 4), insertionSlot(10000, 4));
-    try std.testing.expectEqual(@as(usize, 0), insertionSlot(10000, 0));
-}
-
-pub const Fades = struct {
-    layer: o.Id, // Borrowed from the background view's layer mask.
-    previous: ?Geometry = null,
-
-    const Geometry = struct { frame: o.Rect, left: f64, right: f64 };
-
-    pub fn init(background: o.Id) Fades {
-        o.send(background, "setWantsLayer:", void, .{true});
-        const layer = o.new("CAGradientLayer");
-        defer o.release(layer);
-        o.send(layer, "setStartPoint:", void, .{o.Point{ .x = 0, .y = 0.5 }});
-        o.send(layer, "setEndPoint:", void, .{o.Point{ .x = 1, .y = 0.5 }});
-        o.send(o.send(background, "layer", o.Id, .{}), "setMask:", void, .{layer});
-        return .{ .layer = layer };
-    }
-
-    pub fn update(self: *Fades, viewport: o.Rect, document_width: f64, sticky_left: ?Edge, sticky_right: ?Edge) void {
-        const start = if (sticky_left) |edge| edge.position else viewport.origin.x;
-        const end = if (sticky_right) |edge| edge.position else viewport.origin.x + viewport.size.width;
-        const width = @max(0, end - start);
-        const geometry = Geometry{
-            .frame = o.rect(start, 0, width, viewport.size.height),
-            .left = @min(width / 2, if (sticky_left) |edge| edge.fade else @min(fade_width, @max(0, viewport.origin.x))),
-            .right = @min(width / 2, if (sticky_right) |edge| edge.fade else @min(fade_width, @max(0, document_width - end))),
-        };
-        if (self.previous) |previous| if (std.meta.eql(previous, geometry)) return;
-        const stops_changed = if (self.previous) |previous| previous.frame.size.width != width or previous.left != geometry.left or previous.right != geometry.right else true;
-        self.previous = geometry;
-
-        // Bounds changes track the scroll synchronously, without implicit layer animations.
-        o.send(o.cls("CATransaction"), "begin", void, .{});
-        defer o.send(o.cls("CATransaction"), "commit", void, .{});
-        o.send(o.cls("CATransaction"), "setDisableActions:", void, .{true});
-        o.send(self.layer, "setFrame:", void, .{geometry.frame});
-        if (!stops_changed) return;
-        const solid = o.send(n.color("blackColor"), "CGColor", o.Id, .{});
-        const clear = o.send(n.color("clearColor"), "CGColor", o.Id, .{});
-        const colors = [_]o.Id{ if (geometry.left > 0) clear else solid, solid, solid, if (geometry.right > 0) clear else solid };
-        const locations = [_]o.Id{
-            number(0),
-            number(geometry.left / @max(1, width)),
-            number(1 - geometry.right / @max(1, width)),
-            number(1),
-        };
-        o.send(self.layer, "setColors:", void, .{array(&colors)});
-        o.send(self.layer, "setLocations:", void, .{array(&locations)});
-    }
-};
-
-fn number(value: f64) o.Id {
-    return o.send(o.cls("NSNumber"), "numberWithDouble:", o.Id, .{value});
-}
-
-fn array(values: []const o.Id) o.Id {
-    return o.send(o.cls("NSArray"), "arrayWithObjects:count:", o.Id, .{ values.ptr, values.len });
 }

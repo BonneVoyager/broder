@@ -68,7 +68,7 @@ static void *observe(NSObject *object, NSArray<NSString *> *keys, void *context,
 }
 
 void *broder_observe_web(void *web, void *context, void (*callback)(void *, void *, unsigned)) {
-    return observe((__bridge WKWebView *)web, @[@"URL", @"title", @"fullscreenState"], context, callback);
+    return observe((__bridge WKWebView *)web, @[@"URL", @"title", @"loading", @"fullscreenState"], context, callback);
 }
 void *broder_observe_progress(void *progress, void *context, void (*callback)(void *, void *, unsigned)) {
     return observe((__bridge NSProgress *)progress,

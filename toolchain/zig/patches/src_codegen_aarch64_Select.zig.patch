@@ -1,0 +1,826 @@
+--- a/src/codegen/aarch64/Select.zig
++++ b/src/codegen/aarch64/Select.zig
+@@ -134,9 +134,16 @@
+     var air_inst_index = air_body[air_body_index];
+     const initial_def_order_len = isel.def_order.count();
+     air_tag: switch (air_tags[@backingInt(air_inst_index)]) {
+-        // No "scalarize" legalizations are enabled, so these instructions never appear.
+-        .legalize_vec_elem_val => unreachable,
+-        .legalize_vec_store_elem => unreachable,
++        .legalize_vec_store_elem => {
++            const pl_op = air_data[@backingInt(air_inst_index)].pl_op;
++            const extra = isel.air.extraData(Air.Bin, pl_op.payload).data;
++            try isel.analyzeUse(pl_op.operand);
++            try isel.analyzeUse(extra.lhs);
++            try isel.analyzeUse(extra.rhs);
++            air_body_index += 1;
++            air_inst_index = air_body[air_body_index];
++            continue :air_tag air_tags[@backingInt(air_inst_index)];
++        },
+         // No soft float legalizations are enabled.
+         .legalize_compiler_rt_call => unreachable,
+ 
+@@ -206,6 +213,7 @@
+         .cmp_neq,
+         .cmp_neq_optimized,
+         .array_elem_val,
++        .legalize_vec_elem_val,
+         .slice_elem_val,
+         .ptr_elem_val,
+         => {
+@@ -962,9 +970,23 @@
+     air_tag: switch (air.next().?) {
+         else => |air_tag| return isel.fail("unimplemented {t}", .{air_tag}),
+ 
+-        // No "scalarize" legalizations are enabled, so these instructions never appear.
+-        .legalize_vec_elem_val => unreachable,
+-        .legalize_vec_store_elem => unreachable,
++        .legalize_vec_store_elem => {
++            const pl_op = air.data(air.inst_index).pl_op;
++            const extra = isel.air.extraData(Air.Bin, pl_op.payload).data;
++            const ptr_vi = try isel.use(pl_op.operand);
++            const ptr_mat = try ptr_vi.matReg(isel);
++            try isel.vectorStoreElem(ptr_mat.ra, extra.lhs, extra.rhs, isel.air.typeOf(extra.rhs, ip));
++            try ptr_mat.finish(isel);
++            if (air.next()) |next_air_tag| continue :air_tag next_air_tag;
++        },
++        .splat => {
++            if (isel.live_values.fetchRemove(air.inst_index)) |res_vi| {
++                defer res_vi.value.deref(isel);
++                const ty_op = air.data(air.inst_index).ty_op;
++                try isel.initVector(res_vi.value, ty_op.ty, &.{ty_op.operand}, true);
++            }
++            if (air.next()) |next_air_tag| continue :air_tag next_air_tag;
++        },
+ 
+         .arg => {
+             const arg_vi = isel.live_values.fetchRemove(air.inst_index).?.value;
+@@ -975,11 +997,15 @@
+                 } else {
+                     var arg_part_it = arg_vi.parts(isel);
+                     while (arg_part_it.next()) |arg_part| {
+-                        try arg_part.defLiveIn(isel, arg_part.hint(isel).?, comptime &.initFill(.free));
++                        if (arg_part.hint(isel)) |arg_ra| {
++                            try arg_part.defLiveIn(isel, arg_ra, comptime &.initFill(.free));
++                        } else assert(arg_vi.parent(isel) == .stack_slot);
+                     }
+                 },
+                 .value, .constant => unreachable,
+-                .address => |address_vi| try address_vi.defLiveIn(isel, address_vi.hint(isel).?, comptime &.initFill(.free)),
++                .address => |address_vi| if (address_vi.hint(isel)) |ra| {
++                    try address_vi.defLiveIn(isel, ra, comptime &.initFill(.free));
++                } else assert(address_vi.parent(isel) == .stack_slot),
+             }
+             if (air.next()) |next_air_tag| continue :air_tag next_air_tag;
+         },
+@@ -2549,6 +2575,7 @@
+                         defer if (need_fcvt) isel.freeReg(lhs_ra);
+                         const rhs_ra = if (need_fcvt) try isel.allocVecReg() else rhs_mat.ra;
+                         defer if (need_fcvt) isel.freeReg(rhs_ra);
++
+                         try isel.emit(bits: switch (bits) {
+                             else => unreachable,
+                             16 => if (need_fcvt) continue :bits 32 else switch (air_tag) {
+@@ -3219,7 +3246,14 @@
+                 const dst_tag = dst_ty.zigTypeTag(zcu);
+                 const src_ty = isel.air.typeOf(ty_op.operand, ip);
+                 const src_tag = src_ty.zigTypeTag(zcu);
+-                if (dst_ty.isAbiInt(zcu) and (src_tag == .bool or src_ty.isAbiInt(zcu))) {
++                if ((dst_tag == .vector or src_tag == .vector) and dst_ty.abiSize(zcu) == src_ty.abiSize(zcu)) {
++                    try dst_vi.value.defAddr(isel, dst_ty, .{}) orelse break :unused;
++                    const ptr_ra = try isel.allocIntReg();
++                    defer isel.freeReg(ptr_ra);
++                    const src_vi = try isel.use(ty_op.operand);
++                    try src_vi.store(isel, src_ty, ptr_ra, .{});
++                    try dst_vi.value.address(isel, 0, ptr_ra);
++                } else if (dst_ty.isAbiInt(zcu) and (src_tag == .bool or src_ty.isAbiInt(zcu))) {
+                     const dst_int_info = dst_ty.intInfo(zcu);
+                     const src_int_info: std.lang.Type.Int = if (src_tag == .bool) .{ .signedness = undefined, .bits = 1 } else src_ty.intInfo(zcu);
+                     assert(dst_int_info.bits == src_int_info.bits);
+@@ -3298,6 +3332,12 @@
+                         128 => try dst_vi.value.move(isel, ty_op.operand),
+                         else => return isel.fail("bad {t} {f} {f}", .{ air_tag, isel.fmtType(dst_ty), isel.fmtType(src_ty) }),
+                     }
++                } else if (dst_tag == .bool and src_ty.isAbiInt(zcu) and src_ty.intInfo(zcu).bits == 1) {
++                    const dst_ra = try dst_vi.value.defReg(isel) orelse break :unused;
++                    const src_vi = try isel.use(ty_op.operand);
++                    const src_mat = try src_vi.matReg(isel);
++                    try isel.emit(.ubfm(dst_ra.w(), src_mat.ra.w(), .{ .N = .word, .immr = 0, .imms = 0 }));
++                    try src_mat.finish(isel);
+                 } else if ((dst_ty.isPtrAtRuntime(zcu) or dst_ty.isAbiInt(zcu)) and (src_ty.isPtrAtRuntime(zcu) or src_ty.isAbiInt(zcu))) {
+                     try dst_vi.value.move(isel, ty_op.operand);
+                 } else if (dst_ty.isSliceAtRuntime(zcu) and src_ty.isSliceAtRuntime(zcu)) {
+@@ -3717,7 +3757,15 @@
+                         .offset = @intCast(stack_slot.offset),
+                     }),
+                     .value, .constant => unreachable,
+-                    .address => |address_vi| try call.paramAddress(isel, arg_vi, address_vi.hint(isel).?),
++                    .address => |address_vi| if (address_vi.hint(isel)) |ra| {
++                        try call.paramAddress(isel, arg_vi, ra);
++                    } else {
++                        const stack_slot = address_vi.parent(isel).stack_slot;
++                        const ptr_ra = try isel.allocIntReg();
++                        defer isel.freeReg(ptr_ra);
++                        try isel.storeReg(ptr_ra, 8, stack_slot.base, stack_slot.offset);
++                        try arg_vi.address(isel, 0, ptr_ra);
++                    },
+                 }
+             }
+             try call.finishParams(isel);
+@@ -4520,17 +4568,17 @@
+             const cond_br = isel.air.unwrapCondBr(air.inst_index);
+ 
+             try isel.body(cond_br.then_body);
+-            const else_label = isel.instructions.items.len;
++            const then_label = isel.instructions.items.len;
+             const else_live_registers = isel.live_registers;
+             try isel.body(cond_br.else_body);
+             try isel.merge(&else_live_registers, .{});
+ 
+             const cond_vi = try isel.use(cond_br.condition);
+             const cond_mat = try cond_vi.matReg(isel);
+-            try isel.emit(.tbz(
++            try isel.emit(.tbnz(
+                 cond_mat.ra.x(),
+                 0,
+-                @intCast((isel.instructions.items.len + 1 - else_label) << 2),
++                @intCast((isel.instructions.items.len + 1 - then_label) << 2),
+             ));
+             try cond_mat.finish(isel);
+ 
+@@ -5863,23 +5911,14 @@
+                         while (try agg_part_it.next(isel)) |agg_part| {
+                             var field_part_it = field_vi.value.field(ty_pl.ty, agg_part.offset, agg_part.vi.size(isel));
+                             const field_part_vi = try field_part_it.only(isel);
+-                            if (field_part_vi.? == agg_part.vi) continue;
+-                            var field_subpart_it = field_part_vi.?.parts(isel);
+-                            const field_part_offset = if (field_subpart_it.only()) |field_subpart_vi|
+-                                field_subpart_vi.get(isel).offset_from_parent
+-                            else
+-                                0;
+-                            while (field_subpart_it.next()) |field_subpart_vi| {
+-                                const field_subpart_ra = try field_subpart_vi.defReg(isel) orelse continue;
+-                                const field_subpart_offset, const field_subpart_size = field_subpart_vi.position(isel);
+-                                var agg_subpart_it = agg_part.vi.field(
+-                                    field_ty,
+-                                    agg_part.offset + field_subpart_offset - field_part_offset,
+-                                    field_subpart_size,
+-                                );
+-                                const agg_subpart_vi = try agg_subpart_it.only(isel);
+-                                try agg_subpart_vi.?.liveOut(isel, field_subpart_ra);
+-                            }
++                            try field_part_vi.?.copyAdvanced(isel, agg_part.vi, .{
++                                .dst_ty = field_ty,
++                                .src_ty = agg_ty,
++                                .dst_vi = field_vi.value,
++                                .dst_offset = agg_part.offset,
++                                .src_vi = agg_vi,
++                                .src_offset = @divExact(field_bit_offset, 8) + agg_part.offset,
++                            });
+                         }
+                     },
+                     .@"union" => {
+@@ -5991,7 +6030,7 @@
+             }
+             if (air.next()) |next_air_tag| continue :air_tag next_air_tag;
+         },
+-        .array_elem_val => {
++        .array_elem_val, .legalize_vec_elem_val => {
+             if (isel.live_values.fetchRemove(air.inst_index)) |elem_vi| unused: {
+                 defer elem_vi.value.deref(isel);
+ 
+@@ -5999,7 +6038,30 @@
+                 const array_ty = isel.air.typeOf(bin_op.lhs, ip);
+                 const elem_ty = array_ty.childType(zcu);
+                 const elem_size = elem_ty.abiSize(zcu);
+-                if (elem_size <= 16 and array_ty.arrayLenIncludingSentinel(zcu) <= Value.max_parts) if (bin_op.rhs.toInterned()) |index_val| {
++                if (array_ty.zigTypeTag(zcu) == .vector and elem_ty.toIntern() == .bool_type) {
++                    const elem_ra = try elem_vi.value.defReg(isel) orelse break :unused;
++                    const ptr_ra = try isel.allocIntReg();
++                    defer isel.freeReg(ptr_ra);
++                    const byte_offset_ra = try isel.allocIntReg();
++                    defer isel.freeReg(byte_offset_ra);
++                    const shift_ra = try isel.allocIntReg();
++                    defer isel.freeReg(shift_ra);
++                    const index_vi = try isel.use(bin_op.rhs);
++                    const index_mat = try index_vi.matReg(isel);
++                    try isel.emit(.ubfm(elem_ra.w(), elem_ra.w(), .{ .N = .word, .immr = 0, .imms = 0 }));
++                    try isel.emit(.lsrv(elem_ra.w(), elem_ra.w(), shift_ra.w()));
++                    try isel.loadReg(elem_ra, 1, .unsigned, ptr_ra, 0);
++                    try isel.emit(.add(ptr_ra.x(), ptr_ra.x(), .{ .register = byte_offset_ra.x() }));
++                    try isel.emit(.ubfm(byte_offset_ra.x(), index_mat.ra.x(), .{ .N = .doubleword, .immr = 3, .imms = 63 }));
++                    try isel.emit(.ubfm(shift_ra.w(), index_mat.ra.w(), .{ .N = .word, .immr = 0, .imms = 2 }));
++                    try index_mat.finish(isel);
++                    const vector_vi = try isel.use(bin_op.lhs);
++                    try vector_vi.address(isel, 0, ptr_ra);
++                    break :unused;
++                }
++                if (array_ty.zigTypeTag(zcu) == .vector and elem_ty.bitSize(zcu) != 8 * elem_size)
++                    return isel.fail("vector element storage {f}", .{isel.fmtType(elem_ty)});
++                if (array_ty.zigTypeTag(zcu) == .array and elem_size <= 16 and array_ty.arrayLenIncludingSentinel(zcu) <= Value.max_parts) if (bin_op.rhs.toInterned()) |index_val| {
+                     const elem_offset = elem_size * Constant.fromInterned(index_val).toUnsignedInt(zcu);
+                     const array_vi = try isel.use(bin_op.lhs);
+                     var elem_part_it = array_vi.field(array_ty, elem_offset, elem_size);
+@@ -6886,23 +6948,23 @@
+                 const ty_pl = air.data(air.inst_index).ty_pl;
+                 const agg_ty = ty_pl.ty;
+                 switch (ip.indexToKey(agg_ty.toIntern())) {
++                    .vector_type => |vector_type| {
++                        const elems: []const Air.Inst.Ref = @ptrCast(isel.air.extra.items[ty_pl.payload..][0..vector_type.len]);
++                        try isel.initVector(agg_vi.value, agg_ty, elems, false);
++                    },
+                     .array_type => |array_type| {
+                         const elems: []const Air.Inst.Ref =
+                             @ptrCast(isel.air.extra.items[ty_pl.payload..][0..@intCast(array_type.len)]);
+                         var elem_offset: u64 = 0;
+                         const elem_size = ZigType.fromInterned(array_type.child).abiSize(zcu);
+                         for (elems) |elem| {
+-                            var agg_part_it = agg_vi.value.field(agg_ty, elem_offset, elem_size);
+-                            const agg_part_vi = try agg_part_it.only(isel);
+-                            try agg_part_vi.?.move(isel, elem);
++                            try agg_vi.value.initField(isel, agg_ty, elem_offset, elem);
+                             elem_offset += elem_size;
+                         }
+                         switch (array_type.sentinel) {
+                             .none => {},
+                             else => |sentinel| {
+-                                var agg_part_it = agg_vi.value.field(agg_ty, elem_offset, elem_size);
+-                                const agg_part_vi = try agg_part_it.only(isel);
+-                                try agg_part_vi.?.move(isel, .fromIntern(sentinel));
++                                try agg_vi.value.initField(isel, agg_ty, elem_offset, .fromIntern(sentinel));
+                             },
+                         }
+                     },
+@@ -6917,9 +6979,7 @@
+                             field_offset = loaded_struct.field_offsets.get(ip)[field_index];
+                             const field_size = field_ty.abiSize(zcu);
+                             if (field_size == 0) continue;
+-                            var agg_part_it = agg_vi.value.field(agg_ty, field_offset, field_size);
+-                            const agg_part_vi = try agg_part_it.only(isel);
+-                            try agg_part_vi.?.move(isel, elems[field_index]);
++                            try agg_vi.value.initField(isel, agg_ty, field_offset, elems[field_index]);
+                             field_offset += field_size;
+                         }
+                         assert(loaded_struct.alignment.forward(field_offset) == agg_vi.value.size(isel));
+@@ -6941,9 +7001,7 @@
+                             field_offset = field_align.forward(field_offset);
+                             const field_size = field_ty.abiSize(zcu);
+                             if (field_size == 0) continue;
+-                            var agg_part_it = agg_vi.value.field(agg_ty, field_offset, field_size);
+-                            const agg_part_vi = try agg_part_it.only(isel);
+-                            try agg_part_vi.?.move(isel, elem);
++                            try agg_vi.value.initField(isel, agg_ty, field_offset, elem);
+                             field_offset += field_size;
+                         }
+                         assert(tuple_align.forward(field_offset) == agg_vi.value.size(isel));
+@@ -8462,10 +8520,12 @@
+ 
+             const lhs_mat = try lhs_vi.matReg(isel);
+             const rhs_mat = try rhs_vi.matReg(isel);
+-            const lhs_ra = if (need_fcvt) try isel.allocVecReg() else lhs_mat.ra;
+-            defer if (need_fcvt) isel.freeReg(lhs_ra);
+-            const rhs_ra = if (need_fcvt) try isel.allocVecReg() else rhs_mat.ra;
+-            defer if (need_fcvt) isel.freeReg(rhs_ra);
++            const lhs_temp = need_fcvt or !lhs_mat.ra.isVector();
++            const lhs_ra = if (lhs_temp) try isel.allocVecReg() else lhs_mat.ra;
++            defer if (lhs_temp) isel.freeReg(lhs_ra);
++            const rhs_temp = need_fcvt or !rhs_mat.ra.isVector();
++            const rhs_ra = if (rhs_temp) try isel.allocVecReg() else rhs_mat.ra;
++            defer if (rhs_temp) isel.freeReg(rhs_ra);
+             try isel.emit(bits: switch (bits) {
+                 else => unreachable,
+                 16 => if (need_fcvt)
+@@ -8476,9 +8536,15 @@
+                 64 => .fcmp(lhs_ra.d(), .{ .register = rhs_ra.d() }),
+             });
+             if (need_fcvt) {
+-                try isel.emit(.fcvt(rhs_ra.s(), rhs_mat.ra.h()));
+-                try isel.emit(.fcvt(lhs_ra.s(), lhs_mat.ra.h()));
+-            }
++                try isel.emit(.fcvt(rhs_ra.s(), if (rhs_mat.ra.isVector()) rhs_mat.ra.h() else rhs_ra.h()));
++                try isel.emit(.fcvt(lhs_ra.s(), if (lhs_mat.ra.isVector()) lhs_mat.ra.h() else lhs_ra.h()));
++            }
++            if (!rhs_mat.ra.isVector()) try isel.emit(if (bits == 64)
++                .fmov(rhs_ra.d(), .{ .register = rhs_mat.ra.x() })
++            else .fmov(rhs_ra.s(), .{ .register = rhs_mat.ra.w() }));
++            if (!lhs_mat.ra.isVector()) try isel.emit(if (bits == 64)
++                .fmov(lhs_ra.d(), .{ .register = lhs_mat.ra.x() })
++            else .fmov(lhs_ra.s(), .{ .register = lhs_mat.ra.w() }));
+             try rhs_mat.finish(isel);
+             try lhs_mat.finish(isel);
+             return .{ .cset_label = cset_label };
+@@ -9029,6 +9095,19 @@
+             };
+         }
+ 
++        fn offsetFrom(vi: Value.Index, isel: *Select, ancestor: Value.Index) u64 {
++            var current = vi;
++            var offset: u64 = 0;
++            while (current != ancestor) {
++                offset += current.get(isel).offset_from_parent;
++                current = switch (current.parent(isel)) {
++                    .value => |parent_vi| parent_vi,
++                    else => unreachable,
++                };
++            }
++            return offset;
++        }
++
+         pub fn position(vi: Value.Index, isel: *Select) struct { u64, u64 } {
+             return .{ vi.get(isel).offset_from_parent, vi.size(isel) };
+         }
+@@ -9214,6 +9293,28 @@
+             }
+         }
+ 
++        fn initField(dst_vi: Value.Index, isel: *Select, dst_ty: ZigType, offset: u64, source: Air.Inst.Ref) !void {
++            const src_ty = isel.air.typeOf(source, &isel.pt.zcu.intern_pool);
++            const src_vi = try isel.use(source);
++            var dst_it = dst_vi.field(dst_ty, offset, src_ty.abiSize(isel.pt.zcu));
++            while (try dst_it.next(isel)) |dst_part| {
++                var src_it = src_vi.field(src_ty, dst_part.offset, dst_part.vi.size(isel));
++                while (try src_it.next(isel)) |src_part| {
++                    const part_offset = dst_part.offset + src_part.offset;
++                    var dst_sub_it = dst_vi.field(dst_ty, offset + part_offset, src_part.vi.size(isel));
++                    const dst_sub = try dst_sub_it.only(isel);
++                    try dst_sub.?.copyAdvanced(isel, src_part.vi, .{
++                        .dst_ty = dst_ty,
++                        .src_ty = src_ty,
++                        .dst_vi = dst_vi,
++                        .dst_offset = offset + part_offset,
++                        .src_vi = src_vi,
++                        .src_offset = part_offset,
++                    });
++                }
++            }
++        }
++
+         fn move(dst_vi: Value.Index, isel: *Select, src_ref: Air.Inst.Ref) !void {
+             try dst_vi.copy(
+                 isel,
+@@ -9224,7 +9325,8 @@
+ 
+         fn copy(dst_vi: Value.Index, isel: *Select, ty: ZigType, src_vi: Value.Index) !void {
+             try dst_vi.copyAdvanced(isel, src_vi, .{
+-                .ty = ty,
++                .dst_ty = ty,
++                .src_ty = ty,
+                 .dst_vi = dst_vi,
+                 .dst_offset = 0,
+                 .src_vi = src_vi,
+@@ -9233,7 +9335,8 @@
+         }
+ 
+         fn copyAdvanced(dst_vi: Value.Index, isel: *Select, src_vi: Value.Index, root: struct {
+-            ty: ZigType,
++            dst_ty: ZigType,
++            src_ty: ZigType,
+             dst_vi: Value.Index,
+             dst_offset: u64,
+             src_vi: Value.Index,
+@@ -9246,7 +9349,7 @@
+                 if (src_part_it.only()) |src_part_vi| only: {
+                     const src_part_size = src_part_vi.size(isel);
+                     if (src_part_size > @as(@TypeOf(src_part_size), if (src_part_vi.isVector(isel)) 16 else 8)) {
+-                        var subpart_it = root.src_vi.field(root.ty, root.src_offset, src_part_size - 1);
++                        var subpart_it = root.src_vi.field(root.src_ty, root.src_offset, src_part_size - 1);
+                         _ = try subpart_it.next(isel);
+                         src_part_it = src_vi.parts(isel);
+                         assert(src_part_it.only() == null);
+@@ -9256,10 +9359,11 @@
+                 }
+                 while (src_part_it.next()) |src_part_vi| {
+                     const src_part_offset, const src_part_size = src_part_vi.position(isel);
+-                    var dst_field_it = root.dst_vi.field(root.ty, root.dst_offset + src_part_offset, src_part_size);
++                    var dst_field_it = root.dst_vi.field(root.dst_ty, root.dst_offset + src_part_offset, src_part_size);
+                     const dst_field_vi = try dst_field_it.only(isel);
+                     try dst_field_vi.?.copyAdvanced(isel, src_part_vi, .{
+-                        .ty = root.ty,
++                        .dst_ty = root.dst_ty,
++                        .src_ty = root.src_ty,
+                         .dst_vi = root.dst_vi,
+                         .dst_offset = root.dst_offset + src_part_offset,
+                         .src_vi = root.src_vi,
+@@ -9268,15 +9372,20 @@
+                 }
+             } else while (dst_part_it.next()) |dst_part_vi| {
+                 const dst_part_offset, const dst_part_size = dst_part_vi.position(isel);
+-                var src_field_it = root.src_vi.field(root.ty, root.src_offset + dst_part_offset, dst_part_size);
+-                const src_part_vi = try src_field_it.only(isel);
+-                try dst_part_vi.copyAdvanced(isel, src_part_vi.?, .{
+-                    .ty = root.ty,
+-                    .dst_vi = root.dst_vi,
+-                    .dst_offset = root.dst_offset + dst_part_offset,
+-                    .src_vi = root.src_vi,
+-                    .src_offset = root.src_offset + dst_part_offset,
+-                });
++                var src_field_it = root.src_vi.field(root.src_ty, root.src_offset + dst_part_offset, dst_part_size);
++                while (try src_field_it.next(isel)) |src_part| {
++                    const offset = dst_part_offset + src_part.offset;
++                    var dst_field_it = root.dst_vi.field(root.dst_ty, root.dst_offset + offset, src_part.vi.size(isel));
++                    const dst_field_vi = try dst_field_it.only(isel);
++                    try dst_field_vi.?.copyAdvanced(isel, src_part.vi, .{
++                        .dst_ty = root.dst_ty,
++                        .src_ty = root.src_ty,
++                        .dst_vi = root.dst_vi,
++                        .dst_offset = root.dst_offset + offset,
++                        .src_vi = root.src_vi,
++                        .src_offset = root.src_offset + offset,
++                    });
++                }
+             }
+         }
+ 
+@@ -9543,7 +9652,7 @@
+                 const part_is_vector = part_vi.isVector(isel);
+                 if (part_size > @as(@TypeOf(part_size), if (part_is_vector) 16 else 8)) {
+                     if (!opts.split) return false;
+-                    var subpart_it = root_vi.field(root_ty, opts.offset, part_size - 1);
++                    var subpart_it = root_vi.field(root_ty, part_vi.offsetFrom(isel, root_vi), part_size - 1);
+                     _ = try subpart_it.next(isel);
+                     part_it = vi.parts(isel);
+                     assert(part_it.only() == null);
+@@ -9632,7 +9741,7 @@
+                 const part_is_vector = part_vi.isVector(isel);
+                 if (part_size > @as(@TypeOf(part_size), if (part_is_vector) 16 else 8)) {
+                     if (!opts.split) return;
+-                    var subpart_it = root_vi.field(root_ty, opts.offset, part_size - 1);
++                    var subpart_it = root_vi.field(root_ty, part_vi.offsetFrom(isel, root_vi), part_size - 1);
+                     _ = try subpart_it.next(isel);
+                     part_it = vi.parts(isel);
+                     assert(part_it.only() == null);
+@@ -9778,16 +9887,19 @@
+                             const part_offset, const part_size = part_vi.position(isel);
+                             const part_mat = try part_vi.matReg(isel);
+                             try isel.emit(if (part_vi.isVector(isel)) emit: {
+-                                assert(part_offset == 0 and part_size == vi_size);
+-                                break :emit switch (vi_size) {
++                                if (part_offset == 0 and part_size == vi_size) break :emit switch (vi_size) {
+                                     else => unreachable,
+-                                    2 => if (isel.target.cpu.has(.aarch64, .fullfp16))
+-                                        .fmov(ra.h(), .{ .register = part_mat.ra.h() })
+-                                    else
+-                                        .dup(ra.h(), part_mat.ra.@"h[]"(0)),
++                                    2 => .dup(ra.h(), part_mat.ra.@"h[]"(0)),
+                                     4 => .fmov(ra.s(), .{ .register = part_mat.ra.s() }),
+                                     8 => .fmov(ra.d(), .{ .register = part_mat.ra.d() }),
+                                     16 => .orr(ra.@"16b"(), part_mat.ra.@"16b"(), .{ .register = part_mat.ra.@"16b"() }),
++                                };
++                                assert(ra.isVector() and part_offset + part_size <= vi_size);
++                                break :emit switch (part_size) {
++                                    2 => .ins(ra.@"h[]"(@intCast(@divExact(part_offset, 2))), part_mat.ra.@"h[]"(0)),
++                                    4 => .ins(ra.@"s[]"(@intCast(@divExact(part_offset, 4))), part_mat.ra.@"s[]"(0)),
++                                    8 => .ins(ra.@"d[]"(@intCast(@divExact(part_offset, 8))), part_mat.ra.@"d[]"(0)),
++                                    else => unreachable,
+                                 };
+                             } else switch (vi_size) {
+                                 else => unreachable,
+@@ -9844,7 +9956,7 @@
+                 const part_is_vector = part_vi.isVector(isel);
+                 if (part_size > @as(@TypeOf(part_size), if (part_is_vector) 16 else 8)) {
+                     if (!opts.split) return;
+-                    var subpart_it = root_vi.field(root_ty, opts.offset, part_size - 1);
++                    var subpart_it = root_vi.field(root_ty, part_vi.offsetFrom(isel, root_vi), part_size - 1);
+                     _ = try subpart_it.next(isel);
+                     part_it = def_vi.parts(isel);
+                     assert(part_it.only() == null);
+@@ -10043,6 +10155,22 @@
+             const live_vi = isel.live_registers.getPtr(ra);
+             assert(live_vi.* == .free);
+             live_vi.* = .allocating;
++            if (vi.isVector(isel) != ra.isVector()) {
++                const source_ra = if (vi.isVector(isel)) try isel.allocVecReg() else try isel.allocIntReg();
++                try isel.emit(switch (vi.size(isel)) {
++                    1...4 => if (ra.isVector())
++                        .fmov(ra.s(), .{ .register = source_ra.w() })
++                    else
++                        .fmov(ra.w(), .{ .register = source_ra.s() }),
++                    5...8 => if (ra.isVector())
++                        .fmov(ra.d(), .{ .register = source_ra.x() })
++                    else
++                        .fmov(ra.x(), .{ .register = source_ra.d() }),
++                    else => return isel.fail("cross-bank move size {d}", .{vi.size(isel)}),
++                });
++                live_vi.* = .free;
++                return Value.Materialize.finish(.{ .vi = vi, .ra = source_ra }, isel);
++            }
+             try Value.Materialize.finish(.{ .vi = vi, .ra = ra }, isel);
+         }
+ 
+@@ -10088,7 +10216,24 @@
+                         .{ .immediate = lo12 },
+                     ));
+                 },
+-                .address => |address_vi| try address_vi.liveOut(isel, ptr_ra),
++                .address => |address_vi| {
++                    const was_free = isel.live_registers.get(ptr_ra) == .free;
++                    if (was_free) isel.live_registers.set(ptr_ra, .allocating);
++                    defer if (was_free) isel.freeReg(ptr_ra);
++                    const base_mat = try address_vi.matReg(isel);
++                    if (std.math.cast(u24, offset)) |positive_offset| {
++                        const lo12: u12 = @truncate(positive_offset);
++                        const hi12: u12 = @intCast(positive_offset >> 12);
++                        if (hi12 > 0) try isel.emit(.add(ptr_ra.x(), if (lo12 > 0) ptr_ra.x() else base_mat.ra.x(), .{
++                            .shifted_immediate = .{ .immediate = hi12, .lsl = .@"12" },
++                        }));
++                        if (lo12 > 0 or hi12 == 0) try isel.emit(.add(ptr_ra.x(), base_mat.ra.x(), .{ .immediate = lo12 }));
++                    } else {
++                        try isel.emit(.add(ptr_ra.x(), base_mat.ra.x(), .{ .register = ptr_ra.x() }));
++                        try isel.movImmediate(ptr_ra.x(), @intCast(offset));
++                    }
++                    try base_mat.finish(isel);
++                },
+                 .value => |parent_vi| {
+                     vi = parent_vi;
+                     offset += vi.get(isel).offset_from_parent;
+@@ -10222,13 +10367,13 @@
+                     .opt_type => |child_type| if (ty.optionalReprIsPayload(zcu)) continue :type_key ip.indexToKey(child_type) else {
+                         const child_ty: ZigType = .fromInterned(child_type);
+                         const child_size = child_ty.abiSize(zcu);
+-                        if (offset == 0 and size == child_size) {
++                        if (offset + size <= child_size) {
+                             ty = child_ty;
+                             ty_size = child_size;
+                             continue :type_key ip.indexToKey(child_type);
+                         }
+                         switch (child_size) {
+-                            0...8, 16 => if (offset == 0 and size == ty_size) {
++                            0...8, 16...std.math.maxInt(u64) => if (offset == 0 and size == ty_size) {
+                                 vi.setParts(isel, 2);
+                                 _ = vi.addPart(isel, 0, child_size);
+                                 _ = vi.addPart(isel, child_size, 1);
+@@ -10242,9 +10387,9 @@
+                                 _ = vi.addPart(isel, 0, child_size - 8);
+                                 _ = vi.addPart(isel, child_size - 8, 1);
+                             } else unreachable,
+-                            else => return isel.fail("Value.FieldPartIterator.next({f})", .{isel.fmtType(ty)}),
+                         }
+                     },
++                    .vector_type => continue :type_key .{ .array_type = .{ .len = ty_size, .child = .u8_type } },
+                     .array_type => |array_type| {
+                         const min_part_log2_stride: u5 = if (size > 16) 4 else if (size > 8) 3 else 0;
+                         const array_len = array_type.lenIncludingSentinel();
+@@ -10557,7 +10702,19 @@
+                                     const loaded_enum = ip.loadEnumType(loaded_union.enum_tag_type);
+                                     break :field_signedness ip.indexToKey(loaded_enum.int_tag_type).int_type.signedness;
+                                 },
+-                                .payload => null,
++                                .payload => blk: {
++                                    // The active field is not known here. Split the payload
++                                    // as bytes instead of making a single self-similar part.
++                                    if (offset >= field_begin and offset + size <= field_end) {
++                                        offset -= field_begin;
++                                        ty_size = field_size;
++                                        continue :type_key .{ .array_type = .{
++                                            .len = field_size,
++                                            .child = .u8_type,
++                                        } };
++                                    }
++                                    break :blk null;
++                                },
+                             };
+                             if (parts_len > 0) combine: {
+                                 const prev_part = &parts[parts_len - 1];
+@@ -10609,7 +10766,7 @@
+                 }
+             }
+             it.next_offset = next_offset + size;
+-            return .{ .offset = next_part_offset - next_offset, .vi = vi };
++            return .{ .offset = next_offset, .vi = vi };
+         }
+ 
+         fn only(it: *FieldPartIterator, isel: *Select) !?Value.Index {
+@@ -10644,6 +10801,11 @@
+                         else => unreachable,
+                         1...4 => .orr(mat.ra.w(), .wzr, .{ .register = ra.w() }),
+                         5...8 => .orr(mat.ra.x(), .xzr, .{ .register = ra.x() }),
++                    } else if (ra.isVector() and mat.ra.isVector()) switch (size) {
++                        2 => .dup(mat.ra.h(), ra.@"h[]"(@intCast(@divExact(offset, 2)))),
++                        4 => .dup(mat.ra.s(), ra.@"s[]"(@intCast(@divExact(offset, 4)))),
++                        8 => .dup(mat.ra.d(), ra.@"d[]"(@intCast(@divExact(offset, 8)))),
++                        else => unreachable,
+                     } else switch (offset + size) {
+                         else => unreachable,
+                         1...4 => |end_offset| switch (mat.vi.signedness(isel)) {
+@@ -11015,7 +11177,12 @@
+                                         .field => |field| {
+                                             var base_ptr = ip.indexToKey(field.base).ptr;
+                                             const agg_ty: ZigType = .fromInterned(ip.indexToKey(base_ptr.ty).ptr_type.child);
+-                                            base_ptr.byte_offset += agg_ty.structFieldOffset(@intCast(field.index), zcu) + ptr.byte_offset;
++                                            const field_offset = if (agg_ty.isSlice(zcu)) switch (field.index) {
++                                                Constant.slice_ptr_index => @as(u64, 0),
++                                                Constant.slice_len_index => @as(u64, 8),
++                                                else => unreachable,
++                                            } else agg_ty.structFieldOffset(@intCast(field.index), zcu);
++                                            base_ptr.byte_offset += field_offset + ptr.byte_offset;
+                                             continue :constant_key .{ .ptr = base_ptr };
+                                         },
+                                         .comptime_alloc, .comptime_field, .arr_elem => unreachable,
+@@ -11084,7 +11251,7 @@
+                                     .struct_type => {
+                                         const loaded_struct = ip.loadStructType(aggregate.ty);
+                                         switch (loaded_struct.layout) {
+-                                            .auto => {
++                                            .auto, .@"extern" => {
+                                                 var field_offset: u64 = 0;
+                                                 var field_it = loaded_struct.iterateRuntimeOrder(ip);
+                                                 while (field_it.next()) |field_index| {
+@@ -11105,7 +11272,7 @@
+                                                     field_offset += field_size;
+                                                 }
+                                             },
+-                                            .@"extern", .@"packed" => {},
++                                            .@"packed" => {},
+                                         }
+                                     },
+                                     .tuple_type => |tuple_type| {
+@@ -11146,6 +11313,8 @@
+                                     const payload_offset = union_layout.payloadOffset();
+                                     if (offset >= payload_offset and offset + size <= payload_offset + union_layout.payload_size) {
+                                         offset -= payload_offset;
++                                        const active_size = Constant.fromInterned(un.val).typeOf(zcu).abiSize(zcu);
++                                        if (offset >= active_size) continue :constant_key .{ .undef = .u8_type };
+                                         constant = un.val;
+                                         constant_key = ip.indexToKey(constant);
+                                         continue :constant_key constant_key;
+@@ -11205,6 +11374,60 @@
+         }
+     };
+ };
++// Scalar fallback for vector operations. Boolean vectors use packed bits.
++fn vectorStoreElem(isel: *Select, base_ra: Register.Alias, index_ref: Air.Inst.Ref, elem_ref: Air.Inst.Ref, elem_ty: ZigType) !void {
++    const zcu = isel.pt.zcu;
++    const index_vi = try isel.use(index_ref);
++    const elem_vi = try isel.use(elem_ref);
++    const ptr_ra = try isel.allocIntReg();
++    defer isel.freeReg(ptr_ra);
++    if (elem_ty.toIntern() != .bool_type) {
++        if (elem_ty.bitSize(zcu) != 8 * elem_ty.abiSize(zcu)) return isel.fail("vector element storage {f}", .{isel.fmtType(elem_ty)});
++        try elem_vi.store(isel, elem_ty, ptr_ra, .{});
++        return isel.elemPtr(ptr_ra, base_ra, .add, elem_ty.abiSize(zcu), index_vi);
++    }
++    const index_mat = try index_vi.matReg(isel);
++    const elem_mat = try elem_vi.matReg(isel);
++    const shift_ra = try isel.allocIntReg();
++    defer isel.freeReg(shift_ra);
++    const mask_ra = try isel.allocIntReg();
++    defer isel.freeReg(mask_ra);
++    const bits_ra = try isel.allocIntReg();
++    defer isel.freeReg(bits_ra);
++    const byte_ra = try isel.allocIntReg();
++    defer isel.freeReg(byte_ra);
++    try isel.storeReg(byte_ra, 1, ptr_ra, 0);
++    try isel.emit(.orr(byte_ra.w(), byte_ra.w(), .{ .register = bits_ra.w() }));
++    try isel.emit(.bic(byte_ra.w(), byte_ra.w(), .{ .register = mask_ra.w() }));
++    try isel.loadReg(byte_ra, 1, .unsigned, ptr_ra, 0);
++    try isel.emit(.lslv(bits_ra.w(), elem_mat.ra.w(), shift_ra.w()));
++    try isel.emit(.lslv(mask_ra.w(), mask_ra.w(), shift_ra.w()));
++    try isel.movImmediate(mask_ra.w(), 1);
++    try isel.emit(.ubfm(shift_ra.w(), index_mat.ra.w(), .{ .N = .word, .immr = 0, .imms = 2 }));
++    try isel.emit(.add(ptr_ra.x(), base_ra.x(), .{ .register = ptr_ra.x() }));
++    try isel.emit(.ubfm(ptr_ra.x(), index_mat.ra.x(), .{ .N = .doubleword, .immr = 3, .imms = 63 }));
++    try elem_mat.finish(isel);
++    try index_mat.finish(isel);
++}
++
++fn initVector(isel: *Select, vi: Value.Index, ty: ZigType, elems: []const Air.Inst.Ref, splat: bool) !void {
++    try vi.defAddr(isel, ty, .{}) orelse return;
++    const ptr_ra = try isel.allocIntReg();
++    defer isel.freeReg(ptr_ra);
++    const elem_ty = ty.childType(isel.pt.zcu);
++    const len = ty.vectorLen(isel.pt.zcu);
++    for (0..len) |lane| try isel.vectorStoreElem(ptr_ra, .fromValue(try isel.pt.intValue(.usize, lane)), elems[if (splat) 0 else lane], elem_ty);
++    // Initialize padding and the bytes used by packed boolean read-modify-write.
++    var offset: u64 = 0;
++    const size = ty.abiSize(isel.pt.zcu);
++    while (offset < size) {
++        const part_size = @min(size - offset, 8);
++        try isel.storeReg(.zr, part_size, ptr_ra, offset);
++        offset += part_size;
++    }
++    try vi.address(isel, 0, ptr_ra);
++}
++
+ fn initValue(isel: *Select, ty: ZigType) Value.Index {
+     const zcu = isel.pt.zcu;
+     return isel.initValueAdvanced(ty.abiAlignment(zcu), 0, ty.abiSize(zcu));
+@@ -11471,11 +11694,33 @@
+                     },
+                 }
+             },
+-            .vector_type => return false,
++            .vector_type => |vector_type| {
++                const elem_ty: ZigType = .fromInterned(vector_type.child);
++                const elem_bits = elem_ty.bitSize(zcu);
++                if (elem_bits != 1 and elem_bits != 8 * elem_ty.abiSize(zcu)) return false;
++                const elem_size: usize = @intCast(elem_ty.abiSize(zcu));
++                @memset(buffer, 0);
++                for (0..vector_type.len) |index| {
++                    const elem: Constant = .fromInterned(switch (aggregate.storage) {
++                        .bytes => |bytes| {
++                            assert(elem_bits == 8);
++                            buffer[index] = bytes.toSlice(vector_type.len, ip)[index];
++                            continue;
++                        },
++                        .elems => |elems| elems[index],
++                        .repeated_elem => |elem| elem,
++                    });
++                    if (elem_bits == 1) {
++                        var byte: [1]u8 = .{0};
++                        if (!try isel.writeToMemory(elem, &byte)) return false;
++                        buffer[index / 8] |= (byte[0] & 1) << @as(u3, @intCast(index % 8));
++                    } else if (!try isel.writeToMemory(elem, buffer[index * elem_size..][0..elem_size])) return false;
++                }
++            },
+             .struct_type => {
+                 const loaded_struct = ip.loadStructType(aggregate.ty);
+                 switch (loaded_struct.layout) {
+-                    .auto => {
++                    .auto, .@"extern" => {
+                         var field_offset: u64 = 0;
+                         var field_it = loaded_struct.iterateRuntimeOrder(ip);
+                         while (field_it.next()) |field_index| {
+@@ -11491,7 +11736,7 @@
+                             field_offset += field_size;
+                         }
+                     },
+-                    .@"extern", .@"packed" => return false,
++                    .@"packed" => return false,
+                 }
+             },
+             .tuple_type => |tuple_type| {
+@@ -11708,25 +11953,9 @@
+     assert(dst_vi_ra.* == dst_ra);
+     const base_ra = if (dst_ra.isVector()) try isel.allocIntReg() else dst_ra;
+     defer if (base_ra != dst_ra) isel.freeReg(base_ra);
+-    try isel.emit(switch (dst_vi.size(isel)) {
+-        else => unreachable,
+-        1 => if (dst_ra.isVector())
+-            .ldr(dst_ra.b(), .{ .base = base_ra.x() })
+-        else switch (dst_vi.signedness(isel)) {
+-            .signed => .ldrsb(dst_ra.w(), .{ .base = base_ra.x() }),
+-            .unsigned => .ldrb(dst_ra.w(), .{ .base = base_ra.x() }),
+-        },
+-        2 => if (dst_ra.isVector())
+-            .ldr(dst_ra.h(), .{ .base = base_ra.x() })
+-        else switch (dst_vi.signedness(isel)) {
+-            .signed => .ldrsh(dst_ra.w(), .{ .base = base_ra.x() }),
+-            .unsigned => .ldrh(dst_ra.w(), .{ .base = base_ra.x() }),
+-        },
+-        4 => .ldr(if (dst_ra.isVector()) dst_ra.s() else dst_ra.w(), .{ .base = base_ra.x() }),
+-        8 => .ldr(if (dst_ra.isVector()) dst_ra.d() else dst_ra.x(), .{ .base = base_ra.x() }),
+-        16 => .ldr(dst_ra.q(), .{ .base = base_ra.x() }),
+-    });
+-    dst_vi_ra.* = .zr;
++    dst_live_vi.* = .allocating;
++    try isel.loadReg(dst_ra, dst_vi.size(isel), dst_vi.signedness(isel), base_ra, 0);
++    dst_vi.get(isel).location_payload.small.register = .zr;
+     try dst_vi.address(isel, 0, base_ra);
+     dst_live_vi.* = .free;
+     return true;
+@@ -11987,7 +12216,7 @@
+             switch (live_reg_entry.value.*) {
+                 _ => |live_vi| switch (live_vi.size(isel)) {
+                     else => unreachable,
+-                    1, 2, 4, 8 => {},
++                    1...8 => {},
+                     16 => {
+                         assert(try isel.fillMemory(live_reg_entry.key));
+                         assert(live_reg_entry.value.* == .free);
+@@ -12098,6 +12327,12 @@
+                 65...128 => it.integers(isel, wip_vi, @splat(@divExact(wip_vi.size(isel), 2))),
+                 else => it.indirect(isel, wip_vi),
+             },
++            .vector_type => switch (wip_vi.size(isel)) {
++                0 => unreachable,
++                1...7 => it.integer(isel, wip_vi),
++                8, 16 => it.vector(isel, wip_vi),
++                else => it.indirect(isel, wip_vi),
++            },
+             .array_type => switch (wip_vi.size(isel)) {
+                 0 => unreachable,
+                 1...8 => it.integer(isel, wip_vi),
+@@ -12117,7 +12352,7 @@
+                 0 => continue :type_key .{ .simple_type = .bool },
+                 1...7 => it.integer(isel, wip_vi),
+                 8...15 => |child_size| it.integers(isel, wip_vi, .{ 8, child_size - 7 }),
+-                else => return isel.fail("CallAbiIterator.param({f})", .{isel.fmtType(ty)}),
++                else => it.indirect(isel, wip_vi),
+             },
+             .anyframe_type => unreachable,
+             .error_union_type => |error_union_type| switch (wip_vi.size(isel)) {
+@@ -12214,11 +12449,12 @@
+                                 break :next_field_begin next_field_begin;
+                             } else std.mem.alignForward(u64, size, 8);
+                             while (next_field_begin - part_offset >= 8) {
+-                                const part_size = field_end - part_offset;
++                                const part_size = @min(field_end - part_offset, 8);
+                                 part_sizes[parts_len] = part_size;
+                                 assert(part_offset + part_size <= size);
+                                 parts_len += 1;
+-                                part_offset = next_field_begin;
++                                part_offset += part_size;
++                                if (part_offset >= field_end) part_offset = next_field_begin;
+                             }
+                         }
+                         assert(parts_len == part_sizes.len);

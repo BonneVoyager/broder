@@ -3,8 +3,8 @@
 #import <WebKit/WebKit.h>
 #import <QuartzCore/QuartzCore.h>
 
-// Sample the actual Core Animation gradient raster, independently of its stop values.
-double broder_test_layer_alpha(void *value, double x) {
+// Sample actual mask pixels, independently of the configured path/gradient stops.
+double broder_test_layer_point_alpha(void *value, double x, double y) {
     CALayer *layer = (__bridge CALayer *)value;
     unsigned char pixel[4] = {0};
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
@@ -12,10 +12,70 @@ double broder_test_layer_alpha(void *value, double x) {
         kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
     CGColorSpaceRelease(space);
     if (!context) return -1;
-    CGContextTranslateCTM(context, -floor(x), -floor(CGRectGetMidY(layer.bounds)));
+    CGContextTranslateCTM(context, -floor(x), -floor(y));
     [layer renderInContext:context];
     CGContextRelease(context);
     return pixel[3] / 255.0;
+}
+
+// Render the production glyph at sampled pop scales. Detect the solid fixture's
+// pixels rather than trusting the layer's frame: an off-center image/mask fails.
+// Sampling offscreen model layers keeps the test independent of display timing.
+bool broder_test_favicon_pixels(void *viewValue, void *iconValue, double scale) {
+    NSView *view = (__bridge NSView *)viewValue;
+    CALayer *icon = (__bridge CALayer *)iconValue;
+    const size_t resolution = 4, side = 24 * resolution;
+    unsigned char pixels[side * side * 4];
+    memset(pixels, 0, sizeof(pixels));
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate(pixels, side, side, 8, side * 4, space,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    if (!context) return false;
+    [view displayIfNeeded];
+    CATransform3D saved = icon.transform;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    icon.transform = CATransform3DMakeScale(scale, scale, 1);
+    CGContextScaleCTM(context, resolution, resolution);
+    [view.layer renderInContext:context];
+    icon.transform = saved;
+    [CATransaction commit];
+    CGContextRelease(context);
+
+    const unsigned char *reference = &pixels[(side / 2 * side + side / 2) * 4];
+    if (reference[3] < 250 || reference[2] < reference[0] + 40) {
+        fprintf(stderr, "Missing blue favicon fixture at scale %.3f (center RGBA %u %u %u %u)\n",
+            scale, reference[0], reference[1], reference[2], reference[3]);
+        return false;
+    }
+    size_t minX = side, minY = side, maxX = 0, maxY = 0;
+    for (size_t y = 0; y < side; y++) {
+        for (size_t x = 0; x < side; x++) {
+            const unsigned char *pixel = &pixels[(y * side + x) * 4];
+            if (pixel[3] < 250 || abs(pixel[0] - reference[0]) > 5
+                || abs(pixel[1] - reference[1]) > 5 || abs(pixel[2] - reference[2]) > 5) continue;
+            minX = MIN(minX, x); minY = MIN(minY, y);
+            maxX = MAX(maxX, x); maxY = MAX(maxY, y);
+        }
+    }
+    double centerX = (minX + maxX + 1) / (2.0 * resolution);
+    double centerY = (minY + maxY + 1) / (2.0 * resolution);
+    double width = (maxX - minX + 1) / (double)resolution;
+    double height = (maxY - minY + 1) / (double)resolution;
+    BOOL centered = fabs(centerX - 12) <= 0.125 && fabs(centerY - 12) <= 0.125;
+    BOOL fullSize = fabs(width - 16 * scale) <= 0.5 && fabs(height - 16 * scale) <= 0.5;
+    // Loading corners are transparent, with a real gap before the spinner.
+    BOOL gap = YES;
+    if (scale == 0.75 && CGPathGetBoundingBox([(CAShapeLayer *)icon.mask path]).size.width < 20) {
+        size_t sample = (size_t)floor((12 + 7.75 / sqrt(2)) * resolution);
+        gap = pixels[(sample * side + sample) * 4 + 3] < 8;
+    }
+    if (!centered || !fullSize || !gap) {
+        fprintf(stderr, "Favicon scale %.3f: center %.3f,%.3f size %.3fx%.3f gap %d\n",
+            scale, centerX, centerY, width, height, gap);
+    }
+    return centered && fullSize && gap;
 }
 
 static BOOL hiddenTests;
@@ -577,7 +637,8 @@ bool broder_test_tab_drag_fixed_size(void *value, bool contentsAllowed) {
     NSImage *image = [(id)source valueForKey:@"dragImage"];
     NSSize size = image.size;
     NSPoint grab = [[(id)source valueForKey:@"dragGrabOffset"] pointValue];
-    if (size.width != 234 || size.height != 30) return false;
+    NSView *cell = [(__bridge id)value valueForKey:@"draggedCell"];
+    if (size.width != cell.bounds.size.width || size.height != 30) return false;
     // Native source movement callbacks are the same over tabs, page content,
     // and outside the source window/application. Never post global input.
     NSPoint points[] = {NSMakePoint(80, 20), NSMakePoint(600, 400), NSMakePoint(-1000, -1000), NSMakePoint(10000, 10000)};

@@ -44,8 +44,7 @@ const Fixture = struct {
     app: Id,
     policy: isize,
     window: Id,
-    scroll: Id,
-    clip: Id,
+    strip: Id,
     buttons: [2]Id,
     active_method: Id,
     active_imp: *const anyopaque,
@@ -78,17 +77,13 @@ const Fixture = struct {
         const root = n.view("BroderView", o.rect(0, 0, 520, 300));
         send(window, "setContentView:", void, .{root});
         o.release(root);
-        const scroll = n.view("NSScrollView", o.rect(0, 0, 500, 40));
-        n.add(root, scroll);
-        o.release(scroll);
-        const clip = send(scroll, "contentView", Id, .{});
-        send(clip, "setPostsBoundsChangedNotifications:", void, .{true});
-        const strip = n.view("BroderTabStrip", o.rect(0, 0, 1800, 40));
-        send(scroll, "setDocumentView:", void, .{strip});
+        const strip = n.view("BroderTabStrip", o.rect(0, 0, 500, 40));
+        n.add(root, strip);
         o.release(strip);
+        const geometry = @import("tab_strip.zig").Layout.init(500, 2);
         var buttons: [2]Id = undefined;
         for (&buttons, 0..) |*button, i| {
-            const cell = n.view("BroderView", o.rect(2 + 239 * @as(f64, @floatFromInt(i)), 5, 234, 30));
+            const cell = n.view("BroderView", o.rect(geometry.x(i), 5, geometry.width, 30));
             n.add(strip, cell);
             o.release(cell);
             button.* = n.view("BroderTabButton", n.bounds(cell));
@@ -104,8 +99,7 @@ const Fixture = struct {
             .app = app,
             .policy = policy,
             .window = window,
-            .scroll = scroll,
-            .clip = clip,
+            .strip = strip,
             .buttons = buttons,
             .active_method = active_method,
             .active_imp = method_getImplementation(active_method),
@@ -125,9 +119,14 @@ const Fixture = struct {
     fn pointAt(self: *Fixture, button: Id, x: f64) void {
         self.pointer = send(button, "convertPoint:toView:", o.Point, .{ o.Point{ .x = x, .y = 15 }, @as(Id, null) });
     }
-    fn scrollTo(self: *Fixture, x: f64) void {
-        send(self.clip, "scrollToPoint:", void, .{o.Point{ .x = x }});
-        send(self.scroll, "reflectScrolledClipView:", void, .{self.clip});
+    fn fit(self: *Fixture, width: f64) void {
+        n.frame(self.strip, o.rect(0, 0, width, 40));
+        const geometry = @import("tab_strip.zig").Layout.init(width, self.buttons.len);
+        for (self.buttons, 0..) |button, i| {
+            const cell = send(button, "superview", Id, .{});
+            n.frame(cell, o.rect(geometry.x(i), 5, geometry.width, 30));
+            n.frame(button, n.bounds(cell));
+        }
     }
     fn notify(self: *Fixture, name: []const u8, object: Id) void {
         _ = self;
@@ -199,7 +198,7 @@ test "tab hover previews keep one owner and close every panel" {
     try f.isolated();
 }
 
-test "scrolling the tab strip dismisses visible and pending hover previews" {
+test "fitting the tab strip dismisses visible and pending hover previews" {
     var f = Fixture.init();
     defer f.deinit();
     f.enable();
@@ -207,12 +206,12 @@ test "scrolling the tab strip dismisses visible and pending hover previews" {
     enter(first);
     show(first);
     try equal(@as(usize, 1), f.ordered.items.len);
-    f.scrollTo(100);
+    f.fit(400);
     try equal(@as(usize, 0), f.ordered.items.len);
-    f.scrollTo(0);
+    f.fit(500);
     f.pointAt(first, 180);
     enter(first);
-    f.scrollTo(10); // The pointer stays inside the tab, but its timer must cancel.
+    f.fit(480); // The pointer stays inside the tab, but its timer must cancel.
     pumpTimers();
     try equal(@as(usize, 0), f.ordered.items.len);
     try equal(@as(usize, 0), send(send(f.window, "childWindows", Id, .{}), "count", usize, .{}));

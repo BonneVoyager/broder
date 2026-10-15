@@ -47,7 +47,7 @@ fn pointerIsOverTab(button: Id) bool {
     if (window == null or send(button, "isHiddenOrHasHiddenAncestor", bool, .{}) or !send(button, "isEnabled", bool, .{})) return false;
     const point = send(window, "mouseLocationOutsideOfEventStream", o.Point, .{});
     if (!drag.contains(send(button, "convertPoint:fromView:", o.Point, .{ point, @as(Id, null) }), send(button, "visibleRect", o.Rect, .{}))) return false;
-    // A sticky selected tab or the command palette can cover a background tab.
+    // The command palette can cover a tab.
     const root = send(window, "contentView", Id, .{});
     const parent = send(root, "superview", Id, .{});
     const hit = send(root, "hitTest:", Id, .{send(parent, "convertPoint:fromView:", o.Point, .{ point, @as(Id, null) })});
@@ -96,8 +96,9 @@ fn entered(button: Id, selector: o.Sel, _: Id) callconv(.c) void {
         send(center, "addObserver:selector:name:object:", void, .{ button, o.sel("dismissHoverPreview:"), o.string(name), window });
     }
     send(center, "addObserver:selector:name:object:", void, .{ button, o.sel("dismissHoverPreview:"), o.string("NSApplicationWillResignActiveNotification"), send(o.cls("NSApplication"), "sharedApplication", Id, .{}) });
-    const clip = send(send(button, "enclosingScrollView", Id, .{}), "contentView", Id, .{});
-    if (clip != null) send(center, "addObserver:selector:name:object:", void, .{ button, o.sel("dismissHoverPreview:"), o.string("NSViewBoundsDidChangeNotification"), clip });
+    const cell = send(button, "superview", Id, .{});
+    send(cell, "setPostsFrameChangedNotifications:", void, .{true});
+    send(center, "addObserver:selector:name:object:", void, .{ button, o.sel("dismissHoverPreview:"), o.string("NSViewFrameDidChangeNotification"), cell });
     send(button, "prepareContentsPreview", void, .{});
     send(button, "performSelector:withObject:afterDelay:", void, .{ o.sel("showHoverPreview"), @as(Id, null), @as(f64, 0.35) });
 }

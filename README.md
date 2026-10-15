@@ -91,16 +91,22 @@ persisted rows. Version 6 adds tab source tracking; older builds cannot reopen i
 The palette reuses native rows and controls during filtering. SQLite filters
 history through a pure Zig Unicode matcher with SIMD fast paths; no FTS index
 or normalized history copy is stored. Tabs update changed properties and reuse
-a bounded memory favicon cache. Hovering replaces a favicon with the close
-button. The selected tab stays fully visible as the strip scrolls, sticking to
-the left or right edge according to its place in the list while other tabs pass
-behind it. A shared horizontal mask fades overflowing edges and leaves a small
-gap beside the sticky tab, which stays fully opaque. The typed UI API checks
-properties and handlers at compile time.
+a bounded memory favicon cache. Known site icons appear immediately in new tabs
+and stay visible while loading; private sessions keep separate caches. Hovering
+replaces a favicon with the close button. All tabs share an equal width, capped
+at 234 points, and shrink to fit the window with New Tab always reachable.
+Crowded tabs show just their favicon; the full title stays available in the
+tooltip and accessibility label. Loading pages show the favicon inside a rotating
+circle. A transparent corner mask keeps square icons clear of the spinner
+without shrinking them. On completion, the circle fades, then the favicon pops
+from the circle's center to full size. New tabs expand from their icon slot,
+shift their neighbors, and reveal their title from left to right. These
+transitions respect Reduce Motion. The
+typed UI API checks properties and handlers at compile time.
 
 Links opened in new tabs follow their source tab and earlier links opened from
-it, in opening order. A sticky selected tab returns to its natural slot before
-insertion. **Next Tab** is `⌘⇧]` or `⌃Tab`; **Previous Tab** is `⌘⇧[` or
+it, in opening order. The strip adjusts every tab's width after insertion.
+**Next Tab** is `⌘⇧]` or `⌃Tab`; **Previous Tab** is `⌘⇧[` or
 `⌃⇧Tab`. Both wrap around the tab list.
 
 Drag a tab within or between windows without reloading its page. The tab
@@ -109,8 +115,8 @@ their bounds, then settles the dragged tab into its slot on release. Hovering
 shows a contents preview without a title; a web page's drag image uses that same
 preview outside a tab strip and switches back to a tab image inside either
 window's strip. Built-in pages keep their tab image throughout the drag. Each image
-keeps its fixed size, without a native shrink animation. The strip scrolls at
-either edge while dragging. Release outside all tab strips to open a new window;
+keeps its size during the drag. Drop targets follow the current fitted tab
+widths. Release outside all tab strips to open a new window;
 press Escape to cancel. A one-tab source window disappears as the drag leaves
 it and stays hidden for the rest of the drag. It closes after a successful move
 and returns on cancellation. Tab order is saved automatically. Private tabs move

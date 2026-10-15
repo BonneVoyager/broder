@@ -14,7 +14,7 @@ extern "c" var NSURLIsRegularFileKey: Id;
 extern "c" fn CGWindowLevelForKey(i32) i32;
 extern "c" fn NSPointInRect(o.Point, o.Rect) bool;
 extern "c" fn broder_tab_drag_begin(Id, Id) void;
-extern "c" fn broder_tab_drag_hover(Id, Id, f64, bool) void;
+extern "c" fn broder_tab_drag_hover(Id, Id, f64) void;
 extern "c" fn broder_tab_drag_exit(Id) void;
 extern "c" fn broder_tab_drag_drop(Id, Id, Id) bool;
 extern "c" fn broder_tab_drag_accept(Id, Id, Id) bool;
@@ -127,9 +127,9 @@ fn operation(strip: Id, selector: o.Sel, sender: Id) callconv(.c) usize {
     return if (count > 0) copy else 0;
 }
 
-fn hover(strip: Id, selector: o.Sel, sender: Id, scroll: bool) void {
+fn hover(strip: Id, selector: o.Sel, sender: Id) void {
     const point = send(strip, "convertPoint:fromView:", o.Point, .{ send(sender, "draggingLocation", o.Point, .{}), @as(Id, null) });
-    broder_tab_drag_hover(strip, sourceTab(strip, selector, sender), point.x, scroll);
+    broder_tab_drag_hover(strip, sourceTab(strip, selector, sender), point.x);
 }
 
 fn updated(strip: Id, selector: o.Sel, sender: Id) callconv(.c) usize {
@@ -138,7 +138,7 @@ fn updated(strip: Id, selector: o.Sel, sender: Id) callconv(.c) usize {
         clear(strip, selector);
         return 0;
     }
-    hover(strip, selector, sender, true);
+    hover(strip, selector, sender);
     if (op == move) send(send(sender, "draggingSource", Id, .{}), "setContentsDragPreview:", void, .{false});
     return op;
 }
@@ -169,7 +169,7 @@ fn drop(strip: Id, selector: o.Sel, sender: Id) callconv(.c) bool {
         clear(strip, selector);
         return false;
     }
-    hover(strip, selector, sender, false);
+    hover(strip, selector, sender);
     const files = if (op == copy) broder_tab_drag_read_files(send(sender, "draggingPasteboard", Id, .{})) else null;
     const result = broder_tab_drag_drop(strip, sourceTab(strip, selector, sender), files);
     if (result and op == move) {
@@ -300,24 +300,4 @@ export fn broder_tab_drag_indicator(strip: Id, x: f64, visible: bool) void {
     send(layer, "setBackgroundColor:", void, .{send(n.color("controlAccentColor"), "CGColor", Id, .{})});
     send(layer, "setFrame:", void, .{o.rect(x - 1.5, 4, 3, 32)});
     send(layer, "setHidden:", void, .{!visible});
-}
-
-export fn broder_tab_drag_move(view: Id, x: f64, animate: bool) void {
-    const layer = send(view, "layer", Id, .{});
-    const key = o.string("broder.tab-reorder");
-    // Retarget from the displayed position while model frames stay accurate.
-    const presentation = if (send(layer, "animationForKey:", Id, .{key}) != null) send(layer, "presentationLayer", Id, .{}) else null;
-    const start = send(presentation orelse layer, "position", o.Point, .{});
-    send(o.cls("CATransaction"), "begin", void, .{});
-    defer send(o.cls("CATransaction"), "commit", void, .{});
-    send(o.cls("CATransaction"), "setDisableActions:", void, .{true});
-    send(view, "setFrameOrigin:", void, .{o.Point{ .x = x, .y = 5 }});
-    send(layer, "removeAnimationForKey:", void, .{key});
-    if (!animate or send(view, "isHidden", bool, .{}) or send(send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{}), "accessibilityDisplayShouldReduceMotion", bool, .{})) return;
-    const animation = send(o.cls("CABasicAnimation"), "animationWithKeyPath:", Id, .{o.string("position")});
-    send(animation, "setFromValue:", void, .{send(o.cls("NSValue"), "valueWithPoint:", Id, .{start})});
-    send(animation, "setToValue:", void, .{send(o.cls("NSValue"), "valueWithPoint:", Id, .{send(layer, "position", o.Point, .{})})});
-    send(animation, "setDuration:", void, .{@as(f64, 0.20)});
-    send(animation, "setTimingFunction:", void, .{send(o.cls("CAMediaTimingFunction"), "functionWithControlPoints::::", Id, .{ @as(f32, 0.2), @as(f32, 0.8), @as(f32, 0.2), @as(f32, 1.0) })});
-    send(layer, "addAnimation:forKey:", void, .{ animation, key });
 }

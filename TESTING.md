@@ -6,8 +6,8 @@ Run from the repository root:
 zig build test --summary all
 zig build test -Doptimize=debug --summary all
 zig build test -Dsnapshot=/tmp/broder-palette.png --summary all
-mkdir -p .build/sticky-tab-snapshots
-zig build test -Dtab-snapshots="$PWD/.build/sticky-tab-snapshots" --summary all
+mkdir -p .build/tab-snapshots
+zig build test -Dtab-snapshots="$PWD/.build/tab-snapshots" --summary all
 zig build test -Doptimize=safe --summary all
 zig build test -Doptimize=fast -Dstrip=true --summary all
 ```
@@ -103,25 +103,48 @@ surface. Inactive tabs have no background or border. The other styles remain opt
 plus `.tab.png` and `.command.png` variants. It does not capture the desktop or
 require a visible window. The parent directory must already exist.
 
-`-Dtab-snapshots=/absolute/directory` writes 21 native tab-strip PNGs, with
-fixture captions below the strip. The directory must already exist. These cover
-12 long titles and long selected URLs, left/right sticking, the same middle tab
-on either edge and inline, partial overflow, 680-point windows, and removal of
-overflow. Both dark and light appearances are captured. Start/end-of-scroll
-states verify that only overflowing edges fade; sticky states show a small gap
-and a horizontal fade applied only to the background tabs.
-The separation grows over the first 24 points of sticking instead of appearing
-at full strength as soon as a tab crosses an edge.
+The tab regressions compare native 1× PNGs against checked-in baselines in
+`test/snapshots/tabs`. The cases cover 2, 4, 12, and 24 tabs, 680- and
+1180-point windows, and loading/loaded favicons in light and dark appearances.
+Loading is also captured on inactive and blue selected tabs.
+The loading images crop to the tab itself so a missing ring or incorrectly sized
+favicon is a meaningful fraction of the comparison. Small per-channel drawing
+noise is tolerated; more than 0.5% changed pixels fails the test and saves the
+actual bitmap in `.build/tab-snapshot-failures` (or the tab-snapshots directory).
 
-The sticky-tab assertions also run without the screenshot option. They check
-full visibility, list order, opaque covering, native hit testing across the
-overlap, address editing and closing, selection changes, background tab creation,
-resize, scrolling across both sticking thresholds, and reaching New Tab. Scroll
-checks depend on native clip-view notifications rather than manually relaying
-out the tabs. Core Animation mask pixels are sampled to verify gradual opacity
-ramps and fully opaque content away from the fades. The selected tab stays
-outside the mask, with zero shadow opacity and no shadow path in both sticky
-and inline states. All windows remain hidden by default.
+`-Dtab-snapshots=/absolute/directory` also exports larger native tab-strip PNGs,
+including insertion and file-drop fixtures. The directory must already exist.
+To review and deliberately update baselines after a design change:
+
+```sh
+mkdir -p .build/tab-snapshots
+zig build test -Doptimize=debug -Dtab-snapshots="$PWD/.build/tab-snapshots" --summary all
+zig build test -Doptimize=debug -Dupdate-tab-snapshots=true --summary all
+```
+
+Geometry checks also assert equal widths, every tab and New Tab fitting inside
+the strip, title hiding in crowded tabs, selection and close hit targets, stable
+control/WebView identities, resizing, and source-relative link insertion.
+Pure layout cases include up to 1,000 tabs. Reorder and cross-window drag tests
+use the current fitted widths and verify both edge targets without scrolling.
+New-tab checks verify icon-width expansion and the delayed title reveal.
+
+A loopback fixture holds a real WebKit subresource until the test releases it.
+Loading observation must show a 12-point favicon inside the spinner, clear the
+spinner on completion and cancellation, and grow the favicon to 16 points. A
+second tab from the same origin must show the cached image before its first
+frame and retain it through loading and cancellation. The favicon uses its own
+layer with a fixed center anchor. Rendered pixel checks sample
+the pop's keyframes and intermediate scales, including its slight overshoot,
+to verify the icon's center and full size. A transparent circular mask clips
+only the loading square's corners; checks verify clearance from the spinner
+without reducing the square's width or height.
+Origin-cache tests also cover session isolation, normalized origins, eviction,
+and the bounded origin map without retaining evicted image pixels. The
+loading and loaded screenshots then use a fixed favicon and title for stable
+pixel comparisons. These tests verify animation configuration, rendered samples,
+and endpoint pictures; they do not capture WindowServer animation frames. All
+windows remain hidden by default.
 
 `-Dpalette-benchmark=true` also keeps windows hidden by default. Its output
 identifies the presentation mode with `PALETTE_MODE`. Rendering measurements

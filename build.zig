@@ -28,7 +28,22 @@ pub fn build(b: *std.Build) void {
     tests.root_module.addCSourceFile(.{ .file = b.path("test/native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     tests.root_module.addCSourceFile(.{ .file = b.path("test/drag_artifacts.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     tests.root_module.addCSourceFile(.{ .file = b.path("test/fido_native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+    tests.root_module.addCSourceFile(.{ .file = b.path("test/tab_snapshots.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     const run_tests = b.addRunArtifact(tests);
+    run_tests.setCwd(b.path("."));
+    if (b.option(bool, "update-tab-snapshots", "Update the checked-in native tab screenshot baselines") orelse false) {
+        run_tests.setEnvironmentVariable("BRODER_UPDATE_TAB_SNAPSHOTS", "1");
+        run_tests.has_side_effects = true;
+    } else {
+        run_tests.removeEnvironmentVariable("BRODER_UPDATE_TAB_SNAPSHOTS");
+        // Baseline-only edits must invalidate Zig's cached native test result.
+        for ([_][]const u8{ "dark", "light" }) |appearance| {
+            for ([_][]const u8{ "24-tabs", "2-tabs-680pt", "2-tabs-1180pt", "4-tabs-680pt", "4-tabs-1180pt", "12-tabs-680pt", "12-tabs-1180pt", "favicon-loading", "favicon-loaded", "favicon-loading-inactive", "favicon-loading-filled" }) |name| {
+                run_tests.addFileInput(b.path(b.fmt("test/snapshots/tabs/{s}-{s}.png", .{ appearance, name })));
+            }
+        }
+    }
+    run_tests.addFileInput(b.path("test/fixtures/browser-server.py"));
     if (b.option(bool, "visible-tests", "Show test windows on the desktop (default: hidden)") orelse false) {
         run_tests.setEnvironmentVariable("BRODER_VISIBLE_TESTS", "1");
         run_tests.has_side_effects = true;
@@ -37,7 +52,7 @@ pub fn build(b: *std.Build) void {
         run_tests.setEnvironmentVariable("BRODER_SNAPSHOT", path);
         run_tests.has_side_effects = true;
     }
-    if (b.option([]const u8, "tab-snapshots", "Directory for native sticky-tab PNGs in light and dark appearances")) |path| {
+    if (b.option([]const u8, "tab-snapshots", "Directory for native fitting, insertion, and loading tab PNGs in light and dark appearances")) |path| {
         run_tests.setEnvironmentVariable("BRODER_TAB_SNAPSHOTS", path);
         run_tests.has_side_effects = true;
     }

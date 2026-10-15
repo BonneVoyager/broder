@@ -22,13 +22,19 @@ const Entry = struct {
         allocator.destroy(self);
     }
 };
+const Page = struct { origin: o.Id, entry: *Entry, touched: u64 };
 pub const Cache = struct {
+    // Borrow cached entries: origin hints never keep evicted image pixels alive.
+    pages: std.ArrayList(Page) = .empty,
     entries: std.ArrayList(*Entry) = .empty,
     active: usize = 0,
     clock: u64 = 0,
     changed: ?*const fn () void = null,
     fetch: *const fn (o.Id, ?*anyopaque, *const fn (?*anyopaque, o.Id) callconv(.c) void) callconv(.c) o.Id = broder_icon_fetch,
     pub fn deinit(self: *Cache) void {
+        for (self.pages.items) |page| o.release(page.origin);
+        self.pages.deinit(allocator);
+        self.pages = .empty;
         for (self.entries.items) |entry| {
             // In-flight callbacks own their entry until they return; never retain a Tab/Window.
             if (entry.state == .loading) {
@@ -69,8 +75,53 @@ pub const Cache = struct {
         self.pump();
         return .pending;
     }
+    /// Read a known site's icon without starting a network request. This cache
+    /// belongs to the browsing session, including each separate private root.
+    pub fn forPage(self: *Cache, url: o.Id) o.Id {
+        const origin = a.origin(url) orelse return null;
+        for (self.pages.items) |*page| {
+            if (!std.mem.eql(u8, o.text(page.origin), o.text(origin))) continue;
+            self.clock += 1;
+            page.touched = self.clock;
+            page.entry.touched = self.clock;
+            return page.entry.image;
+        }
+        return null;
+    }
+
+    pub fn rememberPage(self: *Cache, url: o.Id, icon_url: o.Id) void {
+        const origin = a.origin(url) orelse return;
+        for (self.entries.items) |entry| {
+            if (entry.state != .ready or entry.image == null or !std.mem.eql(u8, o.text(entry.key), a.absolute(icon_url))) continue;
+            self.clock += 1;
+            for (self.pages.items) |*page| {
+                if (!std.mem.eql(u8, o.text(page.origin), o.text(origin))) continue;
+                page.entry = entry;
+                page.touched = self.clock;
+                return;
+            }
+            if (self.pages.items.len == max_entries) {
+                var oldest: usize = 0;
+                for (self.pages.items, 0..) |page, i| if (page.touched < self.pages.items[oldest].touched) {
+                    oldest = i;
+                };
+                o.release(self.pages.swapRemove(oldest).origin);
+            }
+            const key = o.retain(origin);
+            self.pages.append(allocator, .{ .origin = key, .entry = entry, .touched = self.clock }) catch o.release(key);
+            return;
+        }
+    }
+
     fn remove(self: *Cache, i: usize) void {
-        self.entries.orderedRemove(i).destroy();
+        const entry = self.entries.orderedRemove(i);
+        var page_index: usize = 0;
+        while (page_index < self.pages.items.len) {
+            if (self.pages.items[page_index].entry == entry) {
+                o.release(self.pages.swapRemove(page_index).origin);
+            } else page_index += 1;
+        }
+        entry.destroy();
     }
     fn pump(self: *Cache) void {
         for (self.entries.items) |entry| {
@@ -172,4 +223,45 @@ test "favicon decoding rejects invalid data and retains only a small raster" {
     try std.testing.expect(o.send(rep, "pixelsHigh", isize, .{}) <= 32);
     const invalid = o.send(o.string("not an image"), "dataUsingEncoding:", o.Id, .{@as(usize, 4)});
     try std.testing.expect(broder_icon_decode(invalid) == null);
+}
+
+test "known page origins reuse cached favicons without fetching and stay session scoped" {
+    const pool = o.pool();
+    defer o.release(pool);
+    Fake.count = 0;
+    var cache = Cache{ .fetch = Fake.fetch };
+    defer cache.deinit();
+    var separate = Cache{ .fetch = Fake.fetch };
+    defer separate.deinit();
+    const page = a.url("https://cache.test/article");
+    const icon = a.url("https://cdn.test/brand.png");
+    const image = o.send(o.cls("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:", o.Id, .{ o.string("star"), @as(o.Id, null) });
+    try std.testing.expect(cache.get(icon, 0) == .pending);
+    cache.rememberPage(page, icon); // An unfinished request cannot become a site hint.
+    try std.testing.expect(cache.forPage(page) == null);
+    completed(Fake.contexts[0], image);
+    cache.rememberPage(page, icon);
+    try std.testing.expectEqual(image, cache.forPage(a.url("https://CACHE.test:443/another/path")));
+    try std.testing.expect(cache.forPage(a.url("https://other.test/article")) == null);
+    try std.testing.expect(cache.forPage(a.url("http://cache.test/article")) == null);
+    try std.testing.expect(separate.forPage(page) == null);
+    try std.testing.expectEqual(@as(usize, 1), Fake.count);
+    // Eviction must drop origin hints without retaining or dereferencing the old entry.
+    for (0..max_entries) |i| {
+        var buffer: [128]u8 = undefined;
+        const url = a.url(try std.fmt.bufPrint(&buffer, "https://other.test/{d}.png", .{i}));
+        _ = cache.get(url, 0);
+        completed(Fake.contexts[Fake.count - 1], image);
+    }
+    try std.testing.expect(cache.forPage(page) == null);
+    try std.testing.expectEqual(@as(usize, 0), cache.pages.items.len);
+    // A shared CDN image cannot create an unbounded map of page origins either.
+    const shared = a.url("https://other.test/127.png");
+    for (0..max_entries + 5) |i| {
+        var buffer: [128]u8 = undefined;
+        cache.rememberPage(a.url(try std.fmt.bufPrint(&buffer, "https://site-{d}.test/page", .{i})), shared);
+    }
+    try std.testing.expectEqual(@as(usize, max_entries), cache.pages.items.len);
+    cache.deinit();
+    try std.testing.expect(cache.forPage(page) == null);
 }
