@@ -141,6 +141,18 @@ to inspect a page in WebKit's separate inspector window. The inspector's Open in
 New Window action opens resources in Broder, using the inspected page's browsing
 session.
 
+## Downloads
+
+Starting a download opens the Downloads page in that window, or focuses its
+existing Downloads tab. It shows live progress and received/total sizes, with
+Cancel and Retry actions. Completed files can be opened or shown in Finder;
+Clear Finished removes their records while keeping files on disk. You can also
+open Downloads from the command palette or with `⌥⌘L`.
+
+Server attachments and JavaScript downloads, including generated blob and data
+URLs, save to Downloads by default. Choose another folder in Settings. Files with
+the same name get a numbered suffix instead of replacing an existing file.
+
 ## Phone passkeys
 
 Broder supports QR-based FIDO hybrid authentication and registration using a

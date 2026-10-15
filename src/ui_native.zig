@@ -66,6 +66,9 @@ pub fn field(parent: Id, placeholder: []const u8, rect: Rect, delegate: Id) Id {
     send(value, "setFocusRingType:", void, .{@as(usize, 1)});
     send(value, "setUsesSingleLineMode:", void, .{true});
     send(value, "setLineBreakMode:", void, .{@as(usize, 2)});
+    // Single-line clipping alone does not make the field editor follow the
+    // insertion point when an address is wider than the input.
+    send(send(value, "cell", Id, .{}), "setScrollable:", void, .{true});
     add(parent, value);
     o.release(value);
     return value;

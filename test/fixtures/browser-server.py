@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import time
 import struct
 import zlib
+from pathlib import Path
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -120,6 +121,42 @@ class Handler(BaseHTTPRequestHandler):
               <style>body {margin: 0} a {display: block; width: 100px; height: 40px}
               a:link {background: rgb(255, 0, 0)} a:visited {background: rgb(0, 255, 0)}</style>
               <a id="visited-link" href="/redirect">Visit</a>'''
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        elif self.path == "/download-image.png":
+            payload = (Path(__file__).resolve().parents[2] / "src/fixtures/favicon.png").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        elif self.path in ("/attachment", "/inline-download"):
+            payload = b"Broder attachment test\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            if self.path == "/attachment":
+                self.send_header("Content-Disposition", 'attachment; filename="attachment.txt"')
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        elif self.path == "/download-page":
+            payload = b'''<!doctype html><title>Download checks</title>
+              <a id="attachment" href="/attachment">Download attachment</a>
+              <script>
+              function save(url, name) {
+                const a = document.createElement('a');
+                a.href = url; a.download = name;
+                document.body.append(a); a.click(); a.remove();
+              }
+              function saveBlob() {
+                const url = URL.createObjectURL(new Blob(['Broder blob test\\n'], {type:'text/plain'}));
+                save(url, 'blob.txt');
+                setTimeout(() => URL.revokeObjectURL(url), 30000);
+              }
+              </script>'''
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(payload)))

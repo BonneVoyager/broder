@@ -1,23 +1,22 @@
-// AppKit owns drag sessions, pasteboards and images. Zig owns tab order and layout.
+// ARC, completion/drawing blocks and native drag-session tracking. Tab UI logic lives in Zig.
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
 
-extern void broder_tab_drag_begin(void *strip, void *tab);
-extern void broder_tab_drag_hover(void *strip, void *tab, double x, bool scroll);
-extern void broder_tab_drag_exit(void *strip);
-extern bool broder_tab_drag_drop(void *strip, void *tab, void *files);
-extern bool broder_tab_drag_accept(void *strip, void *sourceStrip, void *tab);
 extern void *broder_tab_drag_cell(void *strip, void *tab);
 extern void *broder_tab_drag_detach(void *strip, void *tab, double x, double y);
-extern void broder_tab_drag_source_moved(void *strip, void *tab, double x, double y);
 extern void broder_tab_drag_source_end(void *strip);
 static NSPasteboardType const tabType = @"org.libred.broder.tab";
-static NSHashTable *tabStrips;
+extern void broder_tab_strip_register(void *strip);
+extern void *broder_tab_strip_at_point(NSPoint point);
+extern void *broder_tab_overlay_create(NSRect frame, void *image, NSRect imageFrame);
+extern void broder_tab_overlay_hide(void *panel);
+extern void *broder_tab_drag_read_files(void *pasteboard);
 
 @interface BroderTabStrip : NSView
 @property(strong) CALayer *insertion;
 - (void)clearDrag;
+- (NSDragOperation)operation:(id<NSDraggingInfo>)sender;
 @end
 
 @interface BroderTabButton : NSButton <NSDraggingSource>
@@ -59,36 +58,13 @@ static NSImage *tabContentsPreview(NSImage *contents) {
 }
 
 static BroderTabStrip *tabStripAtPoint(NSPoint point) {
-    for (BroderTabStrip *strip in tabStrips) {
-        if (!strip.window.visible) continue;
-        NSPoint local = [strip convertPoint:[strip.window convertPointFromScreen:point] fromView:nil];
-        if (NSPointInRect(local, strip.visibleRect)) return strip;
-    }
-    return nil;
+    return (__bridge BroderTabStrip *)broder_tab_strip_at_point(point);
 }
-
 static NSPanel *tabDragOverlay(NSRect frame, NSImage *image, NSRect imageFrame) {
-    NSPanel *overlay = [[NSPanel alloc] initWithContentRect:frame
-        styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
-        backing:NSBackingStoreBuffered defer:NO];
-    overlay.opaque = NO;
-    overlay.backgroundColor = NSColor.clearColor;
-    overlay.hasShadow = NO;
-    overlay.ignoresMouseEvents = YES;
-    overlay.hidesOnDeactivate = NO;
-    overlay.animationBehavior = NSWindowAnimationBehaviorNone;
-    overlay.level = CGWindowLevelForKey(kCGDraggingWindowLevelKey);
-    NSImageView *ghost = [[NSImageView alloc] initWithFrame:imageFrame];
-    ghost.image = image;
-    ghost.imageScaling = NSImageScaleNone;
-    ghost.wantsLayer = YES;
-    [overlay.contentView addSubview:ghost];
-    return overlay;
+    return (__bridge_transfer NSPanel *)broder_tab_overlay_create(frame, (__bridge void *)image, imageFrame);
 }
-
 static void closeTabDragOverlay(NSPanel *overlay) {
-    [overlay.parentWindow removeChildWindow:overlay];
-    [overlay orderOut:nil];
+    broder_tab_overlay_hide((__bridge void *)overlay);
 }
 
 @implementation BroderTabButton
@@ -126,94 +102,6 @@ static void closeTabDragOverlay(NSPanel *overlay) {
         finish(snapshot);
     }
 }
-- (void)hideHoverPreview {
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showHoverPreview) object:nil];
-    closeTabDragOverlay(self.hoverOverlay);
-    self.hoverOverlay = nil;
-}
-- (void)showHoverPreview {
-    if (!self.window.visible || !NSApp.active || self.dragImage || !self.contentsPreview) return;
-    NSRect tab = [self.window convertRectToScreen:[self convertRect:self.bounds toView:nil]];
-    NSRect frame = NSMakeRect(NSMinX(tab), NSMinY(tab) - 226, 320, 220);
-    NSRect screen = self.window.screen.visibleFrame;
-    frame.origin.x = MIN(MAX(frame.origin.x, NSMinX(screen)), NSMaxX(screen) - frame.size.width);
-    frame.origin.y = MAX(frame.origin.y, NSMinY(screen));
-    self.hoverOverlay = tabDragOverlay(frame, self.contentsPreview, NSMakeRect(0, 0, 320, 220));
-    self.hoverOverlay.level = NSFloatingWindowLevel;
-    self.hoverOverlay.hasShadow = YES;
-    [self.window addChildWindow:self.hoverOverlay ordered:NSWindowAbove];
-    [self.hoverOverlay orderFront:nil];
-}
-- (void)mouseEntered:(NSEvent *)event {
-    if (self.dragImage) return;
-    [self prepareContentsPreview];
-    [self performSelector:@selector(showHoverPreview) withObject:nil afterDelay:0.35];
-}
-- (void)mouseExited:(NSEvent *)event { [self hideHoverPreview]; }
-- (void)updateTrackingAreas {
-    [super updateTrackingAreas];
-    if (self.previewTracking) [self removeTrackingArea:self.previewTracking];
-    self.previewTracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
-        options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect owner:self userInfo:nil];
-    [self addTrackingArea:self.previewTracking];
-    if (!self.window.visible) [self hideHoverPreview];
-}
-- (void)viewWillMoveToWindow:(NSWindow *)window {
-    if (window != self.window) [self hideHoverPreview];
-    [super viewWillMoveToWindow:window];
-}
-- (void)mouseDown:(NSEvent *)event {
-    [self hideHoverPreview];
-    if (!self.strip || !self.enabled || (event.modifierFlags & NSEventModifierFlagControl)) {
-        [super mouseDown:event];
-        return;
-    }
-    // Defer the click until release: selecting a selected tab opens the address
-    // palette, which must never happen merely because the user started a drag.
-    __attribute__((objc_precise_lifetime)) BroderTabButton *keep = self;
-    while (self.window) {
-        NSEvent *next = [self.window nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp];
-        if (!next) return;
-        NSPoint point = [self convertPoint:next.locationInWindow fromView:nil];
-        if (next.type == NSEventTypeLeftMouseUp) {
-            if (NSPointInRect(point, self.visibleRect)) [self performClick:nil];
-            return;
-        }
-        if (hypot(next.locationInWindow.x - event.locationInWindow.x,
-                  next.locationInWindow.y - event.locationInWindow.y) < 5) continue;
-        NSView *cell = self.superview;
-        // Restore the favicon for the tab-shaped drag image instead of its hover X.
-        [cell mouseExited:next];
-        NSBitmapImageRep *rep = [cell bitmapImageRepForCachingDisplayInRect:cell.bounds];
-        [cell cacheDisplayInRect:cell.bounds toBitmapImageRep:rep];
-        NSImage *image = [[NSImage alloc] initWithSize:cell.bounds.size];
-        [image addRepresentation:rep];
-        NSPasteboardItem *payload = [NSPasteboardItem new];
-        [payload setString:self.tabIdentifier forType:tabType];
-        NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:payload];
-        [item setDraggingFrame:[self convertRect:cell.bounds fromView:cell] contents:image];
-        NSRect start = [self.window convertRectToScreen:[cell convertRect:cell.bounds toView:nil]];
-        NSPoint pointer = [self.window convertPointToScreen:next.locationInWindow];
-        self.dragFrame = start;
-        self.dragGrabOffset = NSMakePoint(pointer.x - start.origin.x, pointer.y - start.origin.y);
-        broder_tab_drag_begin((__bridge void *)self.strip, (__bridge void *)self.tabIdentifier);
-        self.draggedCell = cell;
-        self.dragImage = image;
-        self.dragTabImage = image;
-        self.dragShowingContents = NO;
-        self.dragContentsAllowed = [self.previewContent isKindOfClass:WKWebView.class];
-        if (self.dragContentsAllowed) [self prepareContentsPreview];
-        NSDraggingSession *session = [keep beginDraggingSessionWithItems:@[item] event:next source:keep];
-        // Own the return animation: AppKit's cached starting frame can differ
-        // from the restored cell after scrolling or a sticky-tab layout change.
-        session.animatesToStartingPositionsOnCancelOrFail = NO;
-        return;
-    }
-}
-- (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
-    return context == NSDraggingContextWithinApplication ? NSDragOperationMove : NSDragOperationNone;
-}
-- (BOOL)ignoreModifierKeysForDraggingSession:(NSDraggingSession *)session { return YES; }
 - (void)draggingSession:(NSDraggingSession *)session willBeginAtPoint:(NSPoint)point {
     if (session) point = session.draggingLocation;
     // Snapshot first, then hide the whole cell for the session, including while
@@ -241,36 +129,6 @@ static void closeTabDragOverlay(NSPanel *overlay) {
         // hide the ghost or stop the drag session.
         [self.dragOverlay orderFront:nil];
     }
-}
-- (void)setContentsDragPreview:(BOOL)contents {
-    contents = contents && self.dragContentsAllowed;
-    if (!self.dragImage || self.dragShowingContents == contents) return;
-    if (contents && !self.contentsPreview) [self prepareContentsPreview];
-    self.dragShowingContents = contents;
-    self.dragImage = contents ? self.contentsPreview : self.dragTabImage;
-    NSSize size = self.dragImage.size;
-    NSPoint grab = contents ? NSMakePoint(size.width / 2, size.height - 15) : self.dragGrabOffset;
-    self.dragFrame = NSMakeRect(self.dragPointer.x - grab.x, self.dragPointer.y - grab.y, size.width, size.height);
-    // A deliberate image change, with no system scaling or shrink animation.
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    [self.dragOverlay setFrame:self.dragFrame display:NO];
-    NSImageView *ghost = self.dragOverlay.contentView.subviews.firstObject;
-    ghost.frame = NSMakeRect(0, 0, size.width, size.height);
-    ghost.image = self.dragImage;
-    [CATransaction commit];
-}
-- (void)draggingSession:(NSDraggingSession *)session movedToPoint:(NSPoint)point {
-    if (!self.dragImage) return;
-    if (session) point = session.draggingLocation;
-    self.dragPointer = point;
-    [self setContentsDragPreview:tabStripAtPoint(point) == nil];
-    NSPoint grab = self.dragShowingContents ? NSMakePoint(self.dragImage.size.width / 2, self.dragImage.size.height - 15) : self.dragGrabOffset;
-    self.dragFrame = NSMakeRect(point.x - grab.x, point.y - grab.y,
-        self.dragImage.size.width, self.dragImage.size.height);
-    // Move only the origin. Crossing a destination never resizes the preview.
-    [self.dragOverlay setFrameOrigin:self.dragFrame.origin];
-    broder_tab_drag_source_moved((__bridge void *)self.strip, (__bridge void *)self.tabIdentifier, point.x, point.y);
 }
 - (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)point operation:(NSDragOperation)operation {
     if (session) point = session.draggingLocation;
@@ -336,20 +194,8 @@ static void closeTabDragOverlay(NSPanel *overlay) {
 }
 @end
 
-// Read NSURL objects rather than text paths so spaces, Unicode, # and % retain
-// filesystem meaning. Never treat arbitrary pasteboard text as a file or URL.
 static NSArray<NSURL *> *readFiles(NSPasteboard *pasteboard) {
-    NSArray *urls = [pasteboard readObjectsForClasses:@[NSURL.class]
-        options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
-    NSMutableArray *files = [NSMutableArray array];
-    for (NSURL *url in urls) {
-        NSNumber *regular = nil;
-        if (url.isFileURL && [url getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil]
-            && regular.boolValue && [NSFileManager.defaultManager isReadableFileAtPath:url.path]) {
-            [files addObject:url];
-        }
-    }
-    return files;
+    return (__bridge NSArray *)broder_tab_drag_read_files((__bridge void *)pasteboard);
 }
 
 static NSImage *fileTabImage(NSURL *url) {
@@ -379,70 +225,9 @@ static NSImage *fileTabImage(NSURL *url) {
         self.insertion.zPosition = 1000;
         self.insertion.hidden = YES;
         [self.layer addSublayer:self.insertion];
-        if (!tabStrips) tabStrips = [NSHashTable weakObjectsHashTable];
-        [tabStrips addObject:self];
+        broder_tab_strip_register((__bridge void *)self);
     }
     return self;
-}
-- (NSString *)sourceTab:(id<NSDraggingInfo>)sender {
-    id source = sender.draggingSource;
-    if (![source isKindOfClass:BroderTabButton.class]) return nil;
-    BroderTabButton *button = source;
-    NSString *identifier = [sender.draggingPasteboard stringForType:tabType];
-    return [button.tabIdentifier isEqualToString:identifier] && broder_tab_drag_accept((__bridge void *)self,
-        (__bridge void *)button.strip, (__bridge void *)identifier) ? identifier : nil;
-}
-- (NSDragOperation)operation:(id<NSDraggingInfo>)sender {
-    // A tab from another window must not fall through to file handling.
-    if ([sender.draggingPasteboard.types containsObject:tabType]) {
-        return [self sourceTab:sender] && (sender.draggingSourceOperationMask & NSDragOperationMove)
-            ? NSDragOperationMove : NSDragOperationNone;
-    }
-    if (!(sender.draggingSourceOperationMask & NSDragOperationCopy)) return NSDragOperationNone;
-    NSUInteger count = readFiles(sender.draggingPasteboard).count;
-    if (count) sender.numberOfValidItemsForDrop = count;
-    return count ? NSDragOperationCopy : NSDragOperationNone;
-}
-- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender { return [self draggingUpdated:sender]; }
-- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
-    NSDragOperation operation = [self operation:sender];
-    if (!operation) { [self clearDrag]; return operation; }
-    broder_tab_drag_hover((__bridge void *)self, (__bridge void *)[self sourceTab:sender],
-        [self convertPoint:sender.draggingLocation fromView:nil].x, true);
-    if (operation == NSDragOperationMove) [(BroderTabButton *)sender.draggingSource setContentsDragPreview:NO];
-    return operation;
-}
-- (BOOL)wantsPeriodicDraggingUpdates { return YES; }
-- (void)clearDrag {
-    self.insertion.hidden = YES;
-    broder_tab_drag_exit((__bridge void *)self);
-}
-- (void)draggingExited:(id<NSDraggingInfo>)sender {
-    [self clearDrag];
-    if ([sender.draggingSource isKindOfClass:BroderTabButton.class])
-        [(BroderTabButton *)sender.draggingSource setContentsDragPreview:YES];
-}
-- (void)draggingEnded:(id<NSDraggingInfo>)sender { [self clearDrag]; }
-- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender {
-    NSDragOperation operation = [self operation:sender];
-    sender.animatesToDestination = NO;
-    return operation != NSDragOperationNone;
-}
-- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
-    NSDragOperation operation = [self operation:sender];
-    if (!operation) { [self clearDrag]; return NO; }
-    broder_tab_drag_hover((__bridge void *)self, (__bridge void *)[self sourceTab:sender],
-        [self convertPoint:sender.draggingLocation fromView:nil].x, false);
-    BOOL result = broder_tab_drag_drop((__bridge void *)self, (__bridge void *)[self sourceTab:sender],
-        operation == NSDragOperationCopy ? (__bridge void *)readFiles(sender.draggingPasteboard) : NULL);
-    if (result && operation == NSDragOperationMove) {
-        BroderTabButton *source = sender.draggingSource;
-        source.strip = self;
-        source.draggedCell = (__bridge NSView *)broder_tab_drag_cell((__bridge void *)self, (__bridge void *)source.tabIdentifier);
-        source.draggedCell.hidden = YES;
-    }
-    [self clearDrag];
-    return result;
 }
 - (void)updateDraggingItemsForDrag:(id<NSDraggingInfo>)sender {
     if ([self operation:sender] != NSDragOperationCopy) return;
@@ -459,49 +244,3 @@ static NSImage *fileTabImage(NSURL *url) {
         }];
 }
 @end
-
-void broder_tab_drag_bind(void *button, void *strip, void *identifier, void *content, void *title) {
-    BroderTabButton *source = (__bridge BroderTabButton *)button;
-    source.strip = (__bridge BroderTabStrip *)strip;
-    source.tabIdentifier = (__bridge NSString *)identifier;
-    NSView *view = (__bridge NSView *)content;
-    NSString *label = (__bridge NSString *)title;
-    if (source.previewContent != view || ![source.previewTitle isEqualToString:label]) {
-        source.previewGeneration++;
-        source.contentsPreview = nil;
-        source.previewReady = NO;
-        source.previewContent = view;
-        source.previewTitle = label;
-    }
-}
-void broder_tab_drag_indicator(void *strip, double x, bool visible) {
-    BroderTabStrip *view = (__bridge BroderTabStrip *)strip;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    view.insertion.backgroundColor = NSColor.controlAccentColor.CGColor;
-    view.insertion.frame = CGRectMake(x - 1.5, 4, 3, 32);
-    view.insertion.hidden = !visible;
-    [CATransaction commit];
-}
-
-void broder_tab_drag_move(void *value, double x, bool animate) {
-    NSView *view = (__bridge NSView *)value;
-    CALayer *layer = view.layer;
-    // Retarget from the displayed position when the pointer changes direction
-    // before the previous move finishes. Model frames stay accurate for layout.
-    CALayer *presentation = [layer animationForKey:@"broder.tab-reorder"] ? layer.presentationLayer : nil;
-    CGPoint start = presentation ? presentation.position : layer.position;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    [view setFrameOrigin:NSMakePoint(x, 5)];
-    [layer removeAnimationForKey:@"broder.tab-reorder"];
-    if (animate && !view.hidden && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
-        CABasicAnimation *move = [CABasicAnimation animationWithKeyPath:@"position"];
-        move.fromValue = [NSValue valueWithPoint:start];
-        move.toValue = [NSValue valueWithPoint:layer.position];
-        move.duration = 0.20;
-        move.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.2 :0.8 :0.2 :1.0];
-        [layer addAnimation:move forKey:@"broder.tab-reorder"];
-    }
-    [CATransaction commit];
-}

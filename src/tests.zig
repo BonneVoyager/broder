@@ -1,6 +1,7 @@
 test {
     _ = @import("objc.zig");
     _ = @import("ui_tests.zig");
+    _ = @import("tab_hover_tests.zig");
     _ = @import("address.zig");
     _ = @import("database.zig");
     _ = @import("store.zig");

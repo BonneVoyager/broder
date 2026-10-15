@@ -51,17 +51,30 @@ arrow selection, Cmd+L/T/W, preserved view identities, and settings scroll
 position. WebKit still loads local HTML, evaluates JavaScript, and fetches
 favicon fixtures through the production URL session.
 
+The long-address regression opens a URL several times wider than the input with
+Cmd+L at normal and narrow window sizes. It checks the native insertion point's layout
+against the input bounds after every left/right arrow, endpoint shortcut, and
+edit at either end. It also verifies horizontal scrolling and the exact edited
+text. The test never scrolls the editor itself. Bounded polling waits for native
+scroll animation and layout instead of using fixed sleeps.
+
 Context-menu checks call the registered WebKit delegate with native menus and
 hit-test fixtures. They verify the two link actions, retained URL/owning tab,
 native editing and Inspect Element item identity, and Back/Forward ordering and
-enabled states. Temporary local pages exercise actual back/forward navigation.
-The larger new-tab icon is also clicked through its real native button.
+enabled states. Image, video, and audio fixtures check visible, enabled URL-copy
+items on standalone and linked media, exact copied URLs after another hit/tab
+selection, and preserved native items. Copy dispatch uses a private pasteboard
+without changing the user's clipboard. Temporary local pages exercise actual
+back/forward navigation. The larger new-tab icon is also clicked through its real
+native button.
 
 The Develop-menu shortcut loads and connects WebKit's real inspector frontend.
 A test-only guard on its native window suppresses presentation; the test refuses
 to open the inspector unless that guard is installed. It checks a separate
 inspector window, unchanged page viewport and JavaScript time origin, closure
-on tab disposal, and continued desktop isolation.
+on tab disposal, and continued desktop isolation. The real inspector frontend
+opens a resource through its native host callback into a Broder window; additional
+checks verify that a moved private tab's inspector keeps its browsing session.
 
 Modifier-dependent actions read `NSApp.currentEvent.modifierFlags`, not the
 physical keyboard's global state. A modifier held while using another app does
@@ -169,6 +182,16 @@ in the temporary database; a separate disk-profile test reopens the disk file
 and verifies that private records did not reach its tables.
 
 Downloads use the loopback `browser-server.py` fixture and a temporary directory.
+The attachment fixture serves renderable text with `Content-Disposition:
+attachment`. Real page JavaScript exercises attachment links, `<a download>`,
+generated blob/data URLs, and `fetch()` followed by a blob download. Checks verify
+exact saved bytes, unchanged source pages, and opening/focusing one Downloads
+tab in regular and private windows. Slow downloads update existing native
+progress controls and byte labels without replacing the page. Process-local
+clicks exercise Cancel, Retry, and Clear Finished in the manager.
+Context-menu regression checks deliver real image transfers through WebKit's
+separate registered download callback, checking saved image bytes, filename
+collisions, and opening/refocusing Downloads in regular and private windows.
 The tests check actual saved contents, completion routing, retry through a
 nonpersistent WebView, and preservation of saved files after private closure.
 Additional lifecycle tests deliver cancellation/retry callbacks after their

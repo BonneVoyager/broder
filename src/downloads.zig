@@ -28,6 +28,7 @@ pub const Manager = struct {
     delegate: Id,
     items: std.ArrayList(*Item) = .empty,
     changed: ?*const fn () void = null,
+    progress_changed: ?*const fn () void = null,
     pub fn deinit(self: *Manager) void {
         for (self.items.items) |item| {
             item.stopObserving();
@@ -53,7 +54,8 @@ pub const Manager = struct {
             o.release(item.download);
             alloc.destroy(item);
         }
-        try self.db.execute("INSERT INTO downloads(id,source,name,status,started_at) VALUES (?,?,?,'downloading',?)", &.{ value(item.id), if (source == null) .null else .{ .text = a.absolute(source) }, value(o.send(source, "lastPathComponent", Id, .{})), .{ .real = model.now() } });
+        const name = o.send(source, "lastPathComponent", Id, .{});
+        try self.db.execute("INSERT INTO downloads(id,source,name,status,started_at) VALUES (?,?,?,'downloading',?)", &.{ value(item.id), if (source == null) .null else .{ .text = a.absolute(source) }, value(if (o.text(name).len == 0) o.string("Download") else name), .{ .real = model.now() } });
         try self.items.append(alloc, item);
         o.send(download, "setDelegate:", void, .{self.delegate});
         item.observe();
@@ -80,12 +82,15 @@ pub const Manager = struct {
         const base = o.send(filename, "stringByDeletingPathExtension", Id, .{});
         const ext = o.send(filename, "pathExtension", Id, .{});
         const manager = o.send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+        const directory_url = self.directory();
+        var directory_error: Id = null;
+        if (!o.send(manager, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory_url, true, @as(Id, null), &directory_error })) return error.DownloadDirectoryUnavailable;
         var chosen: Id = null;
         var counter: usize = 0;
         while (counter < 100000) : (counter += 1) {
             var buffer: [4096]u8 = undefined;
             const candidate = if (counter == 0) filename else o.string(try std.fmt.bufPrint(&buffer, "{s} ({d}){s}{s}", .{ o.text(base), counter, if (o.text(ext).len == 0) "" else ".", o.text(ext) }));
-            const url = o.send(self.directory(), "URLByAppendingPathComponent:", Id, .{candidate});
+            const url = o.send(directory_url, "URLByAppendingPathComponent:", Id, .{candidate});
             const exists = o.send(manager, "fileExistsAtPath:", bool, .{o.send(url, "path", Id, .{})});
             const reserved = try self.db.scalar("SELECT count(*) FROM downloads WHERE destination=? AND status='downloading'", &.{.{ .text = a.absolute(url) }});
             if (!exists and reserved == 0) {
@@ -141,6 +146,7 @@ pub const Manager = struct {
         try self.items.append(alloc, item);
         errdefer _ = self.items.pop();
         try self.db.execute("UPDATE downloads SET status='downloading',error=NULL WHERE id=?", &.{value(item.id)});
+        self.notify();
         // WebKit can resume from the blob alone; NSURLRequest rejects a nil URL.
         const request = if (source != null) o.send(o.cls("NSURLRequest"), "requestWithURL:", Id, .{source}) else null;
         broder_download_start(web, request, resume_data, item, retried);
@@ -208,6 +214,7 @@ const Item = struct {
         const fraction: sql.Value = .{ .real = o.send(progress, "fractionCompleted", f64, .{}) };
         // KVO dependent keys can deliver the same snapshot more than once.
         try manager.db.execute("UPDATE downloads SET received_bytes=?,total_bytes=?,fraction=? WHERE id=? AND status='downloading' AND (received_bytes IS NOT ? OR total_bytes IS NOT ? OR fraction IS NOT ?)", &.{ received, total, fraction, value(self.id), received, total, fraction });
+        if (manager.progress_changed) |callback| callback();
     }
     fn progressChanged(raw: ?*anyopaque, _: Id, _: c_uint) callconv(.c) void {
         std.debug.assert(o.send(o.cls("NSThread"), "isMainThread", bool, .{}));

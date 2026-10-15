@@ -13,6 +13,12 @@ pub extern "c" fn sel_registerName([*:0]const u8) Sel;
 extern "c" fn objc_msgSend() void;
 extern "c" fn objc_msgSend_stret() void;
 extern "c" fn objc_msgSendSuper() void;
+pub fn superVoidNoArgs(target: Id, class: [*:0]const u8, selector: [*:0]const u8) void {
+    const Super = extern struct { object: Id, superclass: Id };
+    var info = Super{ .object = target, .superclass = cls(class) };
+    const f: *const fn (*Super, Sel) callconv(.c) void = @ptrCast(&objc_msgSendSuper);
+    f(&info, sel(selector));
+}
 pub fn superVoid(target: Id, class: [*:0]const u8, selector: [*:0]const u8, argument: Id) void {
     const Super = extern struct { object: Id, superclass: Id };
     var info = Super{ .object = target, .superclass = cls(class) };

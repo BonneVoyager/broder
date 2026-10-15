@@ -135,6 +135,7 @@ const SettingsControls = struct {
     hint: ui.Label,
 };
 const Window = struct {
+    const DownloadProgress = struct { id: Id, progress: ui.Progress, label: ui.Label };
     const Mode = enum { regular, private };
     mode: Mode = .regular,
     // Window objects remain registered until application shutdown. The owner may
@@ -159,6 +160,7 @@ const Window = struct {
     tab_drop_slot: usize = 0,
     strip_fades: tab_strip.Fades,
     new_tab_button: ?ui.Button = null,
+    download_progress: std.ArrayList(DownloadProgress) = .empty,
     content: Id,
     native_page: Id = null,
     native_scroll: ?ui.Scroll = null,
@@ -332,6 +334,7 @@ const Window = struct {
                 self.native_page = null;
                 self.native_scroll = null;
                 self.settings_controls = null;
+                self.clearDownloadProgress();
             }
             o.release(self.rendered_tab);
             self.rendered_tab = o.retain(id);
@@ -766,6 +769,7 @@ const Window = struct {
         broder_find(self.web(), query, backwards, self, findDone);
     }
     fn renderNative(self: *Window, kind: model.Kind) !void {
+        self.clearDownloadProgress();
         self.native_scroll = null;
         self.settings_controls = null;
         const page = native_ui.view("BroderView", native_ui.bounds(self.content));
@@ -802,10 +806,10 @@ const Window = struct {
                 _ = ui.label(v(doc), .{ .text = rows.text(1), .frame = o.rect(72, y + 18, width - 340, 24), .font_size = 14, .color = .primary });
                 const status = if (rows.isNull(4)) rows.text(2) else rows.text(4);
                 if (downloading) {
-                    _ = ui.progress(v(doc), .{ .frame = o.rect(72, y + 48, width - 300, 12), .indeterminate = rows.integer(7) <= 0, .fraction = rows.real(8) });
-                    const received = send(o.cls("NSByteCountFormatter"), "stringFromByteCount:countStyle:", Id, .{ rows.integer(6), @as(isize, 0) });
-                    _ = ui.label(v(doc), .{ .text = o.text(received), .frame = o.rect(72, y + @as(f64, 60), width - 300, 18), .font_size = 12, .color = .secondary });
-                } else _ = ui.label(v(doc), .{ .text = status, .frame = o.rect(72, y + 44, width - 300, 20), .font_size = 12, .color = .secondary });
+                    const progress = ui.progress(v(doc), .{ .frame = o.rect(72, y + 48, width - 300, 12), .indeterminate = rows.integer(7) <= 0, .fraction = rows.real(8) });
+                    const label = ui.label(v(doc), .{ .text = o.text(downloadBytes(rows.integer(6), rows.integer(7))), .frame = o.rect(72, y + @as(f64, 60), width - 300, 18), .font_size = 12, .color = .secondary });
+                    try self.download_progress.append(alloc, .{ .id = o.retain(str(rows.text(0))), .progress = progress, .label = label });
+                } else _ = ui.label(v(doc), .{ .text = if (completed) "Completed" else if (std.mem.eql(u8, status, "cancelled")) "Cancelled" else if (std.mem.eql(u8, status, "interrupted")) "Interrupted" else status, .frame = o.rect(72, y + 44, width - 300, 20), .font_size = 12, .color = .secondary });
                 _ = ui.label(v(doc), .{ .text = o.text(send(a.url(rows.text(5)), "host", Id, .{})), .frame = o.rect(72, y + 80, width - 300, 18), .font_size = 12, .color = .secondary });
                 if (downloading) {
                     _ = self.ui_scope.button(v(doc), .{ .title = "Cancel", .frame = o.rect(width - 110, y + 36, 86, 28), .tag = 0, .on_click = ui.onClick(self, cancelDownload), .identifier = rows.text(0) });
@@ -828,6 +832,20 @@ const Window = struct {
             }
             native_ui.frame(doc, o.rect(0, 0, width, y));
         } else if (kind == .settings) try self.renderSettings(page, left, width);
+    }
+    fn clearDownloadProgress(self: *Window) void {
+        for (self.download_progress.items) |row| o.release(row.id);
+        self.download_progress.clearRetainingCapacity();
+    }
+    fn updateDownloadProgress(self: *Window) !void {
+        const rows = try self.store.db.query("SELECT id,received_bytes,total_bytes,fraction FROM downloads WHERE status='downloading'", &.{});
+        defer rows.deinit();
+        while (try rows.next()) for (self.download_progress.items) |row| {
+            if (!eqText(row.id, rows.text(0))) continue;
+            send(ui.native.id(row.progress), "setIndeterminate:", void, .{rows.integer(2) <= 0});
+            row.progress.setFraction(rows.real(3));
+            row.label.setText(o.text(downloadBytes(rows.integer(1), rows.integer(2))));
+        };
     }
     fn renderHistory(self: *Window, query: []const u8) !void {
         native_ui.clear(self.history_list);
@@ -1134,6 +1152,7 @@ fn load(w: *Window, tab: *Tab, url: Id) !void {
         w.native_page = null;
         w.native_scroll = null;
         w.settings_controls = null;
+        w.clearDownloadProgress();
     }
 }
 fn makeWindow(existing: Id, url: Id) !*Window {
@@ -1212,7 +1231,7 @@ fn makeWindowModeAt(existing: Id, url: Id, create_initial: bool, mode: Window.Mo
         w.storage_owner = owner orelse w;
         if (owner == null) {
             w.website_data = o.retain(send(o.cls("WKWebsiteDataStore"), "nonPersistentDataStore", Id, .{}));
-            w.owned_downloads = .{ .db = db, .delegate = delegate, .changed = downloadsChanged };
+            w.owned_downloads = .{ .db = db, .delegate = delegate, .changed = downloadsChanged, .progress_changed = downloadsProgressChanged };
         }
     }
     if (is_private) {
@@ -1994,7 +2013,11 @@ fn responsePolicy(_: Id, _: o.Sel, web: Id, response: Id, handler: Id) callconv(
         }
         return;
     }
-    broder_policy(handler, if (can_show) 1 else 2);
+    const resource = send(response, "response", Id, .{});
+    const disposition = if (send(resource, "respondsToSelector:", bool, .{o.sel("valueForHTTPHeaderField:")})) o.text(send(resource, "valueForHTTPHeaderField:", Id, .{str("Content-Disposition")})) else "";
+    var parts = std.mem.splitScalar(u8, disposition, ';');
+    const attachment = std.ascii.eqlIgnoreCase(std.mem.trim(u8, parts.first(), " \t"), "attachment");
+    broder_policy(handler, if (can_show and !attachment) 1 else 2);
 }
 fn managerForDownload(download: Id) ?*downloads.Manager {
     for (windows.items) |w| {
@@ -2016,7 +2039,13 @@ fn becameDownload(_: Id, _: o.Sel, web: Id, _: Id, download: Id) callconv(.c) vo
     manager.accept(download) catch |e| {
         downloads.discard(download);
         report(e);
+        return;
     };
+    perform(found.window, .downloads) catch |e| report(e);
+    presentWindow(found.window.native);
+}
+fn contextMenuDownload(_: Id, _: o.Sel, web: Id, download: Id) callconv(.c) void {
+    becameDownload(null, o.sel("_webView:contextMenuDidCreateDownload:"), web, null, download);
 }
 extern "c" fn broder_destination(Id, Id) void;
 fn downloadDestination(_: Id, _: o.Sel, download: Id, _: Id, name: Id, handler: Id) callconv(.c) void {
@@ -2083,6 +2112,19 @@ fn revealDownload(w: *Window, sender: ui.Button) void {
     const db = w.store.db;
     const target = db.string("SELECT destination FROM downloads WHERE id=?", &.{value(str(sender.identifier()))}) catch return;
     if (target != null) send(send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{}), "activateFileViewerSelectingURLs:", void, .{send(o.cls("NSArray"), "arrayWithObject:", Id, .{a.url(o.text(target))})});
+}
+fn downloadBytes(received: i64, total: i64) Id {
+    const received_text = send(o.cls("NSByteCountFormatter"), "stringFromByteCount:countStyle:", Id, .{ @as(i64, @max(0, received)), @as(isize, 0) });
+    if (total <= 0) return received_text;
+    const total_text = send(o.cls("NSByteCountFormatter"), "stringFromByteCount:countStyle:", Id, .{ total, @as(isize, 0) });
+    var buffer: [256]u8 = undefined;
+    return str(std.fmt.bufPrint(&buffer, "{s} of {s}", .{ o.text(received_text), o.text(total_text) }) catch "Downloading…");
+}
+fn downloadsProgressChanged() void {
+    for (windows.items) |w| {
+        if (w.closed or w.native_page == null) continue;
+        if (w.selected()) |tab| if (tab.kind == .downloads) w.updateDownloadProgress() catch |e| report(e);
+    }
 }
 fn downloadsChanged() void {
     refreshNative(.downloads);
@@ -2479,6 +2521,8 @@ fn closeWindow(w: *Window) void {
     if (!terminating or w.mode == .private) w.store.db.execute("DELETE FROM windows WHERE id=?", &.{value(w.store.window)}) catch |e| report(e);
     native_ui.clear(w.content);
     w.native_page = null;
+    w.clearDownloadProgress();
+    w.download_progress.deinit(alloc);
     w.releaseStorage();
 }
 fn shouldTerminate(_: Id, _: o.Sel, _: Id) callconv(.c) usize {
@@ -2537,7 +2581,7 @@ fn start() !void {
     const db = database.?;
     blocker = .{ .db = db, .changed = blockerChanged };
     try blocker.?.restore();
-    download_manager = .{ .db = db, .delegate = delegate, .changed = downloadsChanged };
+    download_manager = .{ .db = db, .delegate = delegate, .changed = downloadsChanged, .progress_changed = downloadsProgressChanged };
     try download_manager.?.restore();
     const rows = try db.query("SELECT id FROM windows ORDER BY position", &.{});
     defer rows.deinit();
@@ -2566,6 +2610,8 @@ fn start() !void {
 }
 pub fn register() void {
     ui.register();
+    @import("tab_drag.zig").register();
+    @import("tab_hover.zig").register();
     const view = o.cls("BroderView");
     const root = o.objc_allocateClassPair(view, "BroderRoot", 0);
     o.method(root, "resizeSubviewsWithOldSize:", &rootResize, "v@:{CGSize=dd}");
@@ -2588,6 +2634,7 @@ pub fn register() void {
     o.method(d, "windowDidBecomeKey:", &activated, "v@:@");
     o.method(d, "application:openURLs:", &openURLs, "v@:@@");
     o.method(d, "_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:", &contextMenu, "v@:@@@@@?");
+    o.method(d, "_webView:contextMenuDidCreateDownload:", &contextMenuDownload, "v@:@@");
     o.method(d, "_webView:dragDestinationActionMaskForDraggingInfo:", &webDragActions, "Q@:@@");
     o.method(d, "webViewDidClose:", &webClosed, "v@:@");
     o.method(d, "openLinkTab:", &openLinkTab, "v@:@");
@@ -2673,6 +2720,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try std.testing.expectEqual(@as(f64, 750), native_ui.bounds(w.surface).size.width);
     const original = w.selected().?.web;
     w.dismissPalette();
+    try testLongPaletteAddress(w);
     try w.presentPalette(true, false);
     try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
     ui.native.textField(w.input).setText("example.test");
@@ -2912,6 +2960,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try testMetadataObservations();
     try testTabSyncFailureCleanup();
     try testAttachmentEvents();
+    try testDownloadInitiation();
     try testDownloadProgressEvents();
     try testPrivateWindows(w);
     try testTabSelectionPreviews();
@@ -2920,6 +2969,95 @@ test "AppKit window palette and live WebKit tab identity" {
 
 extern "c" fn CGColorGetAlpha(Id) f64;
 extern "c" fn broder_test_layer_alpha(Id, f64) f64;
+
+// Inspect the native caret without scrolling it from the test: only key events
+// may move the viewport. A correct selectedRange alone misses this regression.
+extern "c" fn broder_test_caret_rect(Id) o.Rect;
+fn expectPaletteCaret(w: *Window, location: usize) !f64 {
+    send(w.native, "displayIfNeeded", void, .{});
+    const editor = send(w.input, "currentEditor", Id, .{});
+    try std.testing.expect(editor != null);
+    const range = send(editor, "selectedRange", o.Range, .{});
+    try std.testing.expectEqual(o.Range{ .location = location, .length = 0 }, range);
+    const visible = native_ui.bounds(w.input);
+    // AppKit's borderless field editor extends a few points past the cell.
+    const tolerance: f64 = 3;
+    var caret = broder_test_caret_rect(w.input);
+    const deadline = model.now() + 2;
+    while ((caret.size.height <= 0 or caret.origin.x < visible.origin.x - tolerance or caret.origin.x > visible.origin.x + visible.size.width + tolerance) and model.now() < deadline) {
+        pump();
+        send(w.native, "displayIfNeeded", void, .{});
+        caret = broder_test_caret_rect(w.input);
+    }
+    try std.testing.expect(caret.size.height > 0);
+    try std.testing.expect(caret.origin.x >= visible.origin.x - tolerance);
+    try std.testing.expect(caret.origin.x + caret.size.width <= visible.origin.x + visible.size.width + tolerance);
+    try std.testing.expect(caret.origin.y >= visible.origin.y - 1);
+    try std.testing.expect(caret.origin.y + caret.size.height <= visible.origin.y + visible.size.height + 1);
+    return send(editor, "visibleRect", o.Rect, .{}).origin.x;
+}
+
+fn testLongPaletteAddress(w: *Window) !void {
+    const tab = w.selected().?;
+    const saved_url = tab.url;
+    const saved_size = native_ui.bounds(w.root).size;
+    // Seed the selected tab's address without DNS or asynchronous navigation.
+    // Cmd+L still takes its production menu, prefill and field-editor path.
+    const segment = "long-unbroken-address-segment-0123456789";
+    const path = segment ++ segment ++ segment ++ segment ++ segment ++ segment ++ segment ++ segment;
+    const address = "https://example.test/" ++ path ++ "?query=tail";
+    tab.url = o.retain(str(address));
+    defer {
+        w.dismissPalette();
+        o.release(tab.url);
+        tab.url = saved_url;
+        send(w.native, "setContentSize:", void, .{saved_size});
+        w.layout();
+    }
+    for ([_]f64{ 1180, 680 }) |width| {
+        send(w.native, "setContentSize:", void, .{o.Size{ .width = width, .height = 800 }});
+        w.layout();
+        try std.testing.expect(broder_test_key(w.native, "l", command, 37));
+        try std.testing.expect(w.input != null and !w.store.new_tab);
+        try std.testing.expectEqualStrings(address, ui.native.textField(w.input).text());
+        const input = w.input;
+        const editor = send(input, "currentEditor", Id, .{});
+        try std.testing.expectEqual(o.Range{ .location = 0, .length = address.len }, send(editor, "selectedRange", o.Range, .{}));
+        // Cmd+Right collapses the initial select-all to the URL's end.
+        try std.testing.expect(broder_test_key(w.native, "\u{f703}", command, 124));
+        const end_scroll = try expectPaletteCaret(w, address.len);
+        try std.testing.expect(end_scroll > 0);
+        try std.testing.expect(broder_test_key(w.native, "Z", 0, 6));
+        _ = try expectPaletteCaret(w, address.len + 1);
+        try std.testing.expectEqualStrings(address ++ "Z", ui.native.textField(w.input).text());
+        try std.testing.expect(broder_test_key(w.native, "\u{7f}", 0, 51));
+        _ = try expectPaletteCaret(w, address.len);
+        try std.testing.expectEqualStrings(address, ui.native.textField(w.input).text());
+        // Walk across several viewport widths in both directions. Checking each
+        // step catches a stale viewport even when endpoint shortcuts work.
+        var location: usize = address.len;
+        while (location > 0) {
+            try std.testing.expect(broder_test_key(w.native, "\u{f702}", 0, 123));
+            location -= 1;
+            _ = try expectPaletteCaret(w, location);
+        }
+        const start_scroll = try expectPaletteCaret(w, 0);
+        try std.testing.expect(start_scroll < end_scroll);
+        while (location < address.len) {
+            try std.testing.expect(broder_test_key(w.native, "\u{f703}", 0, 124));
+            location += 1;
+            _ = try expectPaletteCaret(w, location);
+        }
+        try std.testing.expect(broder_test_key(w.native, "\u{f702}", command, 123));
+        _ = try expectPaletteCaret(w, 0);
+        try std.testing.expect(broder_test_key(w.native, "Q", 0, 12));
+        _ = try expectPaletteCaret(w, 1);
+        try std.testing.expectEqualStrings("Q" ++ address, ui.native.textField(w.input).text());
+        try std.testing.expect(w.input == input and send(input, "currentEditor", Id, .{}) == editor);
+        w.dismissPalette();
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
 
 fn testNewWindowPalette(parent: *Window) !void {
     const parent_count = parent.tabs.items.len;
@@ -3898,6 +4036,8 @@ fn testPrivateWindows(regular: *Window) !void {
     try std.testing.expectEqual(@as(i64, 1), try moved.store.db.scalar("SELECT count(*) FROM downloads WHERE source LIKE '%secret-download'", &.{}));
     try std.testing.expectEqual(@as(i64, 0), try disk.scalar("SELECT count(*) FROM downloads WHERE source LIKE '%secret-download'", &.{}));
     downloadFinished(delegate, o.sel("downloadDidFinish:"), download);
+    try moved.store.select(source.id);
+    try moved.sync();
 
     send(private.native, "performClose:", void, .{@as(Id, null)});
     try std.testing.expect(private.downloadManager() == null);
@@ -3940,7 +4080,9 @@ fn testPrivateWindows(regular: *Window) !void {
 
 extern "c" fn broder_test_private_server_start(*c_int) Id;
 extern "c" fn broder_test_private_server_stop(Id) void;
+extern "c" fn broder_test_context_download(Id, Id) bool;
 fn testPrivateDownload(w: *Window, regular: sql.Database) !void {
+    const source_web = w.web();
     var port: c_int = 0;
     const server = broder_test_private_server_start(&port);
     try std.testing.expect(server != null);
@@ -3971,15 +4113,103 @@ fn testPrivateDownload(w: *Window, regular: sql.Database) !void {
     const retried_deadline = model.now() + 10;
     while (!eqText(try w.store.db.string("SELECT status FROM downloads WHERE id='retry-private'", &.{}), "completed") and model.now() < retried_deadline) pump();
     try std.testing.expectEqualStrings("completed", o.text(try w.store.db.string("SELECT status FROM downloads WHERE id='retry-private'", &.{})));
-    try std.testing.expect(websiteData(w.storage_owner.?.owned_download_host) == websiteData(w.web()));
+    try std.testing.expect(websiteData(w.storage_owner.?.owned_download_host) == websiteData(source_web));
     try std.testing.expect(!send(websiteData(w.storage_owner.?.owned_download_host), "isPersistent", bool, .{}));
     send(w.native, "performClose:", void, .{@as(Id, null)});
     // Closing private storage forgets the record but never deletes saved files.
     try std.testing.expect(send(files, "fileExistsAtPath:", bool, .{send(saved, "path", Id, .{})}));
 }
 
+fn testDownloadInitiation() !void {
+    download_manager = .{ .db = database.?, .delegate = delegate, .changed = downloadsChanged, .progress_changed = downloadsProgressChanged };
+    defer {
+        download_manager.?.deinit();
+        download_manager = null;
+    }
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const directory = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(files, "removeItemAtURL:error:", bool, .{ directory, @as(Id, null) });
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer closeWindow(w);
+        w.dismissPalette();
+        // The selected destination need not exist yet.
+        const download_directory = send(directory, "URLByAppendingPathComponent:", Id, .{str(@tagName(mode))});
+        try w.store.db.setSetting("downloads.directory", a.absolute(download_directory));
+        var buffer: [128]u8 = undefined;
+        const page_url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/download-page", .{port}));
+        try load(w, w.selected().?, page_url);
+        try waitForPath(w.web(), "/download-page");
+        const source = w.selected().?;
+        const web = source.web;
+        // Context-menu downloads use a separate WebKit delegate callback.
+        // Deliver real image transfers through that registered selector.
+        const image_url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/download-image.png", .{port}));
+        for (0..2) |attempt| {
+            try w.store.select(source.id);
+            try w.sync();
+            const before = try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{});
+            try std.testing.expect(broder_test_context_download(web, image_url));
+            const deadline = model.now() + 8;
+            while (try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{}) == before and model.now() < deadline) pump();
+            try std.testing.expectEqual(before + 1, try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{}));
+            try std.testing.expectEqual(model.Kind.downloads, w.selected().?.kind);
+            try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT count(*) FROM tabs WHERE window_id=? AND kind='downloads'", &.{value(w.store.window)}));
+            const destination = a.url(o.text(try w.store.db.string("SELECT destination FROM downloads WHERE source=? ORDER BY started_at DESC LIMIT 1", &.{value(str(a.absolute(image_url)))})));
+            try std.testing.expectEqualStrings(if (attempt == 0) "download-image.png" else "download-image (1).png", o.text(send(destination, "lastPathComponent", Id, .{})));
+            const data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{destination});
+            const expected = @embedFile("fixtures/favicon.png");
+            try std.testing.expectEqual(expected.len, send(data, "length", usize, .{}));
+            try std.testing.expectEqualSlices(u8, expected, send(data, "bytes", [*]const u8, .{})[0..expected.len]);
+            try std.testing.expectEqualStrings("/download-page", o.text(send(send(web, "URL", Id, .{}), "path", Id, .{})));
+        }
+        const cases = .{
+            .{ "document.getElementById('attachment').click(); true", "Broder attachment test\n", "attachment.txt" },
+            .{ "save('/inline-download', 'javascript.txt'); true", "Broder attachment test\n", "javascript.txt" },
+            .{ "saveBlob(); true", "Broder blob test\n", "blob.txt" },
+            .{ "fetch('/inline-download').then(r => r.blob()).then(b => save(URL.createObjectURL(b), 'fetch.txt')); true", "Broder attachment test\n", "fetch.txt" },
+            .{ "save('data:text/plain,Broder%20data%20test%0A', 'data.txt'); true", "Broder data test\n", "data.txt" },
+        };
+        inline for (cases) |case| {
+            errdefer std.debug.print("Download fixture failed ({s}): {s}; status={s}; error={s}\n", .{ @tagName(mode), case[0], o.text(w.store.db.string("SELECT status FROM downloads ORDER BY started_at DESC LIMIT 1", &.{}) catch null), o.text(w.store.db.string("SELECT error FROM downloads ORDER BY started_at DESC LIMIT 1", &.{}) catch null) });
+            const before = try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{});
+            try w.store.select(source.id);
+            try w.sync();
+            const result = try testJavaScript(web, case[0]);
+            o.release(result);
+            const deadline = model.now() + 8;
+            while (try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{}) == before and model.now() < deadline) pump();
+            try std.testing.expectEqual(before + 1, try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{}));
+            const destination = try w.store.db.string("SELECT destination FROM downloads WHERE status='completed' ORDER BY started_at DESC LIMIT 1", &.{});
+            try std.testing.expectEqualStrings(case[2], o.text(send(a.url(o.text(destination)), "lastPathComponent", Id, .{})));
+            const data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{a.url(o.text(destination))});
+            const content = send(send(o.cls("NSString"), "alloc", Id, .{}), "initWithData:encoding:", Id, .{ data, @as(usize, 4) });
+            defer o.release(content);
+            try std.testing.expectEqualStrings(case[1], o.text(content));
+            try std.testing.expectEqualStrings("/download-page", o.text(send(send(web, "URL", Id, .{}), "path", Id, .{})));
+            try std.testing.expectEqual(model.Kind.downloads, w.selected().?.kind);
+            try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT count(*) FROM tabs WHERE window_id=? AND kind='downloads'", &.{value(w.store.window)}));
+        }
+    }
+    try database.?.execute("DELETE FROM settings WHERE key='downloads.directory'", &.{});
+}
+
+fn findDownloadButton(view: Id, title: []const u8, id: []const u8) Id {
+    if (send(view, "isKindOfClass:", bool, .{o.cls("NSButton")}) and eqText(send(view, "title", Id, .{}), title) and (id.len == 0 or eqText(send(view, "identifier", Id, .{}), id))) return view;
+    const children = send(view, "subviews", Id, .{});
+    for (0..send(children, "count", usize, .{})) |i| {
+        if (findDownloadButton(send(children, "objectAtIndex:", Id, .{i}), title, id)) |button| return button;
+    }
+    return null;
+}
+
 fn testDownloadProgressEvents() !void {
-    download_manager = .{ .db = database.?, .delegate = delegate };
+    download_manager = .{ .db = database.?, .delegate = delegate, .changed = downloadsChanged, .progress_changed = downloadsProgressChanged };
     defer {
         download_manager.?.deinit();
         download_manager = null;
@@ -4008,14 +4238,28 @@ fn testDownloadProgressEvents() !void {
             id = try w.store.db.string(query, &.{value(str(a.absolute(url)))});
         }
         try std.testing.expect(id != null);
+        try std.testing.expectEqual(model.Kind.downloads, w.selected().?.kind);
+        try std.testing.expectEqual(@as(usize, 1), w.download_progress.items.len);
+        const native_page = w.native_page;
+        const row = w.download_progress.items[0];
+        const initial_fraction = send(ui.native.id(row.progress), "doubleValue", f64, .{});
+        const progress_deadline = model.now() + 8;
+        while (send(ui.native.id(row.progress), "doubleValue", f64, .{}) <= initial_fraction and model.now() < progress_deadline) pump();
+        try std.testing.expect(send(ui.native.id(row.progress), "doubleValue", f64, .{}) > initial_fraction);
+        try std.testing.expect(w.native_page == native_page);
+        try std.testing.expectEqualStrings(o.text(downloadBytes(try w.store.db.scalar("SELECT received_bytes FROM downloads WHERE id=?", &.{value(id)}), try w.store.db.scalar("SELECT total_bytes FROM downloads WHERE id=?", &.{value(id)}))), o.text(send(ui.native.id(row.label), "stringValue", Id, .{})));
         const manager = w.downloadManager().?;
-        manager.cancel(o.text(id));
+        const cancel_button = findDownloadButton(w.native_page, "Cancel", o.text(id));
+        try std.testing.expect(cancel_button != null);
+        try testClick(cancel_button);
         const cancel_deadline = model.now() + 8;
         while (!eqText(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)}), "cancelled") and model.now() < cancel_deadline) pump();
         try std.testing.expectEqualStrings("cancelled", o.text(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)})));
         // Retry from the source so the fixture need not implement HTTP ranges.
         try w.store.db.execute("UPDATE downloads SET resume_data=NULL WHERE id=?", &.{value(id)});
-        try manager.retry(o.text(id), w.web());
+        const retry_button = findDownloadButton(w.native_page, "Retry", o.text(id));
+        try std.testing.expect(retry_button != null);
+        try testClick(retry_button);
         const retry_deadline = model.now() + 8;
         const previous_bytes = try w.store.db.scalar("SELECT received_bytes FROM downloads WHERE id=?", &.{value(id)});
         while (try w.store.db.scalar("SELECT received_bytes FROM downloads WHERE id=?", &.{value(id)}) == previous_bytes and model.now() < retry_deadline) pump();
@@ -4024,6 +4268,10 @@ fn testDownloadProgressEvents() !void {
         const final_deadline = model.now() + 8;
         while (!eqText(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)}), "cancelled") and model.now() < final_deadline) pump();
         try std.testing.expectEqualStrings("cancelled", o.text(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)})));
+        const clear_button = findDownloadButton(w.native_page, "Clear Finished", "");
+        try std.testing.expect(clear_button != null);
+        try testClick(clear_button);
+        try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM downloads", &.{}));
     }
     try database.?.execute("DELETE FROM settings WHERE key='downloads.directory'", &.{});
 }
