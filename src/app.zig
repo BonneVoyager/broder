@@ -63,6 +63,12 @@ const command: usize = 1 << 20;
 const shift: usize = 1 << 17;
 const option: usize = 1 << 19;
 const control: usize = 1 << 18;
+const content_inset: f64 = 5;
+const content_top: f64 = 41;
+const content_radius: f64 = 10;
+fn contentFrame(size: o.Size) o.Rect {
+    return o.rect(content_inset, content_top, @max(0, size.width - content_inset * 2), @max(0, size.height - content_top - content_inset));
+}
 const Action = enum(isize) { new_tab, new_window, new_private_window, address, palette, close_tab, close_window, close_others, reopen, back, forward, reload, reload_origin, stop, history, downloads, settings, find, find_next, find_previous, zoom_in, zoom_out, zoom_reset, next_tab, previous_tab, inspector, profile, quit };
 fn privateColor(lightness: f64) Id {
     return send(o.cls("NSColor"), "colorWithSRGBRed:green:blue:alpha:", Id, .{ lightness * 1.15, lightness * 0.72, lightness * 1.65, @as(f64, 1) });
@@ -157,7 +163,7 @@ const Window = struct {
     ui_scope: ui.Scope,
     native: Id,
     root: Id,
-    bar: Id,
+    backdrop: Id,
     strip: Id,
     strip_doc: Id,
     strip_tabs: Id,
@@ -253,6 +259,10 @@ const Window = struct {
         };
         return null;
     }
+    fn showingStartPage(self: *Window) bool {
+        const tab = self.selected() orelse return false;
+        return tab.kind == .web and o.text(tab.url).len == 0;
+    }
     fn web(self: *Window) Id {
         return if (self.selected()) |tab| tab.web else null;
     }
@@ -288,7 +298,7 @@ const Window = struct {
                     const config = o.new("WKWebViewConfiguration");
                     defer o.release(config);
                     self.configureWeb(config);
-                    tab.web = send(send(o.cls("BroderWebView"), "alloc", Id, .{}), "initWithFrame:configuration:", Id, .{ o.rect(0, 0, 1180, 759), config });
+                    tab.web = send(send(o.cls("BroderWebView"), "alloc", Id, .{}), "initWithFrame:configuration:", Id, .{ native_ui.bounds(self.content), config });
                     _ = passkeys.register(tab.web);
                     _ = web_inspector.configureWindow(tab.web, delegate);
                     send(tab.web, "setNavigationDelegate:", void, .{delegate});
@@ -383,7 +393,8 @@ const Window = struct {
             }
             if (keep) {
                 if (send(tab.web, "superview", Id, .{}) != self.content) native_ui.add(self.content, tab.web);
-                send(tab.web, "setHidden:", void, .{current != tab});
+                // An unused WebView must not cover the start page's window glass.
+                send(tab.web, "setHidden:", void, .{current != tab or o.text(tab.url).len == 0});
                 native_ui.frame(tab.web, native_ui.bounds(self.content));
             } else native_ui.remove(tab.web);
         }
@@ -479,7 +490,6 @@ const Window = struct {
         }
         const size = native_ui.bounds(self.content).size;
         const page = native_ui.view("BroderView", o.rect(0, 0, size.width, size.height));
-        native_ui.background(page, self.contentBackground(), 0);
         _ = ui.image(v(page), .{ .symbol = "command", .frame = o.rect(size.width / 2 - 21, size.height / 2 - 75, 42, 42) });
         _ = ui.label(v(page), .{ .text = "Where to?", .frame = o.rect(size.width / 2 - 130, size.height / 2 - 20, 260, 30), .font_size = 22, .color = .primary, .alignment = .center });
         _ = self.ui_scope.button(v(page), .{ .title = "Search or Enter Address  ⌘L", .frame = o.rect(size.width / 2 - 150, size.height / 2 + 20, 300, 30), .on_click = ui.onClick(WindowAction{ .window = self, .action = Action.address }, commandClicked) });
@@ -489,7 +499,6 @@ const Window = struct {
     }
     fn renderPrivateStart(self: *Window) void {
         const page = native_ui.view("BroderView", native_ui.bounds(self.content));
-        native_ui.background(page, self.contentBackground(), 0);
         const size = native_ui.bounds(page).size;
         const card = native_ui.view("BroderView", o.rect((size.width - 560) / 2, @max(20, (size.height - 340) / 2), 560, 340));
         send(card, "setAutoresizingMask:", void, .{@as(usize, 1 | 4 | 8 | 32)});
@@ -508,7 +517,7 @@ const Window = struct {
     }
     fn layout(self: *Window) void {
         const size = native_ui.bounds(self.root).size;
-        native_ui.frame(self.bar, o.rect(0, 0, size.width, 40));
+        native_ui.frame(self.backdrop, native_ui.bounds(self.root));
         var strip_right = size.width - 12;
         if (self.private_badge != null) {
             const window_control = send(self.native, "standardWindowButton:", Id, .{@as(usize, 2)});
@@ -521,14 +530,18 @@ const Window = struct {
         }
         native_ui.frame(self.strip, o.rect(82, 0, @max(0, strip_right - 82), 40));
         self.layoutTabs();
-        native_ui.frame(self.content, o.rect(0, 41, size.width, @max(0, size.height - 41)));
-        native_ui.background(self.content, self.contentBackground(), 0);
+        native_ui.frame(self.content, contentFrame(size));
+        const start_page = self.showingStartPage();
+        const background = if (start_page) native_ui.color("clearColor") else self.contentBackground();
+        native_ui.background(self.content, background, if (start_page) 0 else content_radius);
+        native_ui.border(self.content, 0.12);
+        send(send(self.content, "layer", Id, .{}), "setBorderWidth:", void, .{@as(f64, if (start_page) 0 else 0.5)});
         for (self.tabs.items) |tab| if (tab.web != null and !webFullscreen(tab.web)) {
             native_ui.frame(tab.web, native_ui.bounds(self.content));
         };
         if (self.native_page != null) {
             native_ui.frame(self.native_page, native_ui.bounds(self.content));
-            native_ui.background(self.native_page, self.contentBackground(), 0);
+            native_ui.background(self.native_page, background, 0);
         }
         if (self.overlay != null) native_ui.frame(self.overlay, o.rect(0, 0, size.width, size.height));
         if (self.surface != null and self.dialog == null) {
@@ -1143,6 +1156,10 @@ fn load(w: *Window, tab: *Tab, url: Id) !void {
         w.settings_controls = null;
         w.clearDownloadProgress();
     }
+    if (tab == w.selected()) {
+        try w.attach();
+        w.layout();
+    }
 }
 fn makeWindow(existing: Id, url: Id) !*Window {
     return makeWindowWithInitial(existing, url, true);
@@ -1184,19 +1201,18 @@ fn makeWindowModeAt(existing: Id, url: Id, create_initial: bool, mode: Window.Mo
     }
     send(native, "setTitleVisibility:", void, .{@as(usize, 1)});
     send(native, "setTitlebarAppearsTransparent:", void, .{true});
+    send(native, "setTitlebarSeparatorStyle:", void, .{@as(isize, 1)}); // None: tabs float on the window material.
+    send(native, "setOpaque:", void, .{false});
+    send(native, "setBackgroundColor:", void, .{native_ui.color("clearColor")});
     send(native, "setMinSize:", void, .{o.Size{ .width = 680, .height = 480 }});
     send(native, "setDelegate:", void, .{delegate});
     const root = native_ui.view("BroderRoot", o.rect(0, 0, 1180, 800));
     send(native, "setContentView:", void, .{root});
     o.release(root);
-    const bar = if (is_private) blk: {
-        const bar = native_ui.view("BroderView", o.rect(0, 0, 1180, 40));
-        native_ui.background(bar, privateColor(0.20), 0);
-        native_ui.add(root, bar);
-        o.release(bar);
-        native_ui.background(root, privateColor(0.20), 0);
-        break :blk bar;
-    } else native_ui.material(root, o.rect(0, 0, 1180, 40), 3, false);
+    // One behind-window material surrounds both the floating tabs and the page.
+    // AppKit handles active/inactive appearance and Reduce Transparency.
+    const backdrop = native_ui.material(root, native_ui.bounds(root), 3, false);
+    if (is_private) native_ui.background(backdrop, native_ui.alpha(privateColor(0.20), 0.72), 0);
     const strip = native_ui.view("BroderView", o.rect(82, 0, 1086, 40));
     native_ui.add(root, strip);
     o.release(strip);
@@ -1207,10 +1223,16 @@ fn makeWindowModeAt(existing: Id, url: Id, create_initial: bool, mode: Window.Mo
     const tabs = native_ui.view("BroderView", native_ui.bounds(doc));
     native_ui.add(doc, tabs);
     o.release(tabs);
-    const content = native_ui.view("BroderView", o.rect(0, 41, 1180, 759));
+    const content = native_ui.view("BroderView", contentFrame(native_ui.bounds(root).size));
+    send(content, "setWantsLayer:", void, .{true});
+    const content_layer = send(content, "layer", Id, .{});
+    send(content_layer, "setCornerRadius:", void, .{content_radius});
+    send(content_layer, "setCornerCurve:", void, .{str("continuous")});
+    // Clip live WebKit and built-in pages to the same inset surface.
+    send(content_layer, "setMasksToBounds:", void, .{true});
     native_ui.add(root, content);
     o.release(content);
-    w.* = .{ .mode = mode, .ui_scope = ui.Scope.init(), .native = native, .root = root, .bar = bar, .strip = strip, .strip_doc = doc, .strip_tabs = tabs, .content = content, .store = try model.Store.init(db, existing) };
+    w.* = .{ .mode = mode, .ui_scope = ui.Scope.init(), .native = native, .root = root, .backdrop = backdrop, .strip = strip, .strip_doc = doc, .strip_tabs = tabs, .content = content, .store = try model.Store.init(db, existing) };
     errdefer if (!registered) {
         w.ui_scope.deinit();
         o.release(w.website_data);
@@ -2344,6 +2366,7 @@ fn updateMetadata(w: *Window, tab: *Tab) !void {
     if (url == null) return;
     const text = str(a.absolute(url));
     const url_changed = !eq(tab.url, text);
+    const was_empty = o.text(tab.url).len == 0;
     const title_changed = o.text(title).len > 0 and !eq(tab.title, title);
     if (!url_changed and !title_changed) return;
     const next_title = if (title_changed) title else tab.title;
@@ -2368,6 +2391,15 @@ fn updateMetadata(w: *Window, tab: *Tab) !void {
         tab.title = o.retain(title);
     }
     w.updateTabMetadata(tab);
+    // WebKit-created pages can begin navigating without going through load().
+    if (was_empty and url_changed) {
+        if (tab == w.selected()) {
+            native_ui.remove(w.native_page);
+            w.native_page = null;
+            w.layout();
+        }
+        try w.attach();
+    }
 }
 fn webChanged(_: ?*anyopaque, web: Id, changes: c_uint) callconv(.c) void {
     std.debug.assert(send(o.cls("NSThread"), "isMainThread", bool, .{}));
@@ -2748,7 +2780,7 @@ test "AppKit window palette and live WebKit tab identity" {
     }
     try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
     try std.testing.expect(w.input != null);
-    try std.testing.expectEqual(@as(f64, 40), native_ui.bounds(w.bar).size.height);
+    try std.testing.expectEqual(native_ui.bounds(w.root), native_ui.bounds(w.backdrop));
     try std.testing.expectEqual(@as(f64, 750), native_ui.bounds(w.surface).size.width);
     const original = w.selected().?.web;
     w.dismissPalette();
@@ -5791,7 +5823,9 @@ fn testAttachmentEvents() !void {
         try w.store.select(first.id);
         try w.sync();
         try std.testing.expect(!send(old_timer, "isValid", bool, .{}));
-        try std.testing.expect(!send(first.web, "isHidden", bool, .{}));
+        // The selected empty tab shows its native start page over the glass;
+        // its attached blank WebView stays hidden until navigation.
+        try std.testing.expect(send(first.web, "isHidden", bool, .{}));
         // Only the background tab expires; selected tabs have no deadline.
         const background = w.tabs.items[1];
         try w.store.db.execute("UPDATE tab_focus SET last_active_at=? WHERE tab_id=?", &.{ .{ .real = model.now() - 59.9 }, value(background.id) });
