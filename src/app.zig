@@ -80,6 +80,7 @@ const Tab = struct {
     observation: Id = null,
     url: Id = null,
     title: Id = null,
+    draft: Id = null,
     last_url: Id = null,
     visit: ?i64 = null,
     cell: ?tab_cell.Cell = null,
@@ -105,6 +106,7 @@ const Tab = struct {
         o.release(self.id);
         o.release(self.url);
         o.release(self.title);
+        o.release(self.draft);
         o.release(self.last_url);
         alloc.destroy(self);
     }
@@ -191,6 +193,7 @@ const Window = struct {
     palette_actions: ?palette_chrome.Footer = null,
     footer: Id = null,
     palette_escape: Id = null,
+    palette_embedded: bool = false,
     find_panel: Id = null,
     find_input: Id = null,
     find_message: Id = null,
@@ -252,6 +255,26 @@ const Window = struct {
         _ = web_inspector.configure(send(config, "preferences", Id, .{}));
         if (blocker) |*b| b.apply(send(config, "userContentController", Id, .{}));
     }
+    fn createWebView(self: *Window, tab: *Tab, config: Id) void {
+        std.debug.assert(tab.web == null);
+        self.configureWeb(config);
+        tab.web = send(send(o.cls("BroderWebView"), "alloc", Id, .{}), "initWithFrame:configuration:", Id, .{ native_ui.bounds(self.content), config });
+        _ = passkeys.register(tab.web);
+        _ = web_inspector.configureWindow(tab.web, delegate);
+        send(tab.web, "setNavigationDelegate:", void, .{delegate});
+        send(tab.web, "setUIDelegate:", void, .{delegate});
+        send(tab.web, "setAllowsBackForwardNavigationGestures:", void, .{true});
+        send(tab.web, "setAllowsMagnification:", void, .{true});
+        send(tab.web, "setInspectable:", void, .{self.mode == .regular});
+        send(tab.web, "setCustomUserAgent:", void, .{userAgent()});
+        tab.observe();
+    }
+    fn ensureWebView(self: *Window, tab: *Tab) void {
+        if (tab.web != null) return;
+        const config = o.new("WKWebViewConfiguration");
+        defer o.release(config);
+        self.createWebView(tab, config);
+    }
     fn selected(self: *Window) ?*Tab {
         const id = self.store.selected() catch return null;
         for (self.tabs.items) |tab| if (eq(tab.id, id)) {
@@ -261,7 +284,7 @@ const Window = struct {
     }
     fn showingStartPage(self: *Window) bool {
         const tab = self.selected() orelse return false;
-        return tab.kind == .web and o.text(tab.url).len == 0;
+        return tab.kind == .web and tab.web == null and o.text(tab.url).len == 0;
     }
     fn web(self: *Window) Id {
         return if (self.selected()) |tab| tab.web else null;
@@ -294,22 +317,7 @@ const Window = struct {
                 const tab = try alloc.create(Tab);
                 tab.* = .{ .id = o.retain(str(rows.text(0))), .kind = kind, .url = o.retain(str(rows.text(2))), .title = o.retain(str(rows.text(3))) };
                 errdefer tab.deinit();
-                if (tab.kind == .web) {
-                    const config = o.new("WKWebViewConfiguration");
-                    defer o.release(config);
-                    self.configureWeb(config);
-                    tab.web = send(send(o.cls("BroderWebView"), "alloc", Id, .{}), "initWithFrame:configuration:", Id, .{ native_ui.bounds(self.content), config });
-                    _ = passkeys.register(tab.web);
-                    _ = web_inspector.configureWindow(tab.web, delegate);
-                    send(tab.web, "setNavigationDelegate:", void, .{delegate});
-                    send(tab.web, "setUIDelegate:", void, .{delegate});
-                    send(tab.web, "setAllowsBackForwardNavigationGestures:", void, .{true});
-                    send(tab.web, "setAllowsMagnification:", void, .{true});
-                    send(tab.web, "setInspectable:", void, .{self.mode == .regular});
-                    send(tab.web, "setCustomUserAgent:", void, .{userAgent()});
-                    tab.observe();
-                    if (o.text(tab.url).len > 0) try load(self, tab, a.url(o.text(tab.url)));
-                }
+                if (tab.kind == .web and o.text(tab.url).len > 0) try load(self, tab, a.url(o.text(tab.url)));
                 try updated.append(alloc, tab);
             }
         }
@@ -345,6 +353,7 @@ const Window = struct {
             if (self.dialog) |d| {
                 if (tab == null or d.tab != tab.?) self.finishDialog(false);
             }
+            self.dismissPalette();
             if (self.native_page != null) {
                 native_ui.remove(self.native_page);
                 self.native_page = null;
@@ -355,10 +364,14 @@ const Window = struct {
             o.release(self.rendered_tab);
             self.rendered_tab = o.retain(id);
             if (tab) |t| {
-                if (t.kind != .web) try self.renderNative(t.kind) else if (o.text(t.url).len == 0) self.renderEmpty();
+                if (t.kind != .web) try self.renderNative(t.kind) else if (self.showingStartPage()) self.renderEmpty();
             }
         }
         self.layout();
+        if (self.showingStartPage()) {
+            if (self.input == null) try self.presentPalette(false);
+            self.store.palette = true;
+        }
         if (!self.store.palette and self.dialog == null and !webFullscreen(self.web())) _ = send(self.native, "makeFirstResponder:", bool, .{self.web()});
     }
     fn attach(self: *Window) !void {
@@ -393,8 +406,7 @@ const Window = struct {
             }
             if (keep) {
                 if (send(tab.web, "superview", Id, .{}) != self.content) native_ui.add(self.content, tab.web);
-                // An unused WebView must not cover the start page's window glass.
-                send(tab.web, "setHidden:", void, .{current != tab or o.text(tab.url).len == 0});
+                send(tab.web, "setHidden:", void, .{current != tab});
                 native_ui.frame(tab.web, native_ui.bounds(self.content));
             } else native_ui.remove(tab.web);
         }
@@ -484,36 +496,23 @@ const Window = struct {
         return tab_cell.selectedBackground(v(self.root), style);
     }
     fn renderEmpty(self: *Window) void {
-        if (self.mode == .private) {
-            self.renderPrivateStart();
-            return;
-        }
-        const size = native_ui.bounds(self.content).size;
-        const page = native_ui.view("BroderView", o.rect(0, 0, size.width, size.height));
-        _ = ui.image(v(page), .{ .symbol = "command", .frame = o.rect(size.width / 2 - 21, size.height / 2 - 75, 42, 42) });
-        _ = ui.label(v(page), .{ .text = "Where to?", .frame = o.rect(size.width / 2 - 130, size.height / 2 - 20, 260, 30), .font_size = 22, .color = .primary, .alignment = .center });
-        _ = self.ui_scope.button(v(page), .{ .title = "Search or Enter Address  ⌘L", .frame = o.rect(size.width / 2 - 150, size.height / 2 + 20, 300, 30), .on_click = ui.onClick(WindowAction{ .window = self, .action = Action.address }, commandClicked) });
+        // The native palette is the page. Empty tabs allocate no WebKit view.
+        const page = native_ui.view("BroderView", native_ui.bounds(self.content));
         native_ui.add(self.content, page);
         o.release(page);
         self.native_page = page;
     }
-    fn renderPrivateStart(self: *Window) void {
-        const page = native_ui.view("BroderView", native_ui.bounds(self.content));
-        const size = native_ui.bounds(page).size;
-        const card = native_ui.view("BroderView", o.rect((size.width - 560) / 2, @max(20, (size.height - 340) / 2), 560, 340));
-        send(card, "setAutoresizingMask:", void, .{@as(usize, 1 | 4 | 8 | 32)});
-        native_ui.add(page, card);
-        o.release(card);
-        _ = ui.image(v(card), .{ .symbol = "lock.shield", .frame = o.rect(254, 0, 52, 58), .point_size = 44 });
-        _ = ui.label(v(card), .{ .text = "A little space to yourself.", .frame = o.rect(0, 82, 560, 40), .font_size = 28, .alignment = .center });
-        _ = ui.label(v(card), .{ .text = "PRIVATE BROWSING", .frame = o.rect(0, 132, 560, 24), .font_size = 11, .color = .secondary, .alignment = .center });
-        _ = ui.label(v(card), .{ .text = "These tabs stay out of your regular browsing profile.", .frame = o.rect(0, 176, 560, 24), .font_size = 14, .alignment = .center });
-        _ = ui.label(v(card), .{ .text = "History and website data disappear when these windows close.", .frame = o.rect(0, 204, 560, 24), .font_size = 14, .alignment = .center });
-        _ = self.ui_scope.button(v(card), .{ .title = "Search privately or enter an address  ⌘L", .frame = o.rect(90, 248, 380, 32), .on_click = ui.onClick(WindowAction{ .window = self, .action = Action.address }, commandClicked) });
-        _ = ui.label(v(card), .{ .text = "Downloads remain on your Mac. Websites and your network can still see activity.", .frame = o.rect(0, 308, 560, 24), .font_size = 11, .color = .secondary, .alignment = .center });
-        native_ui.add(self.content, page);
-        o.release(page);
-        self.native_page = page;
+    fn paletteFrame(self: *Window) o.Rect {
+        const size = native_ui.bounds(self.root).size;
+        const top = @min(84, size.height * 0.1);
+        const width = @min(750, size.width - 48);
+        const height = @min(475, size.height - top - 24);
+        const frame = o.rect((size.width - width) / 2, top, width, height);
+        // Both presentations occupy exactly the same window coordinates.
+        return if (self.palette_embedded)
+            send(self.native_page, "convertRect:fromView:", o.Rect, .{ frame, self.root })
+        else
+            frame;
     }
     fn layout(self: *Window) void {
         const size = native_ui.bounds(self.root).size;
@@ -545,11 +544,11 @@ const Window = struct {
         }
         if (self.overlay != null) native_ui.frame(self.overlay, o.rect(0, 0, size.width, size.height));
         if (self.surface != null and self.dialog == null) {
-            const top = @min(84, size.height * 0.1);
-            const w = @min(750, size.width - 48);
-            const h = @min(475, size.height - top - 24);
+            const frame = self.paletteFrame();
+            const w = frame.size.width;
+            const h = frame.size.height;
             const changed = native_ui.bounds(self.surface).size.width != w or native_ui.bounds(self.surface).size.height != h;
-            native_ui.frame(self.surface, o.rect((size.width - w) / 2, top, w, h));
+            native_ui.frame(self.surface, frame);
             native_ui.frame(self.input, o.rect(56, 20, w - 130, 32));
             native_ui.frame(self.results_scroll, o.rect(8, 68, w - 16, h - 132));
             native_ui.frame(self.footer, o.rect(16, h - 64, w - 32, 64));
@@ -570,55 +569,111 @@ const Window = struct {
         if (self.palette_rows) |*rows| rows.deinit();
         self.palette_rows = null;
         self.palette_actions = null;
+        // Embedded surfaces have no modal overlay to own their lifetime.
+        native_ui.remove(self.surface);
         if (self.overlay != null) native_ui.remove(self.overlay);
         self.overlay = null;
         self.surface = null;
         self.input = null;
         self.results_view = null;
+        self.results_scroll = null;
+        self.footer = null;
+        self.palette_escape = null;
+        self.palette_embedded = false;
         self.store.palette = false;
         for (self.results.items) |r| r.deinit();
         self.results.clearRetainingCapacity();
         if (!webFullscreen(self.web())) _ = send(self.native, "makeFirstResponder:", bool, .{self.web()});
     }
-    fn presentPalette(self: *Window, new_tab: bool, edit: bool) !void {
+    fn cancelPalette(self: *Window) void {
+        if (!self.palette_embedded) {
+            self.dismissPalette();
+            return;
+        }
+        // Escape clears a draft without removing the new tab's native contents.
+        ui.native.textField(self.input).setText("");
+        self.search() catch |err| report(err);
+        _ = send(self.native, "makeFirstResponder:", bool, .{self.input});
+    }
+    fn presentPalette(self: *Window, edit: bool) !void {
         if (self.dialog != null) return;
         broder_web_zoom_cancel(self.web());
         self.cancelFilePanel();
+        if (self.palette_embedded and self.input != null and self.showingStartPage()) {
+            _ = send(self.native, "makeFirstResponder:", bool, .{self.input});
+            if (edit) ui.native.textField(self.input).selectAll();
+            return;
+        }
         self.dismissPalette();
-        self.store.present(new_tab);
-        const size = native_ui.bounds(self.root).size;
-        const overlay = native_ui.view("BroderOverlay", o.rect(0, 0, size.width, size.height));
-        native_ui.background(overlay, native_ui.alpha(native_ui.color("blackColor"), 0.2), 0);
-        native_ui.add(self.root, overlay);
-        o.release(overlay);
-        self.overlay = overlay;
-        const w = @min(750, size.width - 48);
-        const h = @min(475, size.height - @min(84, size.height * 0.1) - 24);
-        const surface = native_ui.view("BroderView", o.rect((size.width - w) / 2, @min(84, size.height * 0.1), w, h));
-        native_ui.add(overlay, surface);
+        self.store.present();
+        self.palette_embedded = self.showingStartPage();
+        const parent = if (self.palette_embedded) self.native_page else blk: {
+            const overlay = native_ui.view("BroderOverlay", native_ui.bounds(self.root));
+            native_ui.background(overlay, native_ui.alpha(native_ui.color("blackColor"), 0.2), 0);
+            native_ui.add(self.root, overlay);
+            o.release(overlay);
+            self.overlay = overlay;
+            break :blk overlay;
+        };
+        const frame = self.paletteFrame();
+        const w = frame.size.width;
+        const h = frame.size.height;
+        const surface = native_ui.view("BroderView", frame);
+        native_ui.add(parent, surface);
         o.release(surface);
         self.surface = surface;
-        self.styleSurface(surface);
-        const search_icon = ui.image(v(surface), .{ .symbol = "magnifyingglass", .frame = o.rect(20, 22, 24, 24), .point_size = 20 });
+        const contents = self.paletteContents(surface);
+        const search_icon = ui.image(v(contents), .{ .symbol = "magnifyingglass", .frame = o.rect(20, 22, 24, 24), .point_size = 20 });
         palette_chrome.secondaryImage(search_icon);
-        self.input = ui.native.id(self.ui_scope.textField(v(surface), .{ .placeholder = if (self.mode == .private) "Search private tabs, history and commands…" else if (new_tab) "Search or enter a URL for a new tab…" else "Search tabs, history and commands…", .frame = o.rect(56, 20, w - 130, 32), .on_change = ui.onChange(ui.TextField, self, textChanged), .on_command = ui.onCommand(self, textCommand), .bordered = false, .draws_background = false, .font_size = 20, .accessibility_label = "Command Palette Input" }));
-        if (edit) {
+        self.input = ui.native.id(self.ui_scope.textField(v(contents), .{ .placeholder = if (self.mode == .private) "Search private tabs, history and commands…" else if (self.palette_embedded) "Search or enter an address…" else "Search tabs, history and commands…", .frame = o.rect(56, 20, w - 130, 32), .on_change = ui.onChange(ui.TextField, self, textChanged), .on_command = ui.onCommand(self, textCommand), .bordered = false, .draws_background = false, .font_size = 20, .accessibility_label = "Command Palette Input" }));
+        if (self.palette_embedded) {
+            if (self.selected()) |tab| ui.native.textField(self.input).setText(o.text(tab.draft));
+        } else if (edit) {
             if (self.selected()) |tab| ui.native.textField(self.input).setText(o.text(tab.url));
         }
-        self.palette_escape = ui.native.id(self.ui_scope.button(v(surface), .{ .frame = o.rect(w - 50, 23, 30, 22), .accessibility_label = "Dismiss Command Palette", .tooltip = "Dismiss Command Palette", .on_click = ui.onClick(self, dismissCallback) }));
-        _ = palette_chrome.Keycap.init(v(self.palette_escape), .{ .text = "esc" });
+        if (!self.palette_embedded) {
+            self.palette_escape = ui.native.id(self.ui_scope.button(v(contents), .{ .frame = o.rect(w - 50, 23, 30, 22), .accessibility_label = "Dismiss Command Palette", .tooltip = "Dismiss Command Palette", .on_click = ui.onClick(self, dismissCallback) }));
+            _ = palette_chrome.Keycap.init(v(self.palette_escape), .{ .text = "esc" });
+        }
         const doc = native_ui.view("BroderView", o.rect(0, 0, w - 16, 0));
         self.results_view = doc;
-        self.results_scroll = ui.native.id(ui.scroll(v(surface), v(doc), .{ .frame = o.rect(8, 68, w - 16, h - 132) }));
+        self.results_scroll = ui.native.id(ui.scroll(v(contents), v(doc), .{ .frame = o.rect(8, 68, w - 16, h - 132) }));
+        send(self.results_scroll, "setScrollerStyle:", void, .{@as(isize, 1)}); // Native overlay thumb, without a permanent track.
+        send(self.results_scroll, "setAutohidesScrollers:", void, .{true});
+        send(send(self.results_scroll, "verticalScroller", Id, .{}), "setControlSize:", void, .{@as(usize, 1)});
         o.release(doc);
         self.footer = native_ui.view("BroderView", o.rect(16, h - 64, w - 32, 64));
-        native_ui.add(surface, self.footer);
+        native_ui.add(contents, self.footer);
         o.release(self.footer);
         self.palette_rows = palette.Rows.init(&self.ui_scope, v(doc), self, resultCallback);
         self.palette_actions = palette_chrome.Footer.init(&self.ui_scope, v(self.footer), self, backgroundCallback, submitCallback);
         try self.search();
         _ = send(self.native, "makeFirstResponder:", bool, .{self.input});
         ui.native.textField(self.input).selectAll();
+    }
+    fn paletteContents(self: *Window, surface: Id) Id {
+        const b = native_ui.bounds(surface);
+        if (o.objc_getClass("NSGlassEffectView") != null) {
+            const glass = native_ui.view("NSGlassEffectView", b);
+            send(glass, "setStyle:", void, .{@as(isize, 0)}); // Regular glass keeps page details subdued behind the palette.
+            send(glass, "setCornerRadius:", void, .{@as(f64, 26)});
+            if (self.mode == .private) send(glass, "setTintColor:", void, .{privateColor(0.10)});
+            send(glass, "setAutoresizingMask:", void, .{@as(usize, 18)});
+            const contents = native_ui.view("BroderView", b);
+            send(contents, "setAutoresizingMask:", void, .{@as(usize, 18)});
+            send(glass, "setContentView:", void, .{contents});
+            native_ui.add(surface, glass);
+            o.release(contents);
+            o.release(glass);
+            return contents;
+        }
+        // Older systems use a native blur without the opaque backing/tint stack.
+        native_ui.background(surface, native_ui.color("clearColor"), 26);
+        const material = native_ui.material(surface, b, 6, !self.palette_embedded);
+        send(material, "setAutoresizingMask:", void, .{@as(usize, 18)});
+        native_ui.border(surface, 0.12);
+        send(send(surface, "layer", Id, .{}), "setMasksToBounds:", void, .{true});
+        return surface;
     }
     fn styleSurface(self: *Window, surface: Id) void {
         const b = native_ui.bounds(surface);
@@ -649,6 +704,13 @@ const Window = struct {
         self.results.clearRetainingCapacity();
         self.selection = 0;
         const text = ui.native.textField(self.input).text();
+        if (self.palette_embedded) {
+            if (self.selected()) |tab| {
+                const draft = o.retain(str(text));
+                o.release(tab.draft);
+                tab.draft = draft;
+            }
+        }
         const resolved = a.resolve(text);
         const is_search = std.mem.eql(u8, o.text(send(resolved, "host", Id, .{})), "duckduckgo.com");
         if (resolved != null and !is_search) try self.suggestion(text, resolved, false);
@@ -675,8 +737,10 @@ const Window = struct {
                 .tall = r.address != null or r.tab != null,
             };
         }
-        const width = native_ui.bounds(self.surface).size.width - 16;
-        rows.update(entries[0..self.results.items.len], self.selection, width, native_ui.bounds(self.results_scroll).size.height);
+        send(self.results_scroll, "tile", void, .{});
+        const viewport = native_ui.bounds(send(self.results_scroll, "contentView", Id, .{})).size;
+        // Reserve a gutter even while the overlay thumb is hidden or expanded.
+        rows.update(entries[0..self.results.items.len], self.selection, @max(0, viewport.width - 18), viewport.height);
         self.updatePaletteActions();
     }
     fn updatePaletteActions(self: *Window) void {
@@ -687,7 +751,7 @@ const Window = struct {
             state = .{
                 .enabled = true,
                 .has_address = result.address != null,
-                .action = if (eqText(result.action, "tab")) .switch_tab else if (result.address == null) .run_command else if (eqText(result.symbol, "magnifyingglass")) .search_web else if (self.store.new_tab) .open_new_tab else .open,
+                .action = if (eqText(result.action, "tab")) .switch_tab else if (result.address == null) .run_command else if (eqText(result.symbol, "magnifyingglass")) .search_web else .open,
             };
         }
         actions.update(state, native_ui.bounds(self.footer).size.width);
@@ -698,7 +762,7 @@ const Window = struct {
         if (eqText(r.action, "tab") and modifiers & command == 0) {
             for (windows.items) |other| if (!other.closed and other.store.db.handle == self.store.db.handle and eq(other.store.window, r.window)) {
                 try other.store.select(r.tab);
-                self.dismissPalette();
+                if (!self.palette_embedded) self.dismissPalette();
                 try other.sync();
                 presentWindow(other.native);
                 return;
@@ -723,7 +787,7 @@ const Window = struct {
         } else {
             const action = o.retain(r.action);
             defer o.release(action);
-            self.dismissPalette();
+            if (!self.palette_embedded) self.dismissPalette();
             inline for (.{ .{ "newTab", Action.new_tab }, .{ "newWindow", Action.new_window }, .{ "newPrivateWindow", Action.new_private_window }, .{ "history", Action.history }, .{ "downloads", Action.downloads }, .{ "settings", Action.settings }, .{ "reload", Action.reload }, .{ "back", Action.back }, .{ "forward", Action.forward }, .{ "reopen", Action.reopen }, .{ "find", Action.find }, .{ "inspector", Action.inspector }, .{ "quit", Action.quit } }) |entry| {
                 if (eqText(action, entry[0])) {
                     try perform(self, entry[1]);
@@ -1112,6 +1176,7 @@ fn webFullscreen(web: Id) bool {
     return send(web, "fullscreenState", usize, .{}) != 0;
 }
 fn forWeb(web: Id) ?struct { window: *Window, tab: *Tab } {
+    if (web == null) return null;
     for (windows.items) |w| {
         if (w.closed) continue;
         for (w.tabs.items) |tab| if (tab.web == web) {
@@ -1133,6 +1198,7 @@ fn userAgent() Id {
     return str(std.fmt.bufPrint(&buf, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{s} Safari/605.1.15", .{if (version == null) "26.0" else o.text(version)}) catch unreachable);
 }
 fn load(w: *Window, tab: *Tab, url: Id) !void {
+    w.ensureWebView(tab);
     if (w.file_panel) |panel| if (panel.tab == tab) w.cancelFilePanel();
     if (w.dialog) |d| if (d.tab == tab) {
         w.finishDialog(false);
@@ -1150,6 +1216,7 @@ fn load(w: *Window, tab: *Tab, url: Id) !void {
         _ = send(tab.web, "loadRequest:", Id, .{request});
     }
     if (w.native_page != null and tab == w.selected()) {
+        if (w.palette_embedded) w.dismissPalette();
         native_ui.remove(w.native_page);
         w.native_page = null;
         w.native_scroll = null;
@@ -1267,21 +1334,23 @@ fn makeWindowModeAt(existing: Id, url: Id, create_initial: bool, mode: Window.Mo
     // Registered windows retain stable identity until application shutdown.
     errdefer closeWindow(w);
     try w.sync();
-    if (w.store.palette and !is_private) try w.presentPalette(false, false) else w.store.palette = false;
     presentWindow(native);
     return w;
 }
 fn perform(w: *Window, action: Action) !void {
     switch (action) {
-        .new_tab => try w.presentPalette(true, false),
+        .new_tab => {
+            _ = try w.store.add(.web, null, true);
+            try w.sync();
+        },
         .new_window => {
             _ = try w.childWindow(null, true);
         },
         .new_private_window => {
             _ = try makeWindowMode(null, null, true, .private, null);
         },
-        .address => try w.presentPalette(false, true),
-        .palette => try w.presentPalette(false, false),
+        .address => try w.presentPalette(true),
+        .palette => try w.presentPalette(false),
         .close_tab => {
             if (w.tabs.items.len == 1) send(w.native, "performClose:", void, .{@as(Id, null)}) else if (w.selected()) |tab| {
                 try w.store.close(tab.id);
@@ -1606,6 +1675,10 @@ fn keyEquivalent(self: Id, _: o.Sel, event: Id) callconv(.c) bool {
         perform(w, .new_private_window) catch |e| report(e);
         return true;
     }
+    if (modifiers == command and eqText(chars, "t")) {
+        perform(w, .new_tab) catch |e| report(e);
+        return true;
+    }
     // Route these to the event's window, before WebKit or the global menu can
     // consume them. Shifted brackets arrive as braces on some keyboard layouts.
     const tab_action: ?Action = if (key == 48 and (modifiers == control or modifiers == control | shift))
@@ -1626,7 +1699,7 @@ fn keyEquivalent(self: Id, _: o.Sel, event: Id) callconv(.c) bool {
             return true;
         }
         if (w.store.palette) {
-            w.dismissPalette();
+            w.cancelPalette();
             return true;
         }
         if (w.find_panel != null) {
@@ -1832,7 +1905,7 @@ fn tabCallback(w: *Window, sender: ui.Button) void {
     const i = @as(usize, @intCast(sender.tag()));
     if (i >= w.tabs.items.len) return;
     const tab = w.tabs.items[i];
-    if (tab == w.selected()) w.presentPalette(false, true) catch |e| report(e) else {
+    if (tab == w.selected()) w.presentPalette(true) catch |e| report(e) else {
         w.store.select(tab.id) catch |e| report(e);
         w.sync() catch |e| report(e);
     }
@@ -1902,7 +1975,6 @@ fn moveTabTo(w: *Window, i: usize, other: *Window, slot: usize, replace_empty: b
         send(w.native, "performClose:", void, .{@as(Id, null)});
     } else try w.sync();
     try other.sync();
-    other.dismissPalette();
 }
 fn currentModifiers() usize {
     // Read the event being handled, not the user's current physical keyboard.
@@ -1920,7 +1992,7 @@ fn backgroundCallback(w: *Window, _: ui.Button) void {
     w.activateResult(command) catch |e| report(e);
 }
 fn dismissCallback(w: *Window, _: ui.Button) void {
-    w.dismissPalette();
+    w.cancelPalette();
 }
 fn dismissFindCallback(w: *Window, _: ui.Button) void {
     w.dismissFind();
@@ -1943,7 +2015,7 @@ fn textChanged(w: *Window, field: ui.TextField) void {
 fn textCommand(w: *Window, field: ui.TextField, key: ui.Command) bool {
     const id = ui.native.id(field);
     if (key == .cancel) {
-        if (w.dialog != null) w.finishDialog(false) else if (id == w.input) w.dismissPalette() else w.dismissFind();
+        if (w.dialog != null) w.finishDialog(false) else if (id == w.input) w.cancelPalette() else w.dismissFind();
         return true;
     }
     if (id != w.input) {
@@ -2394,6 +2466,7 @@ fn updateMetadata(w: *Window, tab: *Tab) !void {
     // WebKit-created pages can begin navigating without going through load().
     if (was_empty and url_changed) {
         if (tab == w.selected()) {
+            if (w.palette_embedded) w.dismissPalette();
             native_ui.remove(w.native_page);
             w.native_page = null;
             w.layout();
@@ -2450,27 +2523,12 @@ fn createWeb(_: Id, _: o.Sel, web: Id, configuration: Id, action: Id, _: Id) cal
         return null;
     };
     for (found.window.tabs.items) |tab| if (eq(tab.id, id)) {
-        tab.stopObserving();
-        web_inspector.close(tab.web);
-        send(tab.web, "setNavigationDelegate:", void, .{@as(Id, null)});
-        send(tab.web, "setUIDelegate:", void, .{@as(Id, null)});
-        native_ui.remove(tab.web);
-        o.release(tab.web);
-        found.window.configureWeb(configuration);
-        tab.web = send(send(o.cls("BroderWebView"), "alloc", Id, .{}), "initWithFrame:configuration:", Id, .{ native_ui.bounds(found.window.content), configuration });
-        _ = web_inspector.configureWindow(tab.web, delegate);
-        send(tab.web, "setInspectable:", void, .{found.window.mode == .regular});
-        send(tab.web, "setAllowsBackForwardNavigationGestures:", void, .{true});
-        send(tab.web, "setAllowsMagnification:", void, .{true});
-        send(tab.web, "setCustomUserAgent:", void, .{userAgent()});
-        send(tab.web, "setNavigationDelegate:", void, .{delegate});
-        send(tab.web, "setUIDelegate:", void, .{delegate});
+        found.window.createWebView(tab, configuration);
         // WebKit starts this request after the delegate returns. Use its known
         // destination now so target=_blank tabs never begin with a cached globe.
         const destination = send(send(action, "request", Id, .{}), "URL", Id, .{});
         if (destination != null) found.window.navigationIcon(tab, destination);
         found.window.updateTabMetadata(tab);
-        tab.observe();
         found.window.attach() catch |e| report(e);
         return tab.web;
     };
@@ -2782,15 +2840,19 @@ test "AppKit window palette and live WebKit tab identity" {
     try std.testing.expect(w.input != null);
     try std.testing.expectEqual(native_ui.bounds(w.root), native_ui.bounds(w.backdrop));
     try std.testing.expectEqual(@as(f64, 750), native_ui.bounds(w.surface).size.width);
+    try std.testing.expect(w.palette_embedded and w.overlay == null);
+    try std.testing.expect(w.selected().?.web == null and w.selected().?.observation == null);
+    // The caret fixture supplies its own address without starting navigation.
+    w.ensureWebView(w.selected().?);
     const original = w.selected().?.web;
     w.dismissPalette();
     try testLongPaletteAddress(w);
-    try w.presentPalette(true, false);
+    try w.presentPalette(false);
     try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
     ui.native.textField(w.input).setText("example.test");
     try w.search();
     try std.testing.expect(eqText(w.results.items[0].action, "navigate"));
-    try std.testing.expectEqualStrings("Open New Tab", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Open", w.palette_actions.?.primary_label.text());
     // Row identities and the active field editor survive live filtering.
     const palette_input = w.input;
     const editor = send(w.input, "currentEditor", Id, .{});
@@ -2831,7 +2893,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try std.testing.expect(w.input == null and w.selected().?.web == original);
     try w.store.close(w.tabs.items[1].id);
     try w.sync();
-    try w.presentPalette(true, false);
+    try perform(w, .new_tab);
     ui.native.textField(w.input).setText("about:blank");
     try w.search();
     try testClick(ui.native.id(w.palette_actions.?.primary));
@@ -2878,12 +2940,16 @@ test "AppKit window palette and live WebKit tab identity" {
     // Exercise the real window/menu route with WebKit as first responder.
     _ = send(w.native, "makeFirstResponder:", bool, .{moved.web});
     try std.testing.expect(try testShortcut(w, "l", command, 37));
-    try std.testing.expect(w.input != null and !w.store.new_tab);
+    try std.testing.expect(w.input != null and !w.palette_embedded);
     w.dismissPalette();
     _ = send(w.native, "makeFirstResponder:", bool, .{moved.web});
     try std.testing.expect(try testShortcut(w, "t", command, 17));
-    try std.testing.expect(w.input != null and w.store.new_tab);
-    w.dismissPalette();
+    try std.testing.expect(w.input != null and w.palette_embedded);
+    try std.testing.expectEqual(@as(usize, 3), w.tabs.items.len);
+    try std.testing.expect(w.web() == null);
+    try std.testing.expect(try testShortcut(w, "w", command, 13));
+    try std.testing.expect(w.selected() == moved);
+
     // A persistent close control closes its current tab after indices shift.
     _ = try w.store.add(.web, null, true);
     try w.sync();
@@ -2908,7 +2974,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try std.testing.expect(w.native_page != null);
     try perform(w, .settings);
     try std.testing.expect(w.selected().?.kind == .settings);
-    try w.presentPalette(false, false);
+    try w.presentPalette(false);
     // Keyboard selection changes the action and URL-only hints in place.
     const action_button = w.palette_actions.?.primary;
     const action_capsule = w.palette_actions.?.capsule;
@@ -2949,7 +3015,7 @@ test "AppKit window palette and live WebKit tab identity" {
     }
     // Native events address their owner, independently of the global active window.
     // The test runner may have no key window; exercise that fallback as well.
-    try other.presentPalette(false, false);
+    try other.presentPalette(false);
     const target = if (active() == other) w else other;
     const untouched = if (target == other) w else other;
     try std.testing.expect(active() != target);
@@ -3012,6 +3078,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try std.testing.expectEqualStrings("about:blank", o.text(w.selected().?.url));
     send(delegate, "application:openURLs:", void, .{ application, incoming });
     try std.testing.expectEqual(count_before + 2, w.tabs.items.len);
+    try testNativeNewTabs();
     try testNewWindowPalette(w);
     try testWebMenus(w);
     try testFittingTabs();
@@ -3083,7 +3150,7 @@ fn testLongPaletteAddress(w: *Window) !void {
         send(w.native, "setContentSize:", void, .{o.Size{ .width = width, .height = 800 }});
         w.layout();
         try std.testing.expect(broder_test_key(w.native, "l", command, 37));
-        try std.testing.expect(w.input != null and !w.store.new_tab);
+        try std.testing.expect(w.input != null and !w.palette_embedded);
         try std.testing.expectEqualStrings(address, ui.native.textField(w.input).text());
         const input = w.input;
         const editor = send(input, "currentEditor", Id, .{});
@@ -3124,6 +3191,112 @@ fn testLongPaletteAddress(w: *Window) !void {
     try std.testing.expect(broder_test_desktop_isolated());
 }
 
+fn testTypeText(w: *Window, text: []const u8) !void {
+    for (text) |letter| {
+        const character = [_:0]u8{letter};
+        try std.testing.expect(broder_test_key(w.native, &character, 0, 0));
+    }
+}
+
+fn testPaletteGutter(w: *Window) !void {
+    send(w.results_scroll, "tile", void, .{});
+    const scroller = send(w.results_scroll, "verticalScroller", Id, .{});
+    const track = send(w.results_scroll, "convertRect:fromView:", o.Rect, .{ native_ui.bounds(scroller), scroller });
+    try std.testing.expect(track.size.width > 0);
+    const rows = &w.palette_rows.?;
+    for (rows.rows[0..rows.count]) |row| {
+        const button = ui.native.id(row.button);
+        const frame = send(w.results_scroll, "convertRect:fromView:", o.Rect, .{ native_ui.bounds(button), button });
+        try std.testing.expect(frame.origin.x + frame.size.width + 2 <= track.origin.x);
+    }
+}
+
+fn testNativeNewTabs() !void {
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer closeWindow(w);
+        try std.testing.expect(w.palette_embedded and w.overlay == null);
+        try std.testing.expect(w.web() == null and w.selected().?.observation == null);
+        try std.testing.expect(send(w.surface, "superview", Id, .{}) == w.native_page);
+        const first = w.selected().?;
+        try std.testing.expect(try testShortcut(w, "t", command, 17));
+        try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+        try std.testing.expect(w.selected() != first and w.web() == null);
+        try testClick(ui.native.id(w.new_tab_button.?));
+        try std.testing.expectEqual(@as(usize, 3), w.tabs.items.len);
+        try std.testing.expectEqual(@as(usize, 3), try w.store.count());
+        const empty = w.selected().?;
+        const button = empty.cell.?.button;
+        for (w.tabs.items) |tab| try std.testing.expect(tab.web == null and tab.observation == null);
+        try testTypeText(w, "draft");
+        try std.testing.expectEqualStrings("draft", o.text(empty.draft));
+        try std.testing.expect(try testShortcut(w, "\t", control | shift, 48));
+        try std.testing.expect(w.selected() != empty and w.palette_embedded);
+        try std.testing.expect(try testShortcut(w, "\t", control, 48));
+        try std.testing.expect(w.selected() == empty and w.palette_embedded);
+        try std.testing.expectEqualStrings("draft", ui.native.textField(w.input).text());
+        const input = w.input;
+        try std.testing.expect(broder_test_key(w.native, "\x1b", 0, 53));
+        try std.testing.expect(w.input == input and w.palette_embedded and w.web() == null);
+        try std.testing.expectEqualStrings("", ui.native.textField(w.input).text());
+        try std.testing.expectEqual(@as(usize, 3), w.tabs.items.len);
+        if (getenv("BRODER_SNAPSHOT")) |path| {
+            var filename: [2048]u8 = undefined;
+            try snapshot(w, try std.fmt.bufPrint(&filename, "{s}.{s}-new-tab.png", .{ std.mem.span(path), @tagName(mode) }));
+        }
+        // Embed at the same root coordinates as the modal palette at both sizes.
+        var embedded_frames: [2]o.Rect = undefined;
+        for ([_]o.Size{ .{ .width = 1180, .height = 800 }, .{ .width = 680, .height = 480 } }, 0..) |size, i| {
+            send(w.native, "setContentSize:", void, .{size});
+            w.layout();
+            try testPaletteGutter(w);
+            embedded_frames[i] = send(w.root, "convertRect:fromView:", o.Rect, .{ native_ui.bounds(w.surface), w.surface });
+        }
+        try testTypeText(w, "about:blank");
+        try std.testing.expect(broder_test_key(w.native, "\r", 0, 36));
+        try std.testing.expect(w.selected() == empty);
+        try std.testing.expectEqual(button, empty.cell.?.button);
+        try std.testing.expectEqual(@as(usize, 3), w.tabs.items.len);
+        try std.testing.expect(empty.web != null and empty.observation != null);
+        try std.testing.expectEqualStrings("about:blank", o.text(empty.url));
+        try std.testing.expect(w.input == null and w.native_page == null and !w.palette_embedded);
+        const web = empty.web;
+        try w.presentPalette(true);
+        try std.testing.expect(w.overlay != null);
+        ui.native.textField(w.input).setText("");
+        try w.search(); // Keep enough results to exercise a visible scrollbar at both sizes.
+        for ([_]o.Size{ .{ .width = 1180, .height = 800 }, .{ .width = 680, .height = 480 } }, 0..) |size, i| {
+            send(w.native, "setContentSize:", void, .{size});
+            w.layout();
+            try testPaletteGutter(w);
+            const frame = send(w.root, "convertRect:fromView:", o.Rect, .{ native_ui.bounds(w.surface), w.surface });
+            try std.testing.expectEqual(embedded_frames[i], frame);
+        }
+        try std.testing.expect(broder_test_key(w.native, "\x1b", 0, 53));
+        try std.testing.expect(w.input == null and empty.web == web);
+        try perform(w, .new_tab);
+        try testTypeText(w, "move this draft");
+        const native_tab = w.selected().?;
+        try moveTab(w, w.tabs.items.len - 1);
+        const moved = windows.items[windows.items.len - 1];
+        defer closeWindow(moved);
+        try std.testing.expect(moved.selected() == native_tab and moved.web() == null);
+        try std.testing.expect(moved.palette_embedded and moved.overlay == null);
+        try std.testing.expectEqualStrings("move this draft", ui.native.textField(moved.input).text());
+        // Switching to a result in another window must leave this native page intact.
+        try perform(w, .new_tab);
+        const source_input = w.input;
+        const source_tab = w.selected();
+        const target_index = for (w.results.items, 0..) |result, i| {
+            if (eq(result.tab, native_tab.id)) break i;
+        } else return error.MissingMovedTabResult;
+        w.selection = target_index;
+        try w.activateResult(0);
+        try std.testing.expect(w.input == source_input and w.palette_embedded and w.selected() == source_tab);
+        try std.testing.expect(moved.selected() == native_tab and moved.palette_embedded);
+    }
+}
+
 fn testNewWindowPalette(parent: *Window) !void {
     const parent_count = parent.tabs.items.len;
     const parent_tab = parent.selected();
@@ -3143,7 +3316,8 @@ fn testNewWindowPalette(parent: *Window) !void {
             try std.testing.expect(created != parent and created.input != null);
             try std.testing.expectEqual(@as(usize, 1), created.tabs.items.len);
             const empty = created.selected().?;
-            const web = empty.web;
+            try std.testing.expect(empty.web == null and empty.observation == null);
+            try std.testing.expect(created.palette_embedded and created.overlay == null);
             const cell = ui.native.id(empty.cell.?.root);
             try std.testing.expect(empty.kind == .web and o.text(empty.url).len == 0);
             const address = "about:blank";
@@ -3164,10 +3338,11 @@ fn testNewWindowPalette(parent: *Window) !void {
             try std.testing.expectEqual(@as(usize, 1), created.tabs.items.len);
             try std.testing.expectEqual(@as(usize, 1), try created.store.count());
             try std.testing.expect(created.input == null and !created.store.palette);
-            try std.testing.expect(created.selected() == empty and empty.web == web);
+            try std.testing.expect(created.selected() == empty and empty.web != null);
             try std.testing.expectEqual(cell, ui.native.id(empty.cell.?.root));
             try std.testing.expectEqualStrings(address, o.text(empty.url));
             try std.testing.expect(eq(try created.store.selected(), empty.id));
+            const web = empty.web;
             const deadline = model.now() + 8;
             while (!eqText(send(send(web, "URL", Id, .{}), "absoluteString", Id, .{}), address) and model.now() < deadline) pump();
             try std.testing.expectEqualStrings(address, a.absolute(send(web, "URL", Id, .{})));
@@ -3523,7 +3698,7 @@ fn testFittingTabs() !void {
     try testClick(ui.native.id(w.tabs.items[0].cell.?.close));
     try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
     try testClick(ui.native.id(w.new_tab_button.?));
-    try std.testing.expect(w.input != null and w.store.new_tab);
+    try std.testing.expect(w.input != null and w.palette_embedded);
     w.dismissPalette();
     try std.testing.expect(broder_test_desktop_isolated());
 }
@@ -3582,6 +3757,7 @@ fn testTabInsertion() !void {
     try w.sync();
     const source = w.tabs.items[5];
     const next = w.tabs.items[6];
+    try load(w, source, a.url("about:blank"));
     const source_web = source.web;
     const source_button = source.cell.?.button;
     const old_appearance = o.retain(send(application, "appearance", Id, .{}));
@@ -3689,10 +3865,10 @@ fn testTabInsertion() !void {
     try std.testing.expect(w.selected() == w.tabs.items[0]);
     try std.testing.expect(try testShortcut(w, "{", command | shift, 33));
     try std.testing.expect(w.selected() == w.tabs.items[w.tabs.items.len - 1]);
-    try w.presentPalette(false, false);
+    try w.presentPalette(false);
     try std.testing.expect(try testShortcut(w, "]", command | shift, 30));
     try std.testing.expect(w.selected() == w.tabs.items[0]);
-    try std.testing.expect(!w.store.palette and w.overlay == null);
+    try std.testing.expect(w.store.palette and w.palette_embedded and w.overlay == null);
     try std.testing.expect(try testShortcut(w, "[", command | shift, 33));
     try std.testing.expect(w.selected() == w.tabs.items[w.tabs.items.len - 1]);
     try std.testing.expect(other.selected() == other_selected);
@@ -4194,6 +4370,11 @@ fn testWebMenus(w: *Window) !void {
     _ = try w.store.add(.web, null, true);
     try w.sync();
     const tab = w.selected().?;
+    // Context-menu history starts with an unvisited WebView, without an
+    // about:blank entry preceding the two real local navigation fixtures.
+    w.ensureWebView(tab);
+    w.dismissPalette();
+    try w.attach();
     const web = tab.web;
     const empty = try testNavigationMenu(web, false, false);
     o.release(empty);
@@ -4205,8 +4386,9 @@ fn testWebMenus(w: *Window) !void {
     try std.testing.expectEqualStrings("New Tab", o.text(send(plus, "accessibilityLabel", Id, .{})));
     _ = send(plus, "scrollRectToVisible:", bool, .{native_ui.bounds(plus)});
     try testClick(plus);
-    try std.testing.expect(w.input != null and w.store.new_tab);
-    w.dismissPalette();
+    try std.testing.expect(w.input != null and w.palette_embedded and w.web() == null);
+    try perform(w, .close_tab);
+    try std.testing.expect(w.selected() == tab);
 
     // Localized titles, tags, and identifiers must not leave duplicate native
     // navigation. Keep editing and Inspect Element objects/targets untouched.
@@ -4523,7 +4705,7 @@ fn websiteData(web: Id) Id {
     return send(send(web, "configuration", Id, .{}), "websiteDataStore", Id, .{});
 }
 fn testPrivateWindows(regular: *Window) !void {
-    _ = try regular.store.add(.web, null, true);
+    _ = try regular.store.add(.web, a.url("about:blank"), true);
     try regular.sync();
     regular.dismissPalette();
     const disk = regular.store.db;
@@ -4541,8 +4723,8 @@ fn testPrivateWindows(regular: *Window) !void {
     // A separately requested private window starts clean; related windows inherit.
     try std.testing.expect(private.store.db.handle != disk.handle);
     try std.testing.expect(private.store.db.handle != separate.store.db.handle);
-    try std.testing.expect(!send(websiteData(private.web()), "isPersistent", bool, .{}));
-    try std.testing.expect(websiteData(private.web()) != websiteData(separate.web()));
+    try std.testing.expect(!send(private.storage_owner.?.website_data, "isPersistent", bool, .{}));
+    try std.testing.expect(private.storage_owner.?.website_data != separate.storage_owner.?.website_data);
     try std.testing.expect(send(websiteData(regular.web()), "isPersistent", bool, .{}));
     const files = try private.store.db.query("PRAGMA database_list", &.{});
     {
@@ -4550,13 +4732,15 @@ fn testPrivateWindows(regular: *Window) !void {
         while (try files.next()) try std.testing.expectEqualStrings("", files.text(2));
     }
     try std.testing.expectEqual(@as(i64, 2), try private.store.db.scalar("PRAGMA temp_store", &.{}));
-    try std.testing.expect(broder_test_cookie_set(websiteData(private.web()), "private-secret"));
-    try std.testing.expectEqual(@as(c_int, 1), broder_test_cookie_has(websiteData(private.web()), "private-secret"));
-    try std.testing.expectEqual(@as(c_int, 0), broder_test_cookie_has(websiteData(separate.web()), "private-secret"));
+    try std.testing.expect(broder_test_cookie_set(private.storage_owner.?.website_data, "private-secret"));
+    try std.testing.expectEqual(@as(c_int, 1), broder_test_cookie_has(private.storage_owner.?.website_data, "private-secret"));
+    try std.testing.expectEqual(@as(c_int, 0), broder_test_cookie_has(separate.storage_owner.?.website_data, "private-secret"));
     try std.testing.expectEqual(@as(c_int, 0), broder_test_cookie_has(websiteData(regular.web()), "private-secret"));
 
     private.owned_icons.fetch = broder_test_icon_fetch;
     const source = private.selected().?;
+    try std.testing.expect(source.web == null and private.palette_embedded);
+    try load(private, source, a.url("about:blank"));
     _ = send(source.web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Private sentinel</title><link rel=icon href=https://broder.test/private-only.png><h1>Private fixture</h1>"), a.url("https://private.broder.test/sentinel") });
     const deadline = model.now() + 8;
     while ((!eqText(send(source.web, "title", Id, .{}), "Private sentinel") or send(source.web, "isLoading", bool, .{})) and model.now() < deadline) pump();
@@ -4574,6 +4758,7 @@ fn testPrivateWindows(regular: *Window) !void {
     try std.testing.expectEqual(@as(usize, 0), separate.owned_icons.entries.items.len);
     for (icon_cache.entries.items) |entry| try std.testing.expect(!eqText(entry.key, "https://broder.test/private-only.png"));
     separate.owned_icons.fetch = broder_test_icon_fetch;
+    try load(separate, separate.selected().?, a.url("about:blank"));
     _ = send(separate.web(), "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Separate private root</title><link rel=icon href=https://broder.test/private-only.png>"), a.url("https://private.broder.test/other") });
     const separate_deadline = model.now() + 8;
     while ((!eqText(send(separate.web(), "title", Id, .{}), "Separate private root") or send(separate.web(), "isLoading", bool, .{})) and model.now() < separate_deadline) pump();
@@ -4677,13 +4862,13 @@ fn testPrivateWindows(regular: *Window) !void {
     try std.testing.expectError(error.InvalidParentWindow, makeWindowMode(null, null, true, .private, private));
     const fresh = try makeWindowMode(null, null, true, .private, null);
     defer send(fresh.native, "performClose:", void, .{@as(Id, null)});
-    try std.testing.expectEqual(@as(c_int, 0), broder_test_cookie_has(websiteData(fresh.web()), "private-secret"));
+    try std.testing.expectEqual(@as(c_int, 0), broder_test_cookie_has(fresh.storage_owner.?.website_data, "private-secret"));
     try std.testing.expectEqual(@as(i64, 0), try fresh.store.db.scalar("SELECT count(*) FROM visits", &.{}));
     try std.testing.expect(try fresh.store.reopen() == null);
     if (getenv("BRODER_SNAPSHOT")) |path| {
         var screenshot_path: [4096]u8 = undefined;
         try snapshot(fresh, try std.fmt.bufPrint(&screenshot_path, "{s}.private.png", .{std.mem.span(path)}));
-        try fresh.presentPalette(false, false);
+        try fresh.presentPalette(false);
         try snapshot(fresh, try std.fmt.bufPrint(&screenshot_path, "{s}.private-palette.png", .{std.mem.span(path)}));
         fresh.dismissPalette();
         // Capture each built-in surface with the same chrome in both modes.
@@ -4985,7 +5170,7 @@ fn testTabDragging() !void {
     try std.testing.expect(broder_test_tab_drag_start(button));
     try dragSnapshot("reordering", "drag-start", "The source cell is hidden and its tab image becomes the ghost.", button, &.{w});
     try std.testing.expect(broder_test_tab_drag_fixed_size(button, false));
-    try std.testing.expect(w.input == null and w.selected() == first);
+    try std.testing.expect(w.palette_embedded and w.input != null and w.selected() == first);
     try std.testing.expect(send(cell, "isHidden", bool, .{}));
     // Hovering anywhere in the source's gap keeps its current position.
     for ([_]f64{ 0.25, 0.75 }) |fraction| {
@@ -5236,6 +5421,7 @@ fn testFileResult(web: Id, multiple: bool) !void {
     try std.testing.expectEqualStrings(if (multiple) first ++ ",{\"name\":\"bytes.bin\",\"size\":4,\"type\":\"application/macbinary\",\"bytes\":[0,255,10,128]}]}" else first ++ "]}", o.text(result));
 }
 fn testDragFixturePage(w: *Window) !void {
+    try load(w, w.selected().?, a.url("about:blank"));
     const web = w.selected().?.web;
     _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Tab drag preview</title><body style='margin:0;background:#176bc0;color:white;height:100vh;font:18px system-ui'><main style='padding:48px'><h1>Live contents</h1><p>This page stays alive while its tab moves between windows.</p><p>The drag preview shows these page pixels, without a title bar.</p></main><script>window.dragSentinel='preserved'</script>"), a.url("https://tab-drag.broder.test/preview") });
     const loaded_deadline = model.now() + 8;
@@ -5254,8 +5440,8 @@ fn testMultiWindowTabDragging() !void {
     dragFixtureWindow(source, 100, 300);
     errdefer dragSnapshot("cross-window", "failure-source", "Source state at the failing assertion, before teardown.", null, &.{source}) catch {};
     const page = source.selected().?;
-    const web = page.web;
     try testDragFixturePage(source);
+    const web = page.web;
     const origin = try testJavaScript(web, "String(performance.timeOrigin)");
     defer o.release(origin);
     const button = ui.native.id(page.cell.?.button);
@@ -5400,7 +5586,7 @@ fn testMultiWindowTabDragging() !void {
     try std.testing.expectEqual(@as(usize, 1), detached.tabs.items.len);
     // Moving the last private tab must keep its shared storage alive in the
     // destination, and must not expose it to regular or independent windows.
-    const private = try makeWindowMode(null, null, true, .private, null);
+    const private = try makeWindowMode(null, a.url("about:blank"), true, .private, null);
     defer if (!private.closed) send(private.native, "performClose:", void, .{@as(Id, null)});
     const related = try private.childWindow(null, false);
     defer if (!related.closed) send(related.native, "performClose:", void, .{@as(Id, null)});
@@ -5486,7 +5672,7 @@ fn testWebFileDrops() !void {
         _ = try w.store.add(.web, a.url("about:blank"), true);
         try w.sync();
         try std.testing.expectEqual(@as(usize, 0), send(delegate, "_webView:dragDestinationActionMaskForDraggingInfo:", usize, .{ web, @as(Id, null) }));
-        try w.presentPalette(false, false);
+        try w.presentPalette(false);
         try std.testing.expectEqual(@as(usize, 0), send(delegate, "_webView:dragDestinationActionMaskForDraggingInfo:", usize, .{ w.web(), @as(Id, null) }));
     }
     try std.testing.expect(broder_test_desktop_isolated());
@@ -5580,6 +5766,7 @@ fn testWebFilePanels() !void {
         // Cancellation detaches the native callback from the browser before
         // tab changes, navigation, movement, disposal or a late OK response.
         for (0..5) |lifecycle| {
+            if (w.web() == null) try load(w, w.selected().?, a.url("about:blank"));
             try testFilePage(w.web());
             try testOpenFilePanel(w, .single, false, false);
             switch (lifecycle) {
@@ -5668,7 +5855,7 @@ fn testPopupClosure() !void {
 extern "c" fn broder_test_web_fullscreen_state(Id, isize) void;
 fn testMetadataObservations() !void {
     for ([_]Window.Mode{ .regular, .private }) |mode| {
-        const w = try makeWindowMode(null, null, true, mode, null);
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
         defer if (!w.closed) closeWindow(w);
         w.dismissPalette();
         const tab = w.selected().?;
@@ -5766,7 +5953,7 @@ fn testMetadataObservations() !void {
 
 fn testTabSyncFailureCleanup() !void {
     for ([_]Window.Mode{ .regular, .private }) |mode| {
-        const w = try makeWindowMode(null, null, true, mode, null);
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
         defer closeWindow(w);
         const original = w.selected().?;
         const original_observer = original.observation;
@@ -5807,10 +5994,10 @@ fn testTabSyncFailureCleanup() !void {
 
 fn testAttachmentEvents() !void {
     for ([_]Window.Mode{ .regular, .private }) |mode| {
-        const w = try makeWindowMode(null, null, true, mode, null);
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
         defer if (!w.closed) closeWindow(w);
         const first = w.selected().?;
-        _ = try w.store.add(.web, null, true);
+        _ = try w.store.add(.web, a.url("about:blank"), true);
         try w.sync();
         try std.testing.expect(send(first.web, "superview", Id, .{}) == w.content);
         try std.testing.expect(send(first.web, "isHidden", bool, .{}));
@@ -5823,9 +6010,7 @@ fn testAttachmentEvents() !void {
         try w.store.select(first.id);
         try w.sync();
         try std.testing.expect(!send(old_timer, "isValid", bool, .{}));
-        // The selected empty tab shows its native start page over the glass;
-        // its attached blank WebView stays hidden until navigation.
-        try std.testing.expect(send(first.web, "isHidden", bool, .{}));
+        try std.testing.expect(!send(first.web, "isHidden", bool, .{}));
         // Only the background tab expires; selected tabs have no deadline.
         const background = w.tabs.items[1];
         try w.store.db.execute("UPDATE tab_focus SET last_active_at=? WHERE tab_id=?", &.{ .{ .real = model.now() - 59.9 }, value(background.id) });

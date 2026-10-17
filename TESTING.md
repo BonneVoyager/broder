@@ -51,6 +51,15 @@ arrow selection, Cmd+L/T/W, preserved view identities, and settings scroll
 position. WebKit still loads local HTML, evaluates JavaScript, and fetches
 favicon fixtures through the production URL session.
 
+New-tab checks exercise both `⌘T` and the plus button in regular and private
+windows. Each creates a selected, persisted tab immediately, with an embedded
+native palette and no WebView or WebKit observer. Tests cover draft restoration
+after switching and moving tabs, Escape clearing the draft, and navigation
+creating a WebView without changing the tab or its controls. The embedded and
+overlay palettes must have identical window coordinates at normal and narrow
+sizes, with every result row clear of the scrollbar's gutter. `-Dsnapshot` also exports `.regular-new-tab.png` and
+`.private-new-tab.png` views.
+
 The long-address regression opens a URL several times wider than the input with
 Cmd+L at normal and narrow window sizes. It checks the native insertion point's layout
 against the input bounds after every left/right arrow, endpoint shortcut, and

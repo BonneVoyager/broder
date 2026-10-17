@@ -44,7 +44,6 @@ pub const Store = struct {
     db: Database,
     window: o.Id,
     palette: bool = false,
-    new_tab: bool = false,
     pub fn init(db: Database, existing: o.Id) !Store {
         const id = existing orelse uuid();
         try db.execute("INSERT OR IGNORE INTO windows(id,position) VALUES (?,(SELECT COALESCE(MAX(position),-1)+1 FROM windows))", &.{obj(id)});
@@ -93,7 +92,6 @@ pub const Store = struct {
         try self.db.exec("COMMIT");
         if (select_tab) {
             self.palette = kind == .web and url == null;
-            self.new_tab = false;
         }
         return id;
     }
@@ -228,21 +226,18 @@ pub const Store = struct {
         try self.selectRow(first);
         try self.db.exec("COMMIT");
         self.palette = false;
-        self.new_tab = false;
     }
     fn detachSource(self: Store, id: o.Id) !void {
         try self.db.execute("DELETE FROM tab_sources WHERE tab_id=? OR source_tab_id=?", &.{ obj(id), obj(id) });
     }
-    pub fn present(self: *Store, new_tab: bool) void {
+    pub fn present(self: *Store) void {
         self.palette = true;
-        self.new_tab = new_tab;
     }
     pub fn navigate(self: *Store, url: o.Id) !o.Id {
         const selected_id = try self.selected();
         const kind = try self.db.string("SELECT kind FROM tabs WHERE id=?", &.{obj(selected_id)});
-        const new = self.new_tab or !std.mem.eql(u8, o.text(kind), "web");
+        const new = !std.mem.eql(u8, o.text(kind), "web");
         self.palette = false;
-        self.new_tab = false;
         if (new) return self.add(.web, url, true);
         try self.db.execute("UPDATE tabs SET url=? WHERE id=?", &.{ t(a.absolute(url)), obj(selected_id) });
         return selected_id;
@@ -288,7 +283,7 @@ pub fn setZoom(db: Database, url: o.Id, value: f64) !void {
     try db.execute("INSERT INTO site_zoom(origin,level) VALUES (?,?) ON CONFLICT(origin) DO UPDATE SET level=excluded.level", &.{ obj(site), .{ .real = clampZoom(value) } });
 }
 
-test "new-tab palette defers creation; native reuse; MRU close; reorder and reopen" {
+test "new tabs exist before navigation; native reuse; MRU close; reorder and reopen" {
     const p = o.pool();
     defer o.release(p);
     const db = try Database.open(":memory:");
@@ -296,12 +291,13 @@ test "new-tab palette defers creation; native reuse; MRU close; reorder and reop
     var s = try Store.init(db, null);
     defer s.deinit();
     const original = try s.add(.web, a.url("https://example.test/original"), true);
-    s.present(true);
-    try std.testing.expectEqual(@as(usize, 1), try s.count());
+    const second = try s.add(.web, null, true);
+    s.present();
+    try std.testing.expectEqual(@as(usize, 2), try s.count());
     s.palette = false;
-    try std.testing.expectEqual(@as(usize, 1), try s.count());
-    s.present(true);
-    const second = try s.navigate(a.url("https://example.test/new"));
+    try std.testing.expectEqual(@as(usize, 2), try s.count());
+    s.present();
+    try std.testing.expectEqualStrings(o.text(second), o.text(try s.navigate(a.url("https://example.test/new"))));
     try std.testing.expectEqual(@as(usize, 2), try s.count());
     try std.testing.expectEqualStrings(o.text(second), o.text(try s.selected()));
     _ = try s.navigate(a.url("https://example.test/edited"));
