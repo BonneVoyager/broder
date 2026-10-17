@@ -744,6 +744,33 @@ bool broder_test_tab_drag_start(void *value) {
         && broder_test_desktop_isolated();
 }
 
+bool broder_test_tab_ghost_pixels(void *value) {
+    NSImage *image = [(__bridge id)value valueForKey:@"dragTabImage"];
+    NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:image.TIFFRepresentation];
+    if (!rep || !rep.hasAlpha || image.size.height != 30) return false;
+    // Corners stay transparent; empty capsule pixels must not contain a
+    // flattened opaque window backdrop. Sample below the title and favicon.
+    for (NSNumber *x in @[@0, @(rep.pixelsWide - 1)]) {
+        for (NSNumber *y in @[@0, @(rep.pixelsHigh - 1)]) {
+            if ([rep colorAtX:x.integerValue y:y.integerValue].alphaComponent > 0.1) return false;
+        }
+    }
+    NSInteger y = (NSInteger)(rep.pixelsHigh * 27.0 / image.size.height);
+    for (NSInteger x = rep.pixelsWide / 3; x < rep.pixelsWide * 2 / 3; x++) {
+        CGFloat alpha = [rep colorAtX:x y:y].alphaComponent;
+        if (alpha < 0.25 || alpha > 0.9) return false;
+    }
+    // Fading the whole snapshot would also fade the foreground. The fixture's
+    // real favicon must retain opaque pixels inside its 16-point glyph.
+    NSUInteger opaque = 0;
+    for (NSInteger y = rep.pixelsHigh / 3; y < rep.pixelsHigh * 2 / 3; y++) {
+        for (NSInteger x = 13 * rep.pixelsWide / image.size.width; x < 25 * rep.pixelsWide / image.size.width; x++) {
+            if ([rep colorAtX:x y:y].alphaComponent > 0.95) opaque++;
+        }
+    }
+    return opaque >= 20;
+}
+
 bool broder_test_tab_drag_fixed_size(void *value, bool contentsAllowed) {
     id<NSDraggingSource> source = (__bridge id<NSDraggingSource>)value;
     NSImage *image = [(id)source valueForKey:@"dragImage"];

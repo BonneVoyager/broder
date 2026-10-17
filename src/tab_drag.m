@@ -44,6 +44,51 @@ extern void *broder_tab_drag_read_files(void *pasteboard);
 - (void)hideHoverPreview;
 @end
 
+// A glass view's cached display includes an opaque, flattened backdrop. Capture
+// only the foreground controls, then give the drag image its own translucent
+// capsule. Keep text and favicon at full opacity as the ghost crosses windows.
+void *broder_tab_drag_image(void *value) {
+    NSButton *button = (__bridge NSButton *)value;
+    NSView *cell = button.superview;
+    NSView *glass = nil;
+    Class glassClass = NSClassFromString(@"BroderGlassBackdrop");
+    for (NSView *child in cell.subviews) {
+        if ([child isKindOfClass:glassClass]) { glass = child; break; }
+    }
+    NSView *foreground = glass ? button : cell;
+    [cell layoutSubtreeIfNeeded];
+    [cell displayIfNeeded];
+    NSBitmapImageRep *rep = [foreground bitmapImageRepForCachingDisplayInRect:foreground.bounds];
+    __block NSColor *base;
+    [cell.effectiveAppearance performAsCurrentDrawingAppearance:^{
+        [foreground cacheDisplayInRect:foreground.bounds toBitmapImageRep:rep];
+        base = [NSColor.windowBackgroundColor colorUsingColorSpace:NSColorSpace.deviceRGBColorSpace];
+        NSColor *tint = [glass valueForKey:@"tintColor"];
+        if (tint) base = [base blendedColorWithFraction:tint.alphaComponent ofColor:tint];
+    }];
+    NSImage *contents = [[NSImage alloc] initWithSize:foreground.bounds.size];
+    [contents addRepresentation:rep];
+    if (!glass) return (__bridge_retained void *)contents;
+    CGFloat radius = MIN(cell.layer.cornerRadius, MIN(NSWidth(cell.bounds), NSHeight(cell.bounds)) / 2);
+    NSColor *top = [[base blendedColorWithFraction:0.13 ofColor:NSColor.whiteColor] colorWithAlphaComponent:0.78];
+    NSColor *bottom = [base colorWithAlphaComponent:0.64];
+    NSGradient *fill = [[NSGradient alloc] initWithStartingColor:top endingColor:bottom];
+    NSImage *image = [NSImage imageWithSize:cell.bounds.size flipped:YES drawingHandler:^BOOL(NSRect rect) {
+        NSBezierPath *capsule = [NSBezierPath bezierPathWithRoundedRect:rect xRadius:radius yRadius:radius];
+        [capsule addClip];
+        [fill drawInRect:rect angle:90];
+        [[NSColor.whiteColor colorWithAlphaComponent:0.28] setStroke];
+        NSBezierPath *edge = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(rect, 0.5, 0.5)
+            xRadius:MAX(0, radius - 0.5) yRadius:MAX(0, radius - 0.5)];
+        edge.lineWidth = 1;
+        [edge stroke];
+        [contents drawInRect:rect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+            fraction:1 respectFlipped:YES hints:nil];
+        return YES;
+    }];
+    return (__bridge_retained void *)image;
+}
+
 static NSImage *tabContentsPreview(NSImage *contents) {
     return [NSImage imageWithSize:NSMakeSize(320, 220) flipped:YES drawingHandler:^BOOL(NSRect rect) {
         [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:8 yRadius:8] addClip];

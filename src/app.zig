@@ -5098,6 +5098,7 @@ extern "c" fn broder_test_drag_file_urls_only(Id, Id) void;
 extern "c" fn broder_test_drag_target(Id) Id;
 extern "c" fn broder_test_drag_images(Id) bool;
 extern "c" fn broder_test_tab_drag_start(Id) bool;
+extern "c" fn broder_test_tab_ghost_pixels(Id) bool;
 extern "c" fn broder_test_tab_drag_fixed_size(Id, bool) bool;
 extern "c" fn broder_test_tab_drag_end(Id, bool) void;
 extern "c" fn broder_test_tab_drag_release(Id, f64, f64, bool) void;
@@ -5120,12 +5121,48 @@ fn testTabDragArtifacts() !void {
         o.release(old_appearance);
         o.release(old_current);
     }
+    try testTabGhostAppearance();
     const appearance = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str("NSAppearanceNameAqua")});
     send(application, "setAppearance:", void, .{appearance});
     send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{appearance});
     try testTabDragging();
     try testMultiWindowTabDragging();
     passed = true;
+}
+
+fn testTabGhostAppearance() !void {
+    const w = try makeWindowWithInitial(null, null, false);
+    defer send(w.native, "performClose:", void, .{@as(Id, null)});
+    _ = try w.store.add(.web, null, false);
+    try w.sync();
+    dragFixtureWindow(w, 100, 300);
+    const cell = &w.tabs.items[0].cell.?;
+    const button = ui.native.id(cell.button);
+    const bytes = @embedFile("fixtures/favicon.png");
+    const data = send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ bytes.ptr, bytes.len });
+    const favicon = send(send(o.cls("NSImage"), "alloc", Id, .{}), "initWithData:", Id, .{data});
+    defer o.release(favicon);
+    for ([_][:0]const u8{ "dark", "light" }) |name| {
+        const appearance = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str(if (std.mem.eql(u8, name, "dark")) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua")});
+        send(application, "setAppearance:", void, .{appearance});
+        send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{appearance});
+        send(w.native, "setAppearance:", void, .{appearance});
+        cell.selected = null;
+        cell.update(0, "Glass tab drag", true, favicon, "globe");
+        try std.testing.expect(broder_test_tab_drag_start(button));
+        defer broder_test_tab_drag_end(button, false);
+        try dragSnapshot("glass-ghost", name, "Actual tab ghost: transparent corners, translucent capsule, opaque favicon and title.", button, &.{w});
+        if (cell.glass != null) try std.testing.expect(broder_test_tab_ghost_pixels(button));
+        // Render the production ghost panel itself, including its clear
+        // background, without ever ordering it onto the desktop.
+        const image = send(button, "dragTabImage", Id, .{});
+        const size = send(image, "size", o.Size, .{});
+        const rect = o.rect(0, 0, size.width, size.height);
+        const overlay = @import("tab_drag.zig").broder_tab_overlay_create(rect, image, rect);
+        defer o.release(overlay);
+        send(overlay, "setAppearance:", void, .{appearance});
+        try tabGoldenView(send(overlay, "contentView", Id, .{}), name, "tab-drag-ghost");
+    }
 }
 
 fn dragSnapshot(scenario: [:0]const u8, stage: [:0]const u8, description: [:0]const u8, source: Id, fixtures: []const *Window) !void {

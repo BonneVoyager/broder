@@ -20,6 +20,7 @@ extern "c" fn broder_tab_drag_drop(Id, Id, Id) bool;
 extern "c" fn broder_tab_drag_accept(Id, Id, Id) bool;
 extern "c" fn broder_tab_drag_cell(Id, Id) Id;
 extern "c" fn broder_tab_drag_source_moved(Id, Id, f64, f64) void;
+extern "c" fn broder_tab_drag_image(Id) Id;
 
 pub fn register() void {
     if (registered) return;
@@ -207,11 +208,8 @@ fn mouseDown(button: Id, _: o.Sel, event: Id) callconv(.c) void {
         const cell = o.retain(send(button, "superview", Id, .{}));
         defer o.release(cell);
         send(cell, "mouseExited:", void, .{next}); // Restore the favicon for the drag image.
-        const rep = send(cell, "bitmapImageRepForCachingDisplayInRect:", Id, .{n.bounds(cell)});
-        send(cell, "cacheDisplayInRect:toBitmapImageRep:", void, .{ n.bounds(cell), rep });
-        const image = send(send(o.cls("NSImage"), "alloc", Id, .{}), "initWithSize:", Id, .{n.bounds(cell).size});
+        const image = broder_tab_drag_image(button);
         defer o.release(image);
-        send(image, "addRepresentation:", void, .{rep});
         const payload = o.new("NSPasteboardItem");
         defer o.release(payload);
         _ = send(payload, "setString:forType:", bool, .{ send(button, "tabIdentifier", Id, .{}), o.string(tab_type) });

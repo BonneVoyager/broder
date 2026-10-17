@@ -178,6 +178,8 @@ The tab regressions compare native 1× PNGs against checked-in baselines in
 `test/snapshots/tabs`. The cases cover 2, 4, 12, and 24 tabs, 680- and
 1180-point windows, and loading/loaded favicons in light and dark appearances.
 Loading is also captured on inactive and blue selected tabs.
+The actual drag ghost has light/dark screenshot baselines too. Its pixel checks
+require transparent capsule corners, a translucent body, and an opaque favicon.
 The loading images crop to the tab itself so a missing ring or incorrectly sized
 favicon is a meaningful fraction of the comparison. Small per-channel drawing
 noise is tolerated; more than 0.5% changed pixels fails the test and saves the
@@ -192,6 +194,10 @@ mkdir -p .build/tab-snapshots
 zig build test -Doptimize=debug -Dtab-snapshots="$PWD/.build/tab-snapshots" --summary all
 zig build test -Doptimize=debug -Dupdate-tab-snapshots=true --summary all
 ```
+
+`-Ddrag-snapshots=/absolute/directory` saves the production ghost PNG separately
+at each drag stage, alongside offscreen window scenes and an HTML report in
+`latest/index.html`. The `glass-ghost` scenes capture both light and dark ghosts.
 
 Geometry checks also assert equal widths, every tab and New Tab fitting inside
 the strip, title hiding in crowded tabs, selection and close hit targets, stable
