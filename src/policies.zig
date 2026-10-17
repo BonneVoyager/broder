@@ -4,6 +4,24 @@ const a = @import("address.zig");
 const sql = @import("database.zig");
 pub const Kind = enum { location, microphone, camera };
 pub const Decision = enum { ask, allow, block };
+pub fn permissionKind(name: []const u8) ?Kind {
+    if (std.mem.eql(u8, name, "geolocation")) return .location;
+    if (std.mem.eql(u8, name, "camera")) return .camera;
+    if (std.mem.eql(u8, name, "microphone")) return .microphone;
+    return null;
+}
+
+/// WKSecurityOrigin uses an integer port (zero for the default port).
+pub fn originURL(origin: o.Id) o.Id {
+    const scheme = o.text(o.send(origin, "protocol", o.Id, .{}));
+    const host = o.text(o.send(origin, "host", o.Id, .{}));
+    const port = o.send(origin, "port", isize, .{});
+    if (host.len == 0 or port < 0 or port > 65535) return null;
+    var buffer: [4096]u8 = undefined;
+    const ipv6 = std.mem.indexOfScalar(u8, host, ':') != null and !std.mem.startsWith(u8, host, "[");
+    const text = std.fmt.bufPrint(&buffer, "{s}://{s}{s}{s}:{d}", .{ scheme, if (ipv6) "[" else "", host, if (ipv6) "]" else "", port }) catch return null;
+    return a.url(text);
+}
 pub fn get(db: sql.Database, kind: Kind, origin: ?[]const u8) !Decision {
     if (origin) |site| {
         const saved = try db.string("SELECT decision FROM permission_overrides WHERE origin=? AND kind=?", &.{ .{ .text = site }, .{ .text = @tagName(kind) } });
@@ -29,6 +47,13 @@ pub fn requestDecision(db: sql.Database, kinds: []const Kind, url: o.Id) !Decisi
     if (!a.secure(url)) return .block;
     const origin = a.origin(url) orelse return .block;
     try db.execute("INSERT OR IGNORE INTO permission_sites(origin) VALUES (?)", &.{.{ .text = o.text(origin) }});
+    return queryDecision(db, kinds, url);
+}
+
+/// Permission queries must not register a site or change its saved decisions.
+pub fn queryDecision(db: sql.Database, kinds: []const Kind, url: o.Id) !Decision {
+    if (!a.secure(url) or kinds.len == 0) return .block;
+    const origin = a.origin(url) orelse return .block;
     var result: Decision = .allow;
     for (kinds) |kind| {
         const decision = try get(db, kind, o.text(origin));
@@ -66,4 +91,35 @@ test "insecure origins cannot inherit an allow default" {
     try set(db, .location, null, .allow);
     try std.testing.expectEqual(Decision.block, try requestDecision(db, &.{.location}, a.url("http://example.test")));
     try std.testing.expectEqual(Decision.allow, try requestDecision(db, &.{.location}, a.url("http://localhost:8000")));
+}
+
+test "permission queries are read only and share request decisions for every supported kind" {
+    const p = o.pool();
+    defer o.release(p);
+    const db = try sql.Database.open(":memory:");
+    defer db.deinit();
+    const url = a.url("https://example.test:443/path");
+    inline for (.{ Kind.location, Kind.camera, Kind.microphone }) |kind| {
+        try std.testing.expectEqual(Decision.ask, try queryDecision(db, &.{kind}, url));
+        try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM permission_sites", &.{}));
+        try set(db, kind, null, .allow);
+        try std.testing.expectEqual(Decision.allow, try queryDecision(db, &.{kind}, url));
+        try set(db, kind, "https://example.test", .block);
+        try std.testing.expectEqual(Decision.block, try queryDecision(db, &.{kind}, url));
+        try std.testing.expectEqual(Decision.block, try requestDecision(db, &.{kind}, url));
+        try set(db, kind, "https://example.test", .ask);
+        try std.testing.expectEqual(Decision.ask, try queryDecision(db, &.{kind}, url));
+        try remove(db, "https://example.test");
+        try std.testing.expectEqual(Decision.allow, try queryDecision(db, &.{kind}, url));
+        for ([_][]const u8{ "http://example.test", "file:///tmp/location.html", "about:blank" }) |insecure| {
+            try std.testing.expectEqual(Decision.block, try queryDecision(db, &.{kind}, a.url(insecure)));
+        }
+        try std.testing.expectEqual(Decision.block, try queryDecision(db, &.{kind}, null));
+    }
+    try std.testing.expectEqual(Decision.block, try queryDecision(db, &.{}, url));
+    try std.testing.expectEqual(Kind.location, permissionKind("geolocation").?);
+    try std.testing.expectEqual(Kind.camera, permissionKind("camera").?);
+    try std.testing.expectEqual(Kind.microphone, permissionKind("microphone").?);
+    try std.testing.expect(permissionKind("notifications") == null);
+    try std.testing.expect(permissionKind("unsupported") == null);
 }

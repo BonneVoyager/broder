@@ -1,0 +1,30 @@
+<!doctype html><title>Website permissions fixture</title>
+<script>
+window.result = '';
+function checkPermission(name) {
+  window.result = '';
+  navigator.permissions.query({name}).then(
+    status => window.result = status.state,
+    error => window.result = error.name);
+}
+function locate(watch = false, highAccuracy = false, continuous = false) {
+  window.result = '';
+  const success = position => {
+    window.result = [position.coords.latitude, position.coords.longitude, position.coords.accuracy].join(',');
+    if (watch && !continuous) navigator.geolocation.clearWatch(window.locationWatch);
+  };
+  const failure = error => {
+    window.result = 'error:' + error.code;
+    if (watch) navigator.geolocation.clearWatch(window.locationWatch);
+  };
+  const options = {maximumAge: 0, timeout: 5000, enableHighAccuracy: highAccuracy};
+  if (watch) window.locationWatch = navigator.geolocation.watchPosition(success, failure, options);
+  else navigator.geolocation.getCurrentPosition(success, failure, options);
+}
+function capture(name) {
+  window.result = '';
+  navigator.mediaDevices.getUserMedia({video: name === 'camera', audio: name === 'microphone'}).then(
+    stream => { stream.getTracks().forEach(track => track.stop()); window.result = 'captured'; },
+    error => window.result = error.name);
+}
+</script>

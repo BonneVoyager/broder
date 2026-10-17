@@ -107,6 +107,7 @@ void broder_test_prepare(void *windowClass, bool hidden) {
     hiddenTests = hidden;
     if (!hidden) return;
     [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    if (presentationGuardInstalled) return;
     Class cls = (__bridge Class)windowClass;
     SEL selector = @selector(orderWindow:relativeTo:);
     Method method = class_getInstanceMethod(cls, selector);

@@ -80,6 +80,45 @@ Modifier-dependent actions read `NSApp.currentEvent.modifierFlags`, not the
 physical keyboard's global state. A modifier held while using another app does
 not change the test's synthetic click.
 
+## Website permissions and location
+
+```sh
+zig build test -Doptimize=debug -Dtest-filter='WebKit location' --summary all
+```
+
+The location regression checks the registered WebKit callback, opens Broder's
+real permission dialog from `navigator.geolocation`, accepts its native Allow
+button, and checks exact coordinates from both `getCurrentPosition()` and
+`watchPosition()`. The test uses Broder's production provider registration and
+Core Location delegate bridge. Only the `CLLocationManager` hardware boundary
+is replaced; the test never installs a substitute WebKit provider or requests
+the Mac's location. Removing production provider registration must reproduce
+the original `TIMEOUT` instead of coordinates. A saved website denial must
+return `PERMISSION_DENIED` from both APIs.
+
+System-source tests cover first-use authorization, denied authorization,
+disabled services, source failure, transient `LocationUnknown`, high accuracy,
+and stopping updates after completion and navigation. Unavailable system
+sources must report `POSITION_UNAVAILABLE` rather than time out. Physical
+location acquisition and macOS privacy prompts still require testing the
+signed app on a real Mac.
+
+Camera and microphone checks use WebKit mock capture devices for real
+`getUserMedia()` calls. No system privacy prompts or real devices are used.
+Native delegate completions cover Ask, Allow, Block, Not Now, combined media
+requests, cancellation on navigation/tab selection/window closure, insecure
+origins, and background tabs. The same checks run in regular and private
+windows. Permission queries must reflect saved defaults and site overrides
+without writing sites to the profile. WebKit's privacy masking can return
+`prompt` before the corresponding feature has actually been requested.
+
+These tests dispatch native permission-button actions directly. For the live
+JavaScript calls, a test-only window visibility override lets WebKit process
+foreground-only APIs while its host window remains unordered and protected by
+the presentation guard. The override is removed before checking desktop
+isolation. This verifies browser integration, not real location accuracy or
+hardware/system authorization.
+
 ## Screenshots and benchmarks
 
 `-Dselection-snapshots=/absolute/directory` writes the selected-tab design

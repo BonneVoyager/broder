@@ -25,6 +25,7 @@ var download_manager: ?downloads.Manager = null;
 extern "c" fn broder_tab_drag_bind(Id, Id, Id, Id, Id) void;
 extern "c" fn broder_tab_drag_indicator(Id, f64, bool) void;
 extern "c" fn broder_permission(Id, isize) void;
+extern "c" fn broder_geolocation_configure(Id) void;
 const Id = o.Id;
 const send = o.send;
 const str = o.string;
@@ -116,7 +117,7 @@ const Result = struct {
         inline for (.{ "title", "subtitle", "symbol", "action", "address", "tab", "window" }) |field| o.release(@field(self, field));
     }
 };
-const Dialog = struct { tab: *Tab, block: Id, kind: enum { alert, confirm, prompt, media }, origin: Id = null, media_type: usize = 0 };
+const Dialog = struct { tab: *Tab, block: Id, kind: enum { alert, confirm, prompt, permission }, origin: Id = null, permission_kinds: []const policies.Kind = &.{} };
 const FilePanel = struct { tab: *Tab, session: Id };
 const WindowAction = struct { window: *Window, action: Action };
 fn commandClicked(context: WindowAction, _: ui.Button) void {
@@ -231,6 +232,8 @@ const Window = struct {
         tab.favicon = image;
     }
     fn configureWeb(self: *Window, config: Id) void {
+        broder_geolocation_configure(config);
+        send(config, "_setMediaCaptureEnabled:", void, .{true});
         std.debug.assert(!self.closed);
         if (self.mode == .private) send(config, "setWebsiteDataStore:", void, .{self.storage_owner.?.website_data});
         send(send(config, "preferences", Id, .{}), "setElementFullscreenEnabled:", void, .{true});
@@ -992,11 +995,11 @@ const Window = struct {
         _ = popup.select(@intCast(current));
     }
 
-    fn showDialog(self: *Window, tab: *Tab, message: Id, default_text: Id, block: Id, kind: @FieldType(Dialog, "kind")) void {
+    fn showDialog(self: *Window, tab: *Tab, message: Id, default_text: Id, block: Id, origin: Id, kind: @FieldType(Dialog, "kind")) void {
         self.cancelFilePanel();
         if (self.dialog != null) self.finishDialog(false);
         self.dismissPalette();
-        self.dialog = .{ .tab = tab, .block = broder_block_copy(block), .kind = kind };
+        self.dialog = .{ .tab = tab, .block = broder_block_copy(block), .kind = kind, .origin = o.retain(origin) };
         const size = native_ui.bounds(self.root).size;
         const overlay = native_ui.view("BroderOverlay", native_ui.bounds(self.root));
         native_ui.background(overlay, native_ui.alpha(native_ui.color("blackColor"), 0.2), 0);
@@ -1010,35 +1013,37 @@ const Window = struct {
         native_ui.add(overlay, panel);
         o.release(panel);
         self.surface = panel;
-        _ = ui.label(v(panel), .{ .text = if (kind == .media) "Website Permission" else "Website Message", .frame = o.rect(24, 24, w - 48, 26), .font_size = 20, .color = .primary });
+        _ = ui.label(v(panel), .{ .text = if (kind == .permission) "Website Permission" else "Website Message", .frame = o.rect(24, 24, w - 48, 26), .font_size = 20, .color = .primary });
         _ = ui.label(v(panel), .{ .text = o.text(message), .frame = o.rect(24, 66, w - 48, 100), .font_size = 14, .color = .primary });
-        _ = ui.label(v(panel), .{ .text = o.text(tab.url), .frame = o.rect(24, h - 84, w - 48, 18), .font_size = 11, .color = .secondary });
+        _ = ui.label(v(panel), .{ .text = o.text(if (kind == .permission) origin else tab.url), .frame = o.rect(24, h - 84, w - 48, 18), .font_size = 11, .color = .secondary });
         if (kind == .prompt) {
             self.dialog_input = ui.native.id(self.ui_scope.textField(v(panel), .{ .placeholder = "Response", .frame = o.rect(24, 160, w - 48, 28), .on_change = ui.onChange(ui.TextField, self, textChanged), .on_command = ui.onCommand(self, textCommand) }));
             ui.native.textField(self.dialog_input).setText(o.text(default_text));
         }
-        if (kind == .media) _ = self.ui_scope.button(v(panel), .{ .title = "Block", .frame = o.rect(24, h - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, mediaBlock) });
-        if (kind != .alert) _ = self.ui_scope.button(v(panel), .{ .title = if (kind == .media) "Not Now" else "Cancel", .frame = o.rect(w - 210, h - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, dialogCancel) });
-        const accept = ui.native.id(self.ui_scope.button(v(panel), .{ .title = if (kind == .media) "Allow" else "OK", .frame = o.rect(w - 112, h - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, dialogAccept), .key = "\r" }));
+        if (kind == .permission) _ = self.ui_scope.button(v(panel), .{ .title = "Block", .frame = o.rect(24, h - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, permissionBlock) });
+        if (kind != .alert) _ = self.ui_scope.button(v(panel), .{ .title = if (kind == .permission) "Not Now" else "Cancel", .frame = o.rect(w - 210, h - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, dialogCancel) });
+        const accept = ui.native.id(self.ui_scope.button(v(panel), .{ .title = if (kind == .permission) "Allow" else "OK", .frame = o.rect(w - 112, h - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, dialogAccept), .key = "\r" }));
         _ = send(self.native, "makeFirstResponder:", bool, .{if (kind == .prompt) self.dialog_input else accept});
     }
     fn finishDialog(self: *Window, accepted: bool) void {
         const d = self.dialog orelse return;
         const text = if (accepted and self.dialog_input != null) str(ui.native.textField(self.dialog_input).text()) else null;
+        if (d.kind == .permission and accepted) savePermission(self, d, .allow);
+        // Release the old UI before completing WebKit's block, which may
+        // immediately ask for another permission or navigate this tab.
+        self.dialog = null;
+        self.dialog_input = null;
+        self.dismissPalette();
         switch (d.kind) {
             .alert => broder_alert_done(d.block),
             .confirm => broder_confirm_done(d.block, accepted),
             .prompt => broder_prompt_done(d.block, text),
-            .media => {
-                if (accepted) saveMedia(self, d, .allow);
+            .permission => {
                 broder_permission(d.block, if (accepted) 1 else 2);
             },
         }
         o.release(d.origin);
         broder_block_release(d.block);
-        self.dialog = null;
-        self.dialog_input = null;
-        self.dismissPalette();
     }
     fn cancelFilePanel(self: *Window) void {
         if (self.file_panel) |panel| broder_open_panel_cancel(panel.session);
@@ -2080,41 +2085,71 @@ fn blockerChanged() void {
         if (!w.closed and w.settings_controls != null) w.updateBlockerControls() catch |e| report(e);
     }
 }
+// Both geolocation selectors use WKPermissionDecision, as does media capture.
+// The SPI is needed on macOS 15/26; macOS 27 also exposes the public selector.
+fn locationRequest(_: Id, _: o.Sel, web: Id, origin: Id, frame: Id, handler: Id) callconv(.c) void {
+    const requester = if (frame != null) send(frame, "securityOrigin", Id, .{}) else origin;
+    requestPermission(web, requester, &.{.location}, "Allow this website to use your location? You can change this in Settings.", handler);
+}
 fn mediaRequest(_: Id, _: o.Sel, web: Id, origin: Id, _: Id, kind: usize, handler: Id) callconv(.c) void {
+    const kinds: []const policies.Kind = switch (kind) {
+        0 => &.{.camera},
+        1 => &.{.microphone},
+        2 => &.{ .camera, .microphone },
+        else => {
+            broder_permission(handler, 2);
+            return;
+        },
+    };
+    requestPermission(web, origin, kinds, if (kind == 0) "Allow this website to use your camera? You can change this in Settings." else if (kind == 1) "Allow this website to use your microphone? You can change this in Settings." else "Allow this website to use your camera and microphone? You can change this in Settings.", handler);
+}
+fn permissionValue(decision: policies.Decision) isize {
+    return switch (decision) {
+        .ask => 0,
+        .allow => 1,
+        .block => 2,
+    };
+}
+fn queryPermission(_: Id, _: o.Sel, web: Id, name: Id, origin: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
         broder_permission(handler, 2);
         return;
     };
-    const scheme = o.text(send(origin, "protocol", Id, .{}));
-    const host = o.text(send(origin, "host", Id, .{}));
-    const port = send(origin, "port", isize, .{});
-    var buffer: [4096]u8 = undefined;
-    const ipv6 = std.mem.indexOfScalar(u8, host, ':') != null and !std.mem.startsWith(u8, host, "[");
-    const text = std.fmt.bufPrint(&buffer, "{s}://{s}{s}{s}:{d}", .{ scheme, if (ipv6) "[" else "", host, if (ipv6) "]" else "", port }) catch {
+    // Leave notifications and permission types Broder does not manage to WebKit.
+    const kind = policies.permissionKind(o.text(name)) orelse {
+        broder_permission(handler, 0);
+        return;
+    };
+    const decision = policies.queryDecision(found.window.store.db, &.{kind}, policies.originURL(origin)) catch .block;
+    broder_permission(handler, permissionValue(decision));
+}
+fn requestPermission(web: Id, origin: Id, kinds: []const policies.Kind, message: []const u8, handler: Id) void {
+    const found = forWeb(web) orelse {
         broder_permission(handler, 2);
         return;
     };
-    const url = a.url(text);
-    const kinds: []const policies.Kind = if (kind == 0) &.{.camera} else if (kind == 1) &.{.microphone} else &.{ .camera, .microphone };
+    const url = policies.originURL(origin);
     const decision = policies.requestDecision(found.window.store.db, kinds, url) catch .block;
     if (decision != .ask) {
-        broder_permission(handler, if (decision == .allow) 1 else 2);
+        broder_permission(handler, permissionValue(decision));
         return;
     }
-    found.window.showDialog(found.tab, str(if (kind == 0) "Allow this website to use your camera? You can change this in Settings." else if (kind == 1) "Allow this website to use your microphone? You can change this in Settings." else "Allow this website to use your camera and microphone? You can change this in Settings."), null, handler, .media);
-    found.window.dialog.?.origin = o.retain(a.origin(url));
-    found.window.dialog.?.media_type = kind;
+    if (found.window.selected() != found.tab) {
+        broder_permission(handler, 2);
+        return;
+    }
+    found.window.showDialog(found.tab, str(message), null, handler, a.origin(url), .permission);
+    found.window.dialog.?.permission_kinds = kinds;
 }
-fn saveMedia(w: *Window, d: Dialog, decision: policies.Decision) void {
-    const kinds: []const policies.Kind = if (d.media_type == 0) &.{.camera} else if (d.media_type == 1) &.{.microphone} else &.{ .camera, .microphone };
-    for (kinds) |kind| {
+fn savePermission(w: *Window, d: Dialog, decision: policies.Decision) void {
+    for (d.permission_kinds) |kind| {
         const old = policies.get(w.store.db, kind, o.text(d.origin)) catch .block;
         if (old == .ask) policies.set(w.store.db, kind, o.text(d.origin), decision) catch |e| report(e);
     }
 }
-fn mediaBlock(w: *Window, _: ui.Button) void {
+fn permissionBlock(w: *Window, _: ui.Button) void {
     if (w.dialog) |d| {
-        saveMedia(w, d, .block);
+        savePermission(w, d, .block);
         w.finishDialog(false);
     }
 }
@@ -2382,21 +2417,21 @@ fn alert(_: Id, _: o.Sel, web: Id, message: Id, _: Id, handler: Id) callconv(.c)
         broder_alert_done(handler);
         return;
     };
-    found.window.showDialog(found.tab, message, null, handler, .alert);
+    found.window.showDialog(found.tab, message, null, handler, null, .alert);
 }
 fn confirm(_: Id, _: o.Sel, web: Id, message: Id, _: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
         broder_confirm_done(handler, false);
         return;
     };
-    found.window.showDialog(found.tab, message, null, handler, .confirm);
+    found.window.showDialog(found.tab, message, null, handler, null, .confirm);
 }
 fn prompt(_: Id, _: o.Sel, web: Id, message: Id, default_text: Id, _: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
         broder_prompt_done(handler, null);
         return;
     };
-    found.window.showDialog(found.tab, message, default_text, handler, .prompt);
+    found.window.showDialog(found.tab, message, default_text, handler, null, .prompt);
 }
 fn openPanel(_: Id, _: o.Sel, web: Id, parameters: Id, _: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
@@ -2583,6 +2618,9 @@ pub fn register() void {
     o.method(d, "_webView:contextMenuDidCreateDownload:", &contextMenuDownload, "v@:@@");
     o.method(d, "_webView:dragDestinationActionMaskForDraggingInfo:", &webDragActions, "Q@:@@");
     o.method(d, "webViewDidClose:", &webClosed, "v@:@");
+    o.method(d, "_webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:", &locationRequest, "v@:@@@@?");
+    o.method(d, "webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:", &locationRequest, "v@:@@@@?");
+    o.method(d, "_webView:queryPermission:forOrigin:completionHandler:", &queryPermission, "v@:@@@@?");
     o.method(d, "openLinkTab:", &openLinkTab, "v@:@");
     o.method(d, "openLinkWindow:", &openLinkWindow, "v@:@");
     o.method(d, "copyMediaURL:", &copyMediaURL, "v@:@");
@@ -2614,44 +2652,48 @@ pub fn run() void {
     send(application, "run", void, .{});
 }
 
-test "AppKit window palette and live WebKit tab identity" {
-    const p = o.pool();
-    defer o.release(p);
-    register();
+fn prepareTestApplication() !void {
+    if (o.objc_getClass("BroderDelegate") == null) register();
     application = send(o.cls("NSApplication"), "sharedApplication", Id, .{});
     broder_test_prepare(o.cls("BroderWindow"), hiddenTests());
     delegate = o.new("BroderDelegate");
-    defer o.release(delegate);
     installMenu();
-    defer send(application, "setMainMenu:", void, .{@as(Id, null)});
     database = try sql.Database.open(":memory:");
-    defer {
-        database.?.deinit();
-        database = null;
+}
+fn finishTestApplication() void {
+    icon_cache.deinit();
+    terminating = true;
+    for (windows.items) |w| closeWindow(w);
+    for (windows.items) |w| {
+        w.ui_scope.cancel();
+        if (w.palette_rows) |*rows| rows.deinit();
+        w.palette_rows = null;
+        send(w.native, "setDelegate:", void, .{@as(Id, null)});
+        send(w.native, "close", void, .{});
+        for (w.results.items) |r| r.deinit();
+        w.results.deinit(alloc);
+        w.tabs.deinit(alloc);
+        w.store.deinit();
+        o.release(w.rendered_tab);
+        w.ui_scope.deinit();
+        o.release(w.native);
+        alloc.destroy(w);
     }
-    defer {
-        icon_cache.deinit();
-        terminating = true;
-        for (windows.items) |w| closeWindow(w);
-        for (windows.items) |w| {
-            w.ui_scope.cancel();
-            if (w.palette_rows) |*rows| rows.deinit();
-            w.palette_rows = null;
-            send(w.native, "setDelegate:", void, .{@as(Id, null)});
-            send(w.native, "close", void, .{});
-            for (w.results.items) |r| r.deinit();
-            w.results.deinit(alloc);
-            w.tabs.deinit(alloc);
-            w.store.deinit();
-            o.release(w.rendered_tab);
-            w.ui_scope.deinit();
-            o.release(w.native);
-            alloc.destroy(w);
-        }
-        windows.deinit(alloc);
-        windows = .empty;
-        terminating = false;
-    }
+    windows.deinit(alloc);
+    windows = .empty;
+    terminating = false;
+    database.?.deinit();
+    database = null;
+    send(application, "setMainMenu:", void, .{@as(Id, null)});
+    o.release(delegate);
+    delegate = null;
+}
+
+test "AppKit window palette and live WebKit tab identity" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
     const w = try makeWindow(null, null);
     try std.testing.expect(broder_test_desktop_isolated());
     if (getenv("BRODER_PALETTE_BENCHMARK") != null) {
@@ -3601,6 +3643,247 @@ fn testJavaScript(web: Id, script: []const u8) !Id {
     while (!evaluation.done and model.now() < deadline) pump();
     try std.testing.expect(evaluation.done and !evaluation.failed);
     return evaluation.result;
+}
+
+test "WebKit location and website permission checks" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    try std.testing.expect(broder_test_location_source(true));
+    defer _ = broder_test_location_source(false);
+    // Check the actual registered delegate: a settings-only policy test missed
+    // the absent location callback and left WebKit handling it independently.
+    try std.testing.expect(send(delegate, "respondsToSelector:", bool, .{o.sel("_webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:")}));
+    try std.testing.expect(send(delegate, "respondsToSelector:", bool, .{o.sel("_webView:queryPermission:forOrigin:completionHandler:")}));
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer if (!w.closed) closeWindow(w);
+        w.dismissPalette();
+        const web = o.retain(w.web());
+        defer o.release(web);
+        send(web, "_setWindowOcclusionDetectionEnabled:", void, .{false});
+        const preferences = send(send(web, "configuration", Id, .{}), "preferences", Id, .{});
+        send(preferences, "_setMockCaptureDevicesEnabled:", void, .{true});
+        send(preferences, "_setMockCaptureDevicesPromptEnabled:", void, .{true});
+        send(preferences, "_setGetUserMediaRequiresFocus:", void, .{false});
+        const origin = "https://permissions.broder.test";
+        try testPermissionPage(web);
+        const before = try w.store.db.scalar("SELECT count(*) FROM permission_sites", &.{});
+        for ([_][]const u8{ "geolocation", "camera", "microphone" }) |name| {
+            try testPermissionQuery(web, name, "prompt");
+        }
+        try std.testing.expect(w.dialog == null);
+        try std.testing.expectEqual(before, try w.store.db.scalar("SELECT count(*) FROM permission_sites", &.{}));
+
+        // All request types use the same prompt and save policy. These native
+        // completions deliberately stop before WebKit can start a camera/mic.
+        for ([_]isize{ 0, 1, 2, 3, 4 }) |request_type| {
+            try policies.remove(w.store.db, origin);
+            try testPermissionPrompt(w, origin, request_type, "Not Now", 2);
+            try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM permission_overrides", &.{}));
+            try testPermissionPrompt(w, origin, request_type, "Block", 2);
+            var blocked = PermissionReply{};
+            broder_test_permission_call(web, a.url(origin), null, request_type, &blocked, permissionReplied);
+            try blocked.expect(2);
+            try std.testing.expect(w.dialog == null);
+            try policies.remove(w.store.db, origin);
+            try testPermissionPrompt(w, origin, request_type, "Allow", 1);
+            var allowed = PermissionReply{};
+            broder_test_permission_call(web, a.url(origin), null, request_type, &allowed, permissionReplied);
+            try allowed.expect(1);
+        }
+        try policies.remove(w.store.db, origin);
+        for ([_]policies.Kind{ .location, .camera, .microphone }) |kind| {
+            const name = if (kind == .location) "geolocation" else @tagName(kind);
+            try policies.set(w.store.db, kind, null, .block);
+            try testNativePermissionQuery(web, origin, name, 2);
+            try policies.set(w.store.db, kind, origin, .allow);
+            try testNativePermissionQuery(web, origin, name, 1);
+            try policies.set(w.store.db, kind, origin, .ask);
+            try testNativePermissionQuery(web, origin, name, 0);
+            try policies.set(w.store.db, kind, null, .ask);
+        }
+        try policies.remove(w.store.db, origin);
+
+        broder_test_permission_visibility(w.native, true);
+        defer broder_test_permission_visibility(w.native, false);
+        // The real JS API reaches Broder's location dialog, then receives the
+        // coordinates through Broder's production Core Location provider. Only
+        // its CLLocationManager hardware boundary is replaced by the test.
+        const initial_starts = broder_test_location_starts();
+        o.release(try testJavaScript(web, "locate(); 'started'"));
+        const deadline = model.now() + 8;
+        while (w.dialog == null and model.now() < deadline) pump();
+        try std.testing.expect(w.dialog != null);
+        try std.testing.expectEqualStrings(origin, o.text(w.dialog.?.origin));
+        send(try permissionButton(w.surface, "Allow"), "performClick:", void, .{@as(Id, null)});
+        try testPermissionResult(web, "52.2297,21.0122,5");
+        try std.testing.expect(broder_test_location_starts() > initial_starts);
+        try std.testing.expectEqual(policies.Decision.allow, try policies.get(w.store.db, .location, origin));
+        try testPermissionQuery(web, "geolocation", "granted");
+        o.release(try testJavaScript(web, "locate(true); 'started'"));
+        try testPermissionResult(web, "52.2297,21.0122,5");
+        try std.testing.expect(w.dialog == null);
+        try testLocationStopped();
+        o.release(try testJavaScript(web, "locate(true, true, true); 'started'"));
+        try testPermissionResult(web, "52.2297,21.0122,5");
+        try std.testing.expect(broder_test_location_starts() > broder_test_location_stops());
+        try testPermissionPage(web);
+        try testLocationStopped();
+
+        // Exercise system denial, a source failure, first-use authorization,
+        // transient LocationUnknown, disabled services, and high accuracy.
+        // A missing production provider previously returned TIMEOUT (3).
+        for ([_]isize{ 1, 2, 3, 4, 5 }) |source_mode| {
+            broder_test_location_mode(source_mode);
+            const authorization_before = broder_test_location_authorization_requests();
+            try testPermissionPage(web);
+            o.release(try testJavaScript(web, "locate(false, true); 'started'"));
+            try testPermissionResult(web, if (source_mode == 3 or source_mode == 4) "52.2297,21.0122,5" else "error:2");
+            if (source_mode == 3) try std.testing.expectEqual(authorization_before + 1, broder_test_location_authorization_requests());
+            if (source_mode == 3 or source_mode == 4) try std.testing.expect(broder_test_location_high_accuracy());
+            try testLocationStopped();
+        }
+        broder_test_location_mode(0);
+
+        // A new document must obey a changed setting, including watchPosition.
+        try policies.set(w.store.db, .location, origin, .block);
+        try testPermissionPage(web);
+        o.release(try testJavaScript(web, "locate(); 'started'"));
+        try testPermissionResult(web, "error:1");
+        o.release(try testJavaScript(web, "locate(true); 'started'"));
+        try testPermissionResult(web, "error:1");
+        try std.testing.expect(w.dialog == null);
+        try testPermissionQuery(web, "geolocation", "denied");
+        // Real getUserMedia calls use WebKit's mock devices, never TCC or the
+        // Mac's camera/microphone. Query state is unmasked after an API request.
+        for ([_]policies.Kind{ .camera, .microphone }) |kind| {
+            const name = @tagName(kind);
+            var capture_script: [128]u8 = undefined;
+            try policies.set(w.store.db, kind, origin, .block);
+            o.release(try testJavaScript(web, try std.fmt.bufPrint(&capture_script, "capture('{s}'); 'started'", .{name})));
+            try testPermissionResult(web, "NotAllowedError");
+            try testPermissionQuery(web, name, "denied");
+            try policies.set(w.store.db, kind, origin, .allow);
+            try testPermissionPage(web);
+            o.release(try testJavaScript(web, try std.fmt.bufPrint(&capture_script, "capture('{s}'); 'started'", .{name})));
+            try testPermissionResult(web, "captured");
+            try testPermissionQuery(web, name, "granted");
+        }
+
+        // Navigation, selection changes and closure each resolve retained
+        // permission blocks exactly once, without persisting a dismissal.
+        try policies.remove(w.store.db, origin);
+        var cancelled = PermissionReply{};
+        broder_test_permission_call(web, a.url(origin), null, 3, &cancelled, permissionReplied);
+        try std.testing.expect(w.dialog != null);
+        try load(w, w.selected().?, a.url("about:blank"));
+        try cancelled.expect(2);
+        try std.testing.expectEqual(policies.Decision.ask, try policies.get(w.store.db, .location, origin));
+        var switched = PermissionReply{};
+        broder_test_permission_call(web, a.url(origin), null, 3, &switched, permissionReplied);
+        _ = try w.store.add(.web, a.url("about:blank"), true);
+        try w.sync();
+        try switched.expect(2);
+        var background = PermissionReply{};
+        broder_test_permission_call(web, a.url(origin), null, 3, &background, permissionReplied);
+        try background.expect(2);
+        try std.testing.expect(w.dialog == null);
+        var insecure = PermissionReply{};
+        broder_test_permission_call(w.web(), a.url("http://insecure.broder.test"), null, 3, &insecure, permissionReplied);
+        try insecure.expect(2);
+        var closed = PermissionReply{};
+        broder_test_permission_call(w.web(), a.url(origin), null, 3, &closed, permissionReplied);
+        broder_test_permission_visibility(w.native, false);
+        closeWindow(w);
+        try closed.expect(2);
+        if (mode == .private) try std.testing.expectEqual(@as(i64, 0), try database.?.scalar("SELECT count(*) FROM permission_overrides", &.{}));
+        // The regular window's decisions must not become private defaults.
+        if (mode == .regular) try database.?.exec("DELETE FROM permission_sites; DELETE FROM settings WHERE key LIKE 'permission.%'");
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn broder_test_permission_call(Id, Id, Id, isize, ?*anyopaque, *const fn (?*anyopaque, isize) callconv(.c) void) void;
+extern "c" fn broder_test_location_source(bool) bool;
+extern "c" fn broder_test_location_mode(isize) void;
+extern "c" fn broder_test_location_starts() usize;
+extern "c" fn broder_test_location_stops() usize;
+extern "c" fn broder_test_location_authorization_requests() usize;
+extern "c" fn broder_test_location_high_accuracy() bool;
+extern "c" fn broder_test_permission_visibility(Id, bool) void;
+fn testLocationStopped() !void {
+    const deadline = model.now() + 8;
+    while (broder_test_location_starts() != broder_test_location_stops() and model.now() < deadline) pump();
+    try std.testing.expectEqual(broder_test_location_starts(), broder_test_location_stops());
+}
+const PermissionReply = struct {
+    calls: usize = 0,
+    decision: isize = -1,
+    fn expect(self: PermissionReply, decision: isize) !void {
+        try std.testing.expectEqual(@as(usize, 1), self.calls);
+        try std.testing.expectEqual(decision, self.decision);
+    }
+};
+fn permissionReplied(context: ?*anyopaque, decision: isize) callconv(.c) void {
+    const reply: *PermissionReply = @ptrCast(@alignCast(context.?));
+    reply.calls += 1;
+    reply.decision = decision;
+}
+fn permissionButton(parent: Id, title: []const u8) !Id {
+    const children = send(parent, "subviews", Id, .{});
+    for (0..send(children, "count", usize, .{})) |i| {
+        const child = send(children, "objectAtIndex:", Id, .{i});
+        if (send(child, "isKindOfClass:", bool, .{o.cls("NSButton")}) and eqText(send(child, "title", Id, .{}), title)) return child;
+    }
+    return error.PermissionButtonMissing;
+}
+fn testPermissionPrompt(w: *Window, origin: []const u8, request_type: isize, button: []const u8, expected: isize) !void {
+    var reply = PermissionReply{};
+    defer if (w.dialog != null) w.finishDialog(false);
+    broder_test_permission_call(w.web(), a.url(origin), null, request_type, &reply, permissionReplied);
+    try std.testing.expectEqual(@as(usize, 0), reply.calls);
+    try std.testing.expect(w.dialog != null);
+    try std.testing.expectEqualStrings(origin, o.text(w.dialog.?.origin));
+    send(try permissionButton(w.surface, button), "performClick:", void, .{@as(Id, null)});
+    try reply.expect(expected);
+    try std.testing.expect(w.dialog == null);
+}
+var permission_fixture_sequence: usize = 0;
+fn testPermissionPage(web: Id) !void {
+    permission_fixture_sequence += 1;
+    var title_buffer: [80]u8 = undefined;
+    const title = try std.fmt.bufPrint(&title_buffer, "Website permissions fixture {d}", .{permission_fixture_sequence});
+    var html_buffer: [4096]u8 = undefined;
+    const html = try std.fmt.bufPrint(&html_buffer, "{s}<script>document.title='{s}'</script>", .{ @embedFile("fixtures/permissions.html"), title });
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(html), a.url("https://permissions.broder.test/page") });
+    const deadline = model.now() + 8;
+    while ((!eqText(send(web, "title", Id, .{}), title) or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings(title, o.text(send(web, "title", Id, .{})));
+    try std.testing.expect(!send(web, "isLoading", bool, .{}));
+}
+fn testNativePermissionQuery(web: Id, origin: []const u8, name: []const u8, expected: isize) !void {
+    var reply = PermissionReply{};
+    broder_test_permission_call(web, a.url(origin), str(name), -1, &reply, permissionReplied);
+    try reply.expect(expected);
+}
+fn testPermissionQuery(web: Id, name: []const u8, expected: []const u8) !void {
+    var buffer: [256]u8 = undefined;
+    o.release(try testJavaScript(web, try std.fmt.bufPrint(&buffer, "checkPermission('{s}'); 'started'", .{name})));
+    try testPermissionResult(web, expected);
+}
+fn testPermissionResult(web: Id, expected: []const u8) !void {
+    const deadline = model.now() + 8;
+    var result: Id = null;
+    defer o.release(result);
+    while (model.now() < deadline) {
+        o.release(result);
+        result = try testJavaScript(web, "window.result");
+        if (eqText(result, expected)) return;
+        pump();
+    }
+    try std.testing.expectEqualStrings(expected, o.text(result));
 }
 
 fn testNavigationMenu(web: Id, back: bool, forward: bool) !Id {

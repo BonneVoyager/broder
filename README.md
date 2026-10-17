@@ -147,6 +147,26 @@ to inspect a page in WebKit's separate inspector window. The inspector's Open in
 New Window action opens resources in Broder, using the inspected page's browsing
 session.
 
+## Website permissions
+
+Settings provides Ask, Allow, and Block defaults and per-site overrides for
+location, camera, and microphone. Requests use Broder's permission dialog;
+Allow and Block save the site's decision, while Not Now dismisses only that
+request. Navigating, switching tabs, or closing the page cancels an unfinished
+prompt. Private windows keep these decisions in their temporary profile.
+
+Websites can check these permissions with `navigator.permissions.query()`.
+WebKit may report `prompt` before a feature has been requested, to limit
+fingerprinting. macOS access is still required independently of a site's saved
+Allow decision and can be managed in Privacy & Security.
+
+Broder registers a Core Location provider for each WebKit process pool on
+macOS. After website approval, it requests system authorization when needed
+and forwards location updates and failures to WebKit. High accuracy requests
+use Core Location's best accuracy; updates stop when the last page stops
+requesting them. Disabled services and system denial produce an error instead
+of leaving the page waiting for coordinates.
+
 ## Downloads
 
 Starting a download opens the Downloads page in that window, or focuses its
@@ -203,10 +223,6 @@ cache, and download manager, and cancels outstanding downloads and icon requests
 Closing a parent first does not disrupt its children. Private windows are never
 restored after restarting. Files already downloaded remain on disk. EasyList
 installation and its enable/disable setting remain application-wide preferences.
-
-Private browsing does not hide activity from websites or the network, and does
-not promise protection against operating-system inspection. It retains Broder's
-existing browser features; the feature gaps listed in `MIGRATION.md` still apply.
 
 ## Testing without desktop interruptions
 

@@ -26,6 +26,7 @@ pub fn build(b: *std.Build) void {
     tests.root_module.strip = strip;
     tests.use_llvm = llvm;
     tests.root_module.addCSourceFile(.{ .file = b.path("test/native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+    tests.root_module.addCSourceFile(.{ .file = b.path("test/permissions.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     tests.root_module.addCSourceFile(.{ .file = b.path("test/drag_artifacts.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     tests.root_module.addCSourceFile(.{ .file = b.path("test/fido_native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     tests.root_module.addCSourceFile(.{ .file = b.path("test/tab_snapshots.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
@@ -108,12 +109,14 @@ fn nativeModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     m.linkFramework("UniformTypeIdentifiers", .{ .needed = true });
     m.linkFramework("AuthenticationServices", .{});
     m.linkFramework("CoreBluetooth", .{});
+    m.linkFramework("CoreLocation", .{});
     m.linkFramework("CoreImage", .{});
     m.linkFramework("Security", .{});
     m.linkSystemLibrary("z", .{});
     m.linkSystemLibrary("objc", .{});
     m.linkSystemLibrary("sqlite3", .{});
     m.addCSourceFile(.{ .file = b.path("src/blocks.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+    m.addCSourceFile(.{ .file = b.path("src/geolocation.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/observations.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/tab_drag.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/ui_callbacks.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
