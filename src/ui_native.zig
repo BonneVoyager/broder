@@ -92,3 +92,15 @@ pub fn material(parent: Id, rect: Rect, material_: isize, within: bool) Id {
     o.release(value);
     return value;
 }
+/// Decorative glass stays behind sibling controls and never intercepts input.
+/// Older macOS versions keep the caller's visual-effect or color fallback.
+pub fn glassBackdrop(parent: Id, rect: Rect, radius: f64) Id {
+    if (o.objc_getClass("BroderGlassBackdrop") == null) return null;
+    const value = view("BroderGlassBackdrop", rect);
+    send(value, "setStyle:", void, .{@as(isize, 0)});
+    send(value, "setCornerRadius:", void, .{radius});
+    send(value, "setAutoresizingMask:", void, .{@as(usize, 18)});
+    add(parent, value);
+    o.release(value);
+    return value;
+}

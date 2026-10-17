@@ -7,3 +7,4 @@ zig-out/
 benchmarks/results/
 __pycache__/
 *.pyc
+test/snapshots/

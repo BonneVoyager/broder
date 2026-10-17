@@ -166,6 +166,7 @@ const Window = struct {
     native: Id,
     root: Id,
     backdrop: Id,
+    window_glass: Id = null,
     strip: Id,
     strip_doc: Id,
     strip_tabs: Id,
@@ -463,7 +464,9 @@ const Window = struct {
             broder_tab_drag_bind(ui.native.id(cell.button), self.strip_doc, tab.id, preview_content, tab.title);
             if (self.mode == .private) {
                 cell.setStyle(.classic);
-                native_ui.background(ui.native.id(cell.root), if (tab == current) self.contentBackground() else privateColor(0.18), 6);
+                if (cell.glass != null) {
+                    send(cell.glass, "setTintColor:", void, .{privateColor(0.10)});
+                } else native_ui.background(ui.native.id(cell.root), if (tab == current) self.contentBackground() else privateColor(0.18), 6);
             }
         }
     }
@@ -517,6 +520,7 @@ const Window = struct {
     fn layout(self: *Window) void {
         const size = native_ui.bounds(self.root).size;
         native_ui.frame(self.backdrop, native_ui.bounds(self.root));
+        native_ui.frame(self.window_glass, native_ui.bounds(self.root));
         var strip_right = size.width - 12;
         if (self.private_badge != null) {
             const window_control = send(self.native, "standardWindowButton:", Id, .{@as(usize, 2)});
@@ -1280,6 +1284,9 @@ fn makeWindowModeAt(existing: Id, url: Id, create_initial: bool, mode: Window.Mo
     // AppKit handles active/inactive appearance and Reduce Transparency.
     const backdrop = native_ui.material(root, native_ui.bounds(root), 3, false);
     if (is_private) native_ui.background(backdrop, native_ui.alpha(privateColor(0.20), 0.72), 0);
+    // Keep desktop blur beneath the glass so the full window remains frosted.
+    const window_glass = native_ui.glassBackdrop(root, native_ui.bounds(root), 16);
+    if (is_private) send(window_glass, "setTintColor:", void, .{privateColor(0.08)});
     const strip = native_ui.view("BroderView", o.rect(82, 0, 1086, 40));
     native_ui.add(root, strip);
     o.release(strip);
@@ -1299,7 +1306,7 @@ fn makeWindowModeAt(existing: Id, url: Id, create_initial: bool, mode: Window.Mo
     send(content_layer, "setMasksToBounds:", void, .{true});
     native_ui.add(root, content);
     o.release(content);
-    w.* = .{ .mode = mode, .ui_scope = ui.Scope.init(), .native = native, .root = root, .backdrop = backdrop, .strip = strip, .strip_doc = doc, .strip_tabs = tabs, .content = content, .store = try model.Store.init(db, existing) };
+    w.* = .{ .mode = mode, .ui_scope = ui.Scope.init(), .native = native, .root = root, .backdrop = backdrop, .window_glass = window_glass, .strip = strip, .strip_doc = doc, .strip_tabs = tabs, .content = content, .store = try model.Store.init(db, existing) };
     errdefer if (!registered) {
         w.ui_scope.deinit();
         o.release(w.website_data);
@@ -3592,7 +3599,7 @@ fn testTabSelectionPreviews() !void {
     }
     const Variant = struct { style: tab_cell.SelectionStyle, caption: []const u8, description: []const u8 };
     const variants = [_]Variant{
-        .{ .style = .classic, .caption = "Dark gray · brighter selection", .description = "A brighter gray selected tab; inactive tabs have no background or border." },
+        .{ .style = .classic, .caption = "Glass · brighter selection", .description = "A frosted selected tab with quieter glass on inactive tabs." },
         .{ .style = .soft, .caption = "Soft gray · Dia-inspired", .description = "A muted gray pill, dark text, and quieter inactive tabs." },
         .{ .style = .contrast, .caption = "1 · Bright surface", .description = "A bright selected tab with dark text; inactive tabs recede." },
         .{ .style = .filled, .caption = "2 · Blue fill", .description = "A solid blue selected tab with white text." },

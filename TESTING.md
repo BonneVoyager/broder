@@ -155,7 +155,7 @@ hardware/system authorization.
 `-Dselection-snapshots=/absolute/directory` writes the selected-tab design
 previews (`classic`, `soft`, `contrast`, `filled`, `underline`, and `outline`). Each uses the native
 tab cells with either the left or right tab selected, in dark and light
-appearances. These fixtures also check opaque selected surfaces and native click
+appearances. These fixtures also check selected surfaces and native click
 handling. The directory must already exist:
 
 ```sh
@@ -166,8 +166,9 @@ zig build test -Dselection-snapshots="$PWD/.build/tab-selection-previews" --summ
 To try a version in a separately launched executable, build with `zig build exe`
 and run `BRODER_TAB_STYLE=underline zig-out/bin/broder`. Accepted values are
 `soft`, `classic`, `contrast`, `filled`, `underline`, and `outline`. The default is
-`classic`: the original native text colors with a brighter gray selected
-surface. Inactive tabs have no background or border. The other styles remain opt-in previews.
+`classic`: the original native text colors over glass, with a stronger selected
+surface and subdued inactive tabs. Older macOS versions retain the gray fallback.
+The other styles remain opt-in previews.
 
 `-Dsnapshot=/absolute/path.png` writes the real native view tree to a bitmap,
 plus `.tab.png` and `.command.png` variants. It does not capture the desktop or

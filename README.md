@@ -112,6 +112,8 @@ switching or moving between windows. Escape clears the draft while keeping the
 embedded palette visible. On web pages, Escape still dismisses the overlay.
 Both palettes use frosted Liquid Glass on macOS 26, with native blur on older
 systems. A slim scrollbar has a dedicated gutter beside the results.
+The window shell and capsule-shaped tabs share the glass finish, with a stronger
+selected tab and subdued inactive tabs. Their sizing, spacing, and hit targets stay the same.
 
 Links opened in new tabs follow their source tab and earlier links opened from
 it, in opening order. The strip adjusts every tab's width after insertion.

@@ -445,5 +445,12 @@ pub fn register() void {
         o.method(cls, "hitTest:", &Impl.noHit, "@@:{CGPoint=dd}");
         o.objc_registerClassPair(cls);
     }
+    if (o.objc_getClass("NSGlassEffectView")) |glass| {
+        if (o.objc_getClass("BroderGlassBackdrop") == null) {
+            const cls = o.objc_allocateClassPair(glass, "BroderGlassBackdrop", 0);
+            o.method(cls, "hitTest:", &Impl.noHit, "@@:{CGPoint=dd}");
+            o.objc_registerClassPair(cls);
+        }
+    }
 }
 pub const layout = @import("ui_layout.zig");

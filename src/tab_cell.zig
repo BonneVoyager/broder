@@ -70,6 +70,7 @@ pub fn selectedBackground(root: ui.View, style: ?SelectionStyle) o.Id {
 
 pub const Cell = struct {
     root: ui.View,
+    glass: o.Id,
     button: ui.Button,
     close: ui.Button,
     icon: o.Id, // Owned by glyph's layer, with a fixed center and anchor.
@@ -89,9 +90,11 @@ pub const Cell = struct {
     index: ?usize = null,
     drag_index: ?usize = null,
     pub fn init(scope: *ui.Scope, parent: ui.View, context: anytype, comptime select: anytype, comptime close: anytype, symbol: []const u8) Cell {
+        const style = configuredStyle();
         const root = ui.native.view(n.view("BroderUIHoverHost", o.rect(0, 5, 234, 30)));
         n.add(ui.native.id(parent), ui.native.id(root));
         o.release(ui.native.id(root));
+        const glass = if (style == .classic) n.glassBackdrop(ui.native.id(root), n.bounds(ui.native.id(root)), 15) else null;
         const button = ui.native.button(scope, root, "BroderTabButton", .{ .frame = o.rect(0, 0, 234, 30), .on_click = ui.onClick(context, select), .alignment = .left });
         const glyph = ui.native.view(n.view("BroderDecoration", o.rect(leading, 3, glyph_size, glyph_size)));
         n.add(ui.native.id(button), ui.native.id(glyph));
@@ -156,7 +159,7 @@ pub const Cell = struct {
         o.send(o.send(ui.native.id(root), "layer", o.Id, .{}), "addSublayer:", void, .{indicator});
         o.release(indicator);
         broder_ui_hover_swap(ui.native.id(root), ui.native.id(glyph), ui.native.id(close_button));
-        var cell = Cell{ .root = root, .button = button, .close = close_button, .icon = icon, .picture = picture, .icon_clip = icon_clip, .glyph = glyph, .loading_ring = ring, .title_mask = title_mask, .title = title, .indicator = indicator, .style = configuredStyle() };
+        var cell = Cell{ .root = root, .glass = glass, .button = button, .close = close_button, .icon = icon, .picture = picture, .icon_clip = icon_clip, .glyph = glyph, .loading_ring = ring, .title_mask = title_mask, .title = title, .indicator = indicator, .style = style };
         cell.setPicture(null, symbol);
         return cell;
     }
@@ -183,6 +186,13 @@ pub const Cell = struct {
     }
 
     pub fn setStyle(self: *Cell, style: SelectionStyle) void {
+        if (style != .classic) {
+            n.remove(self.glass);
+            self.glass = null;
+        } else if (self.glass == null) {
+            self.glass = n.glassBackdrop(ui.native.id(self.root), n.bounds(ui.native.id(self.root)), 15);
+            if (self.glass != null) o.send(ui.native.id(self.root), "addSubview:positioned:relativeTo:", void, .{ self.glass, @as(isize, -1), ui.native.id(self.button) });
+        }
         self.style = style;
         if (self.selected) |selected| self.applySelection(selected);
     }
@@ -191,11 +201,11 @@ pub const Cell = struct {
         o.send(o.cls("CATransaction"), "begin", void, .{});
         defer o.send(o.cls("CATransaction"), "commit", void, .{});
         o.send(o.cls("CATransaction"), "setDisableActions:", void, .{true});
-        // Every selected surface is opaque.
-        // The default lifts the original gray surface against the unfilled inactive tabs.
-        const background = if (selected) selectedBackground(self.root, self.style) else n.color("clearColor");
-        n.background(ui.native.id(self.root), background, if (self.style == .soft) 9 else 6);
-        n.border(ui.native.id(self.root), if (selected) 0.14 else 0);
+        const glass = self.glass != null and self.style == .classic;
+        o.send(self.glass, "setAlphaValue:", void, .{@as(f64, if (selected) 1 else 0.25)});
+        const background = if (selected and !glass) selectedBackground(self.root, self.style) else n.color("clearColor");
+        n.background(ui.native.id(self.root), background, if (self.style == .classic) 15 else if (self.style == .soft) 9 else 6);
+        n.border(ui.native.id(self.root), if (selected and !glass) 0.14 else 0);
         const layer = o.send(ui.native.id(self.root), "layer", o.Id, .{});
         if (!selected) o.send(layer, "setBorderWidth:", void, .{@as(f64, 0)});
         if (selected and self.style == .soft) {
