@@ -1,0 +1,27 @@
+<!doctype html>
+<title>Keyboard fixture</title>
+<div id="gallery" tabindex="-1" role="dialog">Slideshow</div>
+<input id="input">
+<div id="editor" contenteditable="true"></div>
+<script>
+let slide = 0;
+let downs = 0;
+let ups = 0;
+let canceled = false;
+let cancelDown = false;
+window.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    downs++;
+    if (cancelDown) event.preventDefault();
+    canceled = event.defaultPrevented;
+});
+// lightgallery.js navigates on keyup, leaving keydown's default uncanceled.
+window.addEventListener('keyup', event => {
+    if (document.activeElement !== gallery) return;
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    ups++;
+    slide += event.key === 'ArrowRight' ? 1 : -1;
+});
+gallery.focus();
+</script>

@@ -1535,6 +1535,17 @@ fn windowBack(self: Id, _: o.Sel, _: Id) callconv(.c) void {
 fn windowForward(self: Id, _: o.Sel, _: Id) callconv(.c) void {
     if (forNative(self)) |w| perform(w, .forward) catch |e| report(e);
 }
+fn windowKeyDown(self: Id, _: o.Sel, event: Id) callconv(.c) void {
+    // WebKit resends keydowns that the page did not cancel. A gallery may
+    // handle the matching keyup instead; AppKit's final fallback would beep.
+    // WebKit has already had its turn, including native text interpretation.
+    if (forNative(self)) |w| if (w.selected()) |tab| if (tab.web) |web| {
+        const responder = send(self, "firstResponder", Id, .{});
+        if (send(responder, "isKindOfClass:", bool, .{o.cls("NSView")}) and
+            send(responder, "isDescendantOf:", bool, .{web})) return;
+    };
+    o.superVoid(self, "NSWindow", "keyDown:", event);
+}
 fn swipe(self: Id, _: o.Sel, event: Id) callconv(.c) void {
     const delta = send(event, "deltaX", f64, .{});
     if (delta == 0) {
@@ -2604,6 +2615,7 @@ pub fn register() void {
     const window = o.objc_allocateClassPair(o.cls("NSWindow"), "BroderWindow", 0);
     o.method(window, "sendEvent:", &windowEvent, "v@:@");
     o.method(window, "performKeyEquivalent:", &keyEquivalent, "B@:@");
+    o.method(window, "keyDown:", &windowKeyDown, "v@:@");
     o.method(window, "goBack:", &windowBack, "v@:@");
     o.method(window, "goForward:", &windowForward, "v@:@");
     o.method(window, "swipeWithEvent:", &swipe, "v@:@");
@@ -3643,6 +3655,89 @@ fn testJavaScript(web: Id, script: []const u8) !Id {
     while (!evaluation.done and model.now() < deadline) pump();
     try std.testing.expect(evaluation.done and !evaluation.failed);
     return evaluation.result;
+}
+
+extern "c" fn broder_test_key_fallback_install(Id) void;
+extern "c" fn broder_test_key_fallback_count() usize;
+extern "c" fn broder_test_key_fallback_remove() void;
+extern "c" fn broder_test_key_up(Id, [*:0]const u8, usize, u16) bool;
+
+test "WebKit unhandled gallery keys are silent and editing still works" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, a.url("about:blank"));
+    w.dismissPalette();
+    const web = w.web();
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(@embedFile("fixtures/keyboard.html")), a.url("https://keyboard.broder.test/") });
+    const deadline = model.now() + 8;
+    while ((!eqText(send(web, "title", Id, .{}), "Keyboard fixture") or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings("Keyboard fixture", o.text(send(web, "title", Id, .{})));
+    try std.testing.expect(send(w.native, "makeFirstResponder:", bool, .{web}));
+    broder_test_key_fallback_install(w.native);
+    defer broder_test_key_fallback_remove();
+    // Prove the probe observes the native path that would normally beep.
+    const event = broder_test_key_event(w.native, "\u{f703}", 0, 124);
+    defer o.release(event);
+    _ = send(w.native, "makeFirstResponder:", bool, .{w.native});
+    send(w.native, "keyDown:", void, .{event});
+    try std.testing.expectEqual(@as(usize, 1), broder_test_key_fallback_count());
+    try std.testing.expect(send(w.native, "makeFirstResponder:", bool, .{web}));
+    o.release(try testJavaScript(web, "gallery.focus(); true"));
+    try std.testing.expect(broder_test_key(w.native, "\u{f703}", 0, 124));
+    o.release(try testJavaScript(web, "String(downs)"));
+    try std.testing.expect(broder_test_key_up(w.native, "\u{f703}", 0, 124));
+    const result = try testJavaScript(web, "JSON.stringify([downs, ups, slide, canceled])");
+    defer o.release(result);
+    try std.testing.expectEqualStrings("[1,1,1,false]", o.text(result));
+    try std.testing.expectEqual(@as(usize, 1), broder_test_key_fallback_count());
+    // Also exercise the final native fallback directly, independent of whether
+    // NSApplication resends keyboard events to a hidden window on this OS.
+    send(w.native, "keyDown:", void, .{event});
+    try std.testing.expectEqual(@as(usize, 1), broder_test_key_fallback_count());
+
+    try std.testing.expect(broder_test_key(w.native, "\u{f702}", 0, 123));
+    o.release(try testJavaScript(web, "String(downs)"));
+    try std.testing.expect(broder_test_key_up(w.native, "\u{f702}", 0, 123));
+    const left = try testJavaScript(web, "JSON.stringify([downs, ups, slide, canceled])");
+    defer o.release(left);
+    try std.testing.expectEqualStrings("[2,2,0,false]", o.text(left));
+    o.release(try testJavaScript(web, "cancelDown = true; true"));
+    try std.testing.expect(broder_test_key(w.native, "\u{f703}", 0, 124));
+    const canceled = try testJavaScript(web, "String(canceled)");
+    defer o.release(canceled);
+    try std.testing.expectEqualStrings("true", o.text(canceled));
+
+    for ([_][]const u8{ "input", "editor" }) |element| {
+        var script: [256]u8 = undefined;
+        o.release(try testJavaScript(web, try std.fmt.bufPrint(&script, "cancelDown = false; document.getElementById('{s}').focus(); true", .{element})));
+        try std.testing.expect(broder_test_key(w.native, "a", 0, 0));
+        try expectKeyboardText(web, element, "a");
+        try std.testing.expect(broder_test_key(w.native, "b", 0, 11));
+        try expectKeyboardText(web, element, "ab");
+        try std.testing.expect(broder_test_key(w.native, "\u{f702}", 0, 123));
+        o.release(try testJavaScript(web, "true"));
+        try std.testing.expect(broder_test_key(w.native, "X", shift, 7));
+        try expectKeyboardText(web, element, "aXb");
+        try std.testing.expect(broder_test_key(w.native, "\u{7f}", 0, 51));
+        try expectKeyboardText(web, element, "ab");
+    }
+    try std.testing.expectEqual(@as(usize, 1), broder_test_key_fallback_count());
+    // The native palette must retain normal text editing and arrow navigation.
+    try std.testing.expect(broder_test_key(w.native, "l", command, 37));
+    try std.testing.expect(w.store.palette);
+    ui.native.textField(w.input).selectAll();
+    try std.testing.expect(broder_test_key(w.native, "z", 0, 6));
+    try std.testing.expectEqualStrings("z", ui.native.textField(w.input).text());
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+fn expectKeyboardText(web: Id, element: []const u8, expected: []const u8) !void {
+    var script: [256]u8 = undefined;
+    const result = try testJavaScript(web, try std.fmt.bufPrint(&script, "document.getElementById('{s}').{s}", .{ element, if (std.mem.eql(u8, element, "input")) "value" else "textContent" }));
+    defer o.release(result);
+    try std.testing.expectEqualStrings(expected, o.text(result));
 }
 
 test "WebKit location and website permission checks" {

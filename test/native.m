@@ -372,6 +372,38 @@ bool broder_test_key(void *windowValue, const char *characters, NSUInteger modif
     return broder_test_desktop_isolated();
 }
 
+// Observe the superclass fallback without letting AppKit sound its alert.
+// The production BroderWindow method and WebKit's input path stay intact.
+static IMP originalWindowKeyDown;
+static NSWindow *keyFallbackWindow;
+static NSUInteger keyFallbackCount;
+static void testWindowKeyDown(NSWindow *window, SEL selector, NSEvent *event) {
+    if (window == keyFallbackWindow) { keyFallbackCount += 1; return; }
+    ((void (*)(id, SEL, id))originalWindowKeyDown)(window, selector, event);
+}
+void broder_test_key_fallback_install(void *value) {
+    keyFallbackWindow = (__bridge NSWindow *)value;
+    keyFallbackCount = 0;
+    Method method = class_getInstanceMethod(NSWindow.class, @selector(keyDown:));
+    originalWindowKeyDown = method_getImplementation(method);
+    class_replaceMethod(NSWindow.class, @selector(keyDown:), (IMP)testWindowKeyDown, method_getTypeEncoding(method));
+}
+NSUInteger broder_test_key_fallback_count(void) { return keyFallbackCount; }
+void broder_test_key_fallback_remove(void) {
+    class_replaceMethod(NSWindow.class, @selector(keyDown:), originalWindowKeyDown, "v@:@");
+    keyFallbackWindow = nil;
+}
+bool broder_test_key_up(void *windowValue, const char *characters, NSUInteger modifiers, unsigned short code) {
+    NSWindow *window = (__bridge NSWindow *)windowValue;
+    NSEvent *down = (__bridge_transfer NSEvent *)broder_test_key_event(windowValue, characters, modifiers, code);
+    NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyUp location:down.locationInWindow
+        modifierFlags:down.modifierFlags timestamp:0 windowNumber:window.windowNumber
+        context:nil characters:down.characters charactersIgnoringModifiers:down.charactersIgnoringModifiers
+        isARepeat:NO keyCode:code];
+    [window.firstResponder keyUp:event];
+    return broder_test_desktop_isolated();
+}
+
 #include <time.h>
 double broder_test_clock(void) {
     struct timespec time;

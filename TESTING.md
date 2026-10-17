@@ -80,6 +80,15 @@ Modifier-dependent actions read `NSApp.currentEvent.modifierFlags`, not the
 physical keyboard's global state. A modifier held while using another app does
 not change the test's synthetic click.
 
+The keyboard fixture reproduces a slideshow that navigates on `keyup` while
+leaving `keydown` uncanceled. Native events verify left/right navigation, page
+`preventDefault()`, first-character typing and cursor editing in both input and
+contenteditable fields, and Cmd+L into the native palette. A temporary test probe
+counts superclass `NSWindow.keyDown:` fallbacks without sounding alerts. The
+test also calls the final window fallback directly, since WebKit's asynchronous
+event resend to a hidden window depends on AppKit's window routing. This checks
+the beep-producing fallback path, without recording system audio.
+
 ## Website permissions and location
 
 ```sh
