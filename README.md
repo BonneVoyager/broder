@@ -147,6 +147,12 @@ to inspect a page in WebKit's separate inspector window. The inspector's Open in
 New Window action opens resources in Broder, using the inspected page's browsing
 session.
 
+Pinch the trackpad to magnify around the gesture location, or hold **⌘** while
+scrolling a mouse wheel or trackpad to magnify around the pointer. Magnification
+ranges from 100% to 300% and stays local to the page. Ordinary scrolling still
+scrolls. **⌘+ / ⌘−** changes the saved website zoom; **⌘0** resets both website
+zoom and the current page's magnification.
+
 ## Website permissions
 
 Settings provides Ask, Allow, and Block defaults and per-site overrides for

@@ -89,6 +89,19 @@ test also calls the final window fallback directly, since WebKit's asynchronous
 event resend to a hidden window depends on AppKit's window routing. This checks
 the beep-producing fallback path, without recording system audio.
 
+Zoom tests send process-local wheel events through the browser window, including
+detented mouse input and bursts of precise trackpad deltas. Real WebKit snapshots
+locate a colored page marker to verify that zooming in and out keeps the pointer's
+anchor within two points, including on a scrolled page. Checks cover zoom limits,
+toolbar/palette exclusion, ordinary scrolling, saved keyboard zoom, and ⌘0.
+Pinch tests dispatch began/changed/ended magnify events through the real browser
+window, verify magnification and rendered anchoring, and end with the pointer
+outside the page. Wheel bursts use WebKit's transient gesture zoom and preserve
+input arriving during asynchronous gesture setup. Regular, private, and popup
+web views share the zoom path. Checks also cover pages cancelling DOM gestures,
+consecutive zoom commits, and resetting while another gesture starts. Physical
+multi-touch input still needs a manual check.
+
 ## Website permissions and location
 
 ```sh

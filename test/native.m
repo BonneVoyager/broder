@@ -347,7 +347,86 @@ NSRect broder_test_caret_rect(void *fieldValue) {
     return result;
 }
 
+// Measure the rendered marker, independently of WebKit's viewport geometry APIs.
+double broder_test_web_anchor_distance(void *webValue, double x, double y) {
+    WKWebView *web = (__bridge WKWebView *)webValue;
+    __block BOOL done = NO;
+    __block double distance = INFINITY;
+    [web takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image, NSError *error) {
+        NSBitmapImageRep *rep = image ? [NSBitmapImageRep imageRepWithData:image.TIFFRepresentation] : nil;
+        NSInteger minX = rep.pixelsWide, minY = rep.pixelsHigh;
+        NSCAssert(!rep || (rep.bitsPerSample == 8 && rep.samplesPerPixel >= 3 &&
+            rep.colorSpace.colorSpaceModel == NSColorSpaceModelRGB), @"Expected an RGB WebKit snapshot");
+        for (NSInteger py = 0; py < rep.pixelsHigh; py++) {
+            for (NSInteger px = 0; px < rep.pixelsWide; px++) {
+                NSUInteger pixel[5] = {0};
+                [rep getPixel:pixel atX:px y:py];
+                if (pixel[0] > 204 && pixel[1] < 51 && pixel[2] < 51) {
+                    minX = MIN(minX, px);
+                    minY = MIN(minY, py);
+                }
+            }
+        }
+        if (rep && minX < rep.pixelsWide && minY < rep.pixelsHigh)
+            distance = hypot(minX * web.bounds.size.width / rep.pixelsWide - x,
+                             minY * web.bounds.size.height / rep.pixelsHigh - y);
+        done = YES;
+    }];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3];
+    while (!done && deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    return distance;
+}
+
 // Native test events stay inside the test process; no system input is posted.
+@interface NSEvent (BroderTestGestureBacking)
+- (instancetype)_initWithCGEvent:(CGEventRef)event eventRef:(void *)eventRef;
+@end
+@interface BroderTestMagnifyEvent : NSEvent
+@property NSPoint testLocation;
+@property CGFloat testMagnification;
+@property NSEventPhase testPhase;
+@property(weak) NSWindow *testWindow;
+@end
+@implementation BroderTestMagnifyEvent
+- (NSEventType)type { return NSEventTypeMagnify; }
+- (NSPoint)locationInWindow { return self.testLocation; }
+- (CGFloat)magnification { return self.testMagnification; }
+- (NSEventPhase)phase { return self.testPhase; }
+- (NSWindow *)window { return self.testWindow; }
+- (NSInteger)windowNumber { return self.testWindow.windowNumber; }
+@end
+void broder_test_magnify(void *referenceValue, double x, double y, double delta, NSUInteger phase) {
+    NSView *reference = (__bridge NSView *)referenceValue;
+    CGEventRef cg = CGEventCreate(NULL);
+    CGEventSetType(cg, kCGEventMouseMoved);
+    BroderTestMagnifyEvent *event = [[BroderTestMagnifyEvent alloc] _initWithCGEvent:cg eventRef:NULL];
+    CFRelease(cg);
+    event.testLocation = [reference convertPoint:NSMakePoint(x, y) toView:nil];
+    event.testMagnification = delta;
+    event.testPhase = phase;
+    event.testWindow = reference.window;
+    [reference.window sendEvent:event];
+}
+
+void *broder_test_scroll_event(void *referenceValue, double x, double y, double delta,
+    bool precise, NSUInteger modifiers) {
+    NSView *reference = (__bridge NSView *)referenceValue;
+    NSPoint local = [reference convertPoint:NSMakePoint(x, y) toView:nil];
+    CGEventRef cg = CGEventCreateScrollWheelEvent(NULL,
+        precise ? kCGScrollEventUnitPixel : kCGScrollEventUnitLine, 1, (int32_t)delta);
+    // These unposted events have no associated onscreen window. As in WebKit's
+    // event sender, compensate for eventWithCGEvent:'s flipped screen conversion
+    // so locationInWindow contains the local position used by sendEvent:.
+    CGEventSetLocation(cg, CGPointMake(local.x, NSMaxY(NSScreen.screens.firstObject.frame) - local.y));
+    CGEventSetFlags(cg, (CGEventFlags)modifiers);
+    CGEventSetDoubleValueField(cg, kCGScrollWheelEventFixedPtDeltaAxis1, delta);
+    if (precise) CGEventSetDoubleValueField(cg, kCGScrollWheelEventPointDeltaAxis1, delta);
+    NSEvent *event = [NSEvent eventWithCGEvent:cg];
+    CFRelease(cg);
+    return (__bridge_retained void *)event;
+}
+
 void *broder_test_key_event(void *window, const char *characters, NSUInteger modifiers, unsigned short code) {
     NSString *text = [NSString stringWithUTF8String:characters];
     NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
