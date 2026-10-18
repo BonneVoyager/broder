@@ -715,13 +715,12 @@ const Window = struct {
                 tab.draft = draft;
             }
         }
-        const resolved = a.resolve(text);
-        const is_search = std.mem.eql(u8, o.text(send(resolved, "host", Id, .{})), "duckduckgo.com");
-        if (resolved != null and !is_search) try self.suggestion(text, resolved, false);
-        const rows = try self.store.search(text);
+        const destination = a.interpret(text);
+        if (destination) |d| if (d.kind == .navigation or d.force_search) try self.suggestion(d.text, d.url, d.kind == .search);
+        const rows = try self.store.search(if (destination) |d| d.text else text);
         defer rows.deinit();
         while (try rows.next()) try self.results.append(alloc, .{ .title = o.retain(str(rows.text(1))), .subtitle = o.retain(str(rows.text(2))), .symbol = o.retain(str(rows.text(3))), .action = o.retain(str(rows.text(4))), .address = if (rows.isNull(5)) null else o.retain(str(rows.text(5))), .tab = if (rows.isNull(6)) null else o.retain(str(rows.text(6))), .window = if (rows.isNull(7)) null else o.retain(str(rows.text(7))) });
-        if (resolved != null and is_search) try self.suggestion(text, resolved, true);
+        if (destination) |d| if (d.kind == .search and !d.force_search) try self.suggestion(d.text, d.url, true);
     }
     fn suggestion(self: *Window, text: []const u8, url: Id, search_: bool) !void {
         var buf: [8192]u8 = undefined;
@@ -2882,6 +2881,20 @@ test "AppKit window palette and live WebKit tab identity" {
     // Text editing must notify the real delegate and filter without calling search here.
     try std.testing.expectEqualStrings("Search for “x”", o.text(w.results.items[w.results.items.len - 1].title));
     try std.testing.expect(send(w.input, "currentEditor", Id, .{}) == editor);
+    // Real editing updates both the destination and its visible action.
+    for ([_][3][]const u8{
+        .{ "immiseration.", "Search for “immiseration.”", "Search Web" },
+        .{ "duckduckgo.com", "Go to duckduckgo.com", "Open" },
+        .{ "? settings", "Search for “settings”", "Search Web" },
+    }) |c| {
+        ui.native.textField(w.input).selectAll();
+        try testTypeText(w, c[0]);
+        try std.testing.expectEqualStrings(c[0], ui.native.textField(w.input).text());
+        try std.testing.expectEqualStrings(c[1], o.text(w.results.items[0].title));
+        try std.testing.expectEqualStrings(c[2], w.palette_actions.?.primary_label.text());
+        try std.testing.expectEqual(@as(usize, 0), w.selection);
+        try std.testing.expectEqualStrings(a.absolute(a.resolve(c[0])), o.text(w.results.items[0].address));
+    }
     const icon_bytes = @embedFile("fixtures/favicon.png");
     broder_test_icons_start(send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ icon_bytes.ptr, icon_bytes.len }));
     defer broder_test_icons_stop();
