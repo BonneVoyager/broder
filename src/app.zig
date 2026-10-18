@@ -31,6 +31,9 @@ extern "c" fn broder_web_zoom_cancel(Id) void;
 extern "c" fn broder_web_zoom_discard(Id) void;
 extern "c" fn broder_web_zoom_reset(Id) void;
 extern "c" fn broder_web_zoom_is_pinching(Id) bool;
+extern "c" fn broder_is_default_browser() bool;
+extern "c" fn broder_default_browser_pending() bool;
+extern "c" fn broder_set_default_browser(*const fn (Id) callconv(.c) void) void;
 const Id = o.Id;
 const send = o.send;
 const str = o.string;
@@ -59,6 +62,7 @@ var windows: std.ArrayList(*Window) = .empty;
 var terminating = false;
 var ready = false;
 var pending_urls: std.ArrayList(Id) = .empty;
+var default_browser_error: Id = null;
 const command: usize = 1 << 20;
 const shift: usize = 1 << 17;
 const option: usize = 1 << 19;
@@ -940,6 +944,13 @@ const Window = struct {
         self.native_scroll = ui.scroll(v(page), v(doc), .{ .frame = o.rect(left, 74, width, @max(0, native_ui.bounds(page).size.height - 74)) });
         o.release(doc);
         var y: f64 = 12;
+        const browser = settingsGroup(doc, "Default Browser", width, y, 102);
+        y += 126;
+        const is_default = broder_is_default_browser();
+        const pending = broder_default_browser_pending();
+        _ = ui.label(v(browser), .{ .text = if (default_browser_error != null) o.text(default_browser_error) else if (pending) "Waiting for macOS to confirm…" else if (is_default) "Broder opens web links by default." else "Make Broder the app that opens web links.", .frame = o.rect(12, 38, width - 280, 44), .font_size = 13, .color = if (default_browser_error != null) @as(ui.TextColor, .error_text) else .secondary });
+        const browser_button = self.ui_scope.button(v(browser), .{ .title = if (is_default) "Default Browser" else "Set as Default Browser", .frame = o.rect(width - 260, 42, 184, 28), .on_click = ui.onClick(self, setDefaultBrowser) });
+        browser_button.setEnabled(!is_default and !pending);
         const passkey_group = settingsGroup(doc, "Passkeys", width, y, 130);
         y += 154;
         _ = ui.label(v(passkey_group), .{ .text = if (passkeys.available()) "Use phone passkeys by scanning a QR code when a website asks you to sign in." else "Phone passkeys are unavailable on this macOS version.", .frame = o.rect(12, 36, width - 96, 32), .font_size = 13, .color = .primary });
@@ -2354,6 +2365,17 @@ fn chooseDownloadFolder(w: *Window, _: ui.Button) void {
 }
 fn privacySettings(_: *Window, _: ui.Button) void {
     _ = send(send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{}), "openURL:", bool, .{a.url("x-apple.systempreferences:com.apple.preference.security")});
+}
+fn setDefaultBrowser(_: *Window, _: ui.Button) void {
+    o.release(default_browser_error);
+    default_browser_error = null;
+    broder_set_default_browser(defaultBrowserChanged);
+    refreshNative(.settings);
+}
+fn defaultBrowserChanged(error_message: Id) callconv(.c) void {
+    o.release(default_browser_error);
+    default_browser_error = o.retain(error_message);
+    refreshNative(.settings);
 }
 fn showProfile(_: *Window, _: ui.Button) void {
     openProfile();
@@ -4094,10 +4116,10 @@ test "WebKit cursor anchored wheel zoom and routed pinch gestures" {
         try expectMagnification(web, @exp(@as(f64, 0.2)));
         // Window routing must leave the toolbar and palette alone, and ordinary
         // scrolling must never change the page's magnification.
-        try testScroll(w, w.bar, .{ .x = 10, .y = 20 }, 2, false, command);
+        try testScroll(w, w.strip, .{ .x = 10, .y = 20 }, 2, false, command);
         try testScroll(w, web, point, -2, true, 0);
         try expectMagnification(web, @exp(@as(f64, 0.2)));
-        try w.presentPalette(false, false);
+        try w.presentPalette(false);
         try testScroll(w, web, point, 2, false, command);
         try expectMagnification(web, @exp(@as(f64, 0.2)));
         w.dismissPalette();
