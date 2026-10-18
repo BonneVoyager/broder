@@ -199,6 +199,8 @@ open Downloads from the command palette or with `⌥⌘L`.
 Server attachments and JavaScript downloads, including generated blob and data
 URLs, save to Downloads by default. Choose another folder in Settings. Files with
 the same name get a numbered suffix instead of replacing an existing file.
+The download button in the PDF viewer's bottom overlay saves the displayed
+document through the Downloads manager.
 
 ## Phone passkeys
 

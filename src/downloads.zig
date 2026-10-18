@@ -77,6 +77,27 @@ pub const Manager = struct {
     }
     fn chooseDestination(self: *Manager, download: Id, name: Id, handler: Id) !void {
         const item = self.itemFor(download) orelse return error.UnknownDownload;
+        const chosen = try self.availableDestination(name);
+        try self.db.execute("UPDATE downloads SET destination=?,name=? WHERE id=?", &.{ .{ .text = a.absolute(chosen) }, value(o.send(chosen, "lastPathComponent", Id, .{})), value(item.id) });
+        broder_destination(handler, chosen);
+        self.notify();
+    }
+    pub fn saveData(self: *Manager, source: Id, name: Id, data: Id) !void {
+        if (data == null or o.send(data, "length", usize, .{}) == 0) return error.EmptyDownload;
+        const chosen = try self.availableDestination(name);
+        const id = model.uuid();
+        const size: i64 = @intCast(o.send(data, "length", usize, .{}));
+        try self.db.execute("INSERT INTO downloads(id,source,destination,name,status,started_at,received_bytes,total_bytes,fraction) VALUES (?,?,?,?,'downloading',?,?,?,0)", &.{ value(id), if (source == null) .null else .{ .text = a.absolute(source) }, .{ .text = a.absolute(chosen) }, value(o.send(chosen, "lastPathComponent", Id, .{})), .{ .real = model.now() }, .{ .integer = size }, .{ .integer = size } });
+        var error_: Id = null;
+        if (!o.send(data, "writeToURL:options:error:", bool, .{ chosen, @as(usize, 1), &error_ })) {
+            try self.db.execute("UPDATE downloads SET status='failed',error=? WHERE id=?", &.{ value(o.send(error_, "localizedDescription", Id, .{})), value(id) });
+            self.notify();
+            return error.DownloadWriteFailed;
+        }
+        try self.db.execute("UPDATE downloads SET status='completed',fraction=1 WHERE id=?", &.{value(id)});
+        self.notify();
+    }
+    fn availableDestination(self: *Manager, name: Id) !Id {
         const safe = o.send(name, "lastPathComponent", Id, .{});
         const filename = if (o.text(safe).len == 0 or std.mem.eql(u8, o.text(safe), ".") or std.mem.eql(u8, o.text(safe), "..")) o.string("Download") else safe;
         const base = o.send(filename, "stringByDeletingPathExtension", Id, .{});
@@ -99,9 +120,7 @@ pub const Manager = struct {
             }
         }
         if (chosen == null) return error.NoDownloadDestination;
-        try self.db.execute("UPDATE downloads SET destination=?,name=? WHERE id=?", &.{ .{ .text = a.absolute(chosen) }, value(o.send(chosen, "lastPathComponent", Id, .{})), value(item.id) });
-        broder_destination(handler, chosen);
-        self.notify();
+        return chosen;
     }
     pub fn finish(self: *Manager, download: Id) !void {
         const item = self.itemFor(download) orelse return;

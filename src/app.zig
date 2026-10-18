@@ -2147,6 +2147,16 @@ fn becameDownload(_: Id, _: o.Sel, web: Id, _: Id, download: Id) callconv(.c) vo
 fn contextMenuDownload(_: Id, _: o.Sel, web: Id, download: Id) callconv(.c) void {
     becameDownload(null, o.sel("_webView:contextMenuDidCreateDownload:"), web, null, download);
 }
+fn saveWebData(_: Id, _: o.Sel, web: Id, data: Id, filename: Id, _: Id, source: Id) callconv(.c) void {
+    const found = forWeb(web) orelse return;
+    const manager = found.window.downloadManager() orelse return;
+    manager.saveData(source, filename, data) catch |e| {
+        report(e);
+        return;
+    };
+    perform(found.window, .downloads) catch |e| report(e);
+    presentWindow(found.window.native);
+}
 extern "c" fn broder_destination(Id, Id) void;
 fn downloadDestination(_: Id, _: o.Sel, download: Id, _: Id, name: Id, handler: Id) callconv(.c) void {
     if (managerForDownload(download)) |manager| manager.destination(download, name, handler) else broder_destination(handler, null);
@@ -2779,6 +2789,7 @@ pub fn register() void {
     o.method(d, "application:openURLs:", &openURLs, "v@:@@");
     o.method(d, "_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:", &contextMenu, "v@:@@@@@?");
     o.method(d, "_webView:contextMenuDidCreateDownload:", &contextMenuDownload, "v@:@@");
+    o.method(d, "_webView:saveDataToFile:suggestedFilename:mimeType:originatingURL:", &saveWebData, "v@:@@@@@");
     o.method(d, "_webView:dragDestinationActionMaskForDraggingInfo:", &webDragActions, "Q@:@@");
     o.method(d, "webViewDidClose:", &webClosed, "v@:@");
     o.method(d, "_webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:", &locationRequest, "v@:@@@@?");
@@ -5044,6 +5055,26 @@ fn testDownloadInitiation() !void {
             try std.testing.expectEqualStrings("/download-page", o.text(send(send(web, "URL", Id, .{}), "path", Id, .{})));
             try std.testing.expectEqual(model.Kind.downloads, w.selected().?.kind);
             try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT count(*) FROM tabs WHERE window_id=? AND kind='downloads'", &.{value(w.store.window)}));
+        }
+        const pdf_url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/inline.pdf", .{port}));
+        try w.store.select(source.id);
+        try w.sync();
+        try load(w, source, pdf_url);
+        try waitForPath(web, "/inline.pdf");
+        const pdf_data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{pdf_url});
+        try std.testing.expect(send(pdf_data, "length", usize, .{}) > 100);
+        for (0..2) |attempt| {
+            try w.store.select(source.id);
+            try w.sync();
+            const before_pdf = try w.store.db.scalar("SELECT count(*) FROM downloads WHERE source=? AND status='completed'", &.{.{ .text = a.absolute(pdf_url) }});
+            send(delegate, "_webView:saveDataToFile:suggestedFilename:mimeType:originatingURL:", void, .{ web, pdf_data, str("inline.pdf"), str("application/pdf"), pdf_url });
+            try std.testing.expectEqual(before_pdf + 1, try w.store.db.scalar("SELECT count(*) FROM downloads WHERE source=? AND status='completed'", &.{.{ .text = a.absolute(pdf_url) }}));
+            const saved_pdf = a.url(o.text(try w.store.db.string("SELECT destination FROM downloads WHERE source=? ORDER BY started_at DESC LIMIT 1", &.{.{ .text = a.absolute(pdf_url) }})));
+            try std.testing.expectEqualStrings(if (attempt == 0) "inline.pdf" else "inline (1).pdf", o.text(send(saved_pdf, "lastPathComponent", Id, .{})));
+            const saved_data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{saved_pdf});
+            try std.testing.expectEqual(send(pdf_data, "length", usize, .{}), send(saved_data, "length", usize, .{}));
+            try std.testing.expectEqualSlices(u8, send(pdf_data, "bytes", [*]const u8, .{})[0..send(pdf_data, "length", usize, .{})], send(saved_data, "bytes", [*]const u8, .{})[0..send(saved_data, "length", usize, .{})]);
+            try std.testing.expectEqual(model.Kind.downloads, w.selected().?.kind);
         }
     }
     try database.?.execute("DELETE FROM settings WHERE key='downloads.directory'", &.{});
