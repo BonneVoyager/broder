@@ -117,18 +117,42 @@ pub const Store = struct {
         }
         return self.add(kind, null, true);
     }
-    fn selectAfterRemoval(self: Store, removed: o.Id) !void {
+    fn selectAfterRemoval(self: Store, removed: o.Id, preferred: o.Id) !void {
         if (!std.mem.eql(u8, o.text(try self.selected()), o.text(removed))) return;
+        if (preferred != null) {
+            try self.selectRow(preferred);
+            return;
+        }
         const previous = try self.db.string("SELECT tabs.id FROM tabs LEFT JOIN tab_focus ON tabs.id=tab_focus.tab_id WHERE tabs.window_id=? ORDER BY tab_focus.sequence DESC,tabs.position LIMIT 1", &.{obj(self.window)});
         if (previous != null) try self.selectRow(previous) else try self.db.execute("UPDATE windows SET selected_tab_id=NULL WHERE id=?", &.{obj(self.window)});
+    }
+    fn preferredAfterClose(self: Store, id: o.Id) !o.Id {
+        const sibling = try self.db.string(
+            \\SELECT candidate.id FROM tabs AS closing
+            \\JOIN tab_sources AS origin ON origin.tab_id=closing.id
+            \\JOIN tab_sources AS related ON related.source_tab_id=origin.source_tab_id
+            \\JOIN tabs AS candidate ON candidate.id=related.tab_id
+            \\WHERE closing.id=? AND closing.window_id=? AND candidate.window_id=closing.window_id AND candidate.id!=closing.id
+            \\ORDER BY (candidate.position<closing.position),ABS(candidate.position-closing.position) LIMIT 1
+        , &.{ obj(id), obj(self.window) });
+        if (sibling != null) return sibling;
+        return self.db.string(
+            \\SELECT source.id FROM tab_sources AS origin
+            \\JOIN tabs AS source ON source.id=origin.source_tab_id
+            \\JOIN tabs AS closing ON closing.id=origin.tab_id
+            \\WHERE closing.id=? AND closing.window_id=? AND source.window_id=closing.window_id
+        , &.{ obj(id), obj(self.window) });
     }
     pub fn close(self: *Store, id: o.Id) !void {
         try self.db.exec("BEGIN IMMEDIATE");
         errdefer self.db.exec("ROLLBACK") catch {};
+        const current_tab = try self.selected();
+        const preferred = o.retain(if (std.mem.eql(u8, o.text(current_tab), o.text(id))) try self.preferredAfterClose(id) else null);
+        defer o.release(preferred);
         try self.db.execute("INSERT INTO closed_tabs(kind,url,title,closed_at) SELECT kind,url,title,? FROM tabs WHERE id=? AND window_id=?", &.{ .{ .real = now() }, obj(id), obj(self.window) });
         try self.db.execute("DELETE FROM tabs WHERE id=? AND window_id=?", &.{ obj(id), obj(self.window) });
         try self.db.exec("DELETE FROM closed_tabs WHERE sequence NOT IN (SELECT sequence FROM closed_tabs ORDER BY sequence DESC LIMIT 20)");
-        try self.selectAfterRemoval(id);
+        try self.selectAfterRemoval(id, preferred);
         try self.db.exec("COMMIT");
         self.palette = false;
         if (try self.count() == 0) {
@@ -207,7 +231,7 @@ pub const Store = struct {
         try self.detachSource(id);
         try self.db.execute("UPDATE tabs SET position=position+1 WHERE window_id=? AND position>=?", &.{ obj(destination.window), .{ .integer = position } });
         try self.db.execute("UPDATE tabs SET window_id=?,position=? WHERE id=? AND window_id=?", &.{ obj(destination.window), .{ .integer = position }, obj(id), obj(self.window) });
-        try self.selectAfterRemoval(id);
+        try self.selectAfterRemoval(id, null);
         try destination.selectRow(id);
         try self.db.exec("COMMIT");
         if (replace_empty and try self.count() == 0) {
@@ -424,6 +448,43 @@ test "link tabs follow their source in opening order across selection changes an
     try std.testing.expectError(error.TabNotFound, s.addFrom(source, null, false));
     try std.testing.expectError(error.TabNotFound, s.addFrom(null, null, false));
     try expectTabOrder(s, &.{ before, first, third, nested, sixth, fifth, after });
+}
+
+test "closing a link tab selects the next sibling, then the previous sibling or source" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var s = try Store.init(db, null);
+    defer s.deinit();
+    const source = try s.add(.web, null, true);
+    const unrelated = try s.add(.web, null, false);
+    const first = try s.addFrom(source, null, false);
+    const second = try s.addFrom(source, null, false);
+    const third = try s.addFrom(source, null, false);
+    const nested = try s.addFrom(third, null, false);
+    const fourth = try s.addFrom(source, null, false);
+    try expectTabOrder(s, &.{ source, first, second, third, nested, fourth, unrelated });
+
+    try s.select(unrelated);
+    try s.select(third);
+    try s.close(third);
+    try std.testing.expectEqualStrings(o.text(fourth), o.text(try s.selected()));
+
+    try s.select(first);
+    try s.close(first);
+    try std.testing.expectEqualStrings(o.text(second), o.text(try s.selected()));
+
+    try s.close(unrelated);
+    try std.testing.expectEqualStrings(o.text(second), o.text(try s.selected()));
+
+    try s.select(fourth);
+    try s.close(fourth);
+    try std.testing.expectEqualStrings(o.text(second), o.text(try s.selected()));
+
+    try s.close(second);
+    try std.testing.expectEqualStrings(o.text(source), o.text(try s.selected()));
+    try expectTabOrder(s, &.{ source, nested });
 }
 
 test "manually moved tabs detach from source groups and cannot cross window insertion boundaries" {
