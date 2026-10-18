@@ -125,7 +125,7 @@ pub const Store = struct {
     pub fn close(self: *Store, id: o.Id) !void {
         try self.db.exec("BEGIN IMMEDIATE");
         errdefer self.db.exec("ROLLBACK") catch {};
-        try self.db.execute("INSERT INTO closed_tabs(kind,url,title) SELECT kind,url,title FROM tabs WHERE id=? AND window_id=?", &.{ obj(id), obj(self.window) });
+        try self.db.execute("INSERT INTO closed_tabs(kind,url,title,closed_at) SELECT kind,url,title,? FROM tabs WHERE id=? AND window_id=?", &.{ .{ .real = now() }, obj(id), obj(self.window) });
         try self.db.execute("DELETE FROM tabs WHERE id=? AND window_id=?", &.{ obj(id), obj(self.window) });
         try self.db.exec("DELETE FROM closed_tabs WHERE sequence NOT IN (SELECT sequence FROM closed_tabs ORDER BY sequence DESC LIMIT 20)");
         try self.selectAfterRemoval(id);
@@ -136,7 +136,7 @@ pub const Store = struct {
         }
     }
     pub fn reopen(self: *Store) !o.Id {
-        const row = try self.db.query("SELECT sequence,kind,url FROM closed_tabs ORDER BY sequence DESC LIMIT 1", &.{});
+        const row = try self.db.query("SELECT sequence,kind,url FROM closed_tabs ORDER BY closed_at DESC,sequence DESC LIMIT 1", &.{});
         defer row.deinit();
         if (!try row.next()) return null;
         const sequence = row.integer(0);
@@ -144,6 +144,48 @@ pub const Store = struct {
         const url = if (row.isNull(2)) null else a.url(row.text(2));
         const id = if (kind == .web) try self.add(kind, url, true) else try self.native(kind);
         try self.db.execute("DELETE FROM closed_tabs WHERE sequence=?", &.{.{ .integer = sequence }});
+        return id;
+    }
+    pub const ClosedKind = enum { tab, window };
+    pub fn latestClosed(db: Database) !?ClosedKind {
+        const row = try db.query(
+            "SELECT kind FROM (SELECT 'tab' kind,closed_at,sequence FROM closed_tabs UNION ALL SELECT 'window',closed_at,sequence FROM closed_windows) ORDER BY closed_at DESC,sequence DESC LIMIT 1",
+            &.{},
+        );
+        defer row.deinit();
+        if (!try row.next()) return null;
+        return std.meta.stringToEnum(ClosedKind, row.text(0));
+    }
+    pub fn snapshotWindow(self: *Store) !bool {
+        if (try self.count() == 0) return false;
+        try self.db.exec("BEGIN IMMEDIATE");
+        errdefer self.db.exec("ROLLBACK") catch {};
+        try self.db.execute("INSERT INTO closed_windows(frame,selected_tab_id,closed_at) SELECT frame,selected_tab_id,? FROM windows WHERE id=?", &.{ .{ .real = now() }, obj(self.window) });
+        const sequence = try self.db.scalar("SELECT last_insert_rowid()", &.{});
+        try self.db.execute(
+            "INSERT INTO closed_window_tabs(window_sequence,id,position,kind,url,title,source_tab_id) SELECT ?,tabs.id,tabs.position,tabs.kind,tabs.url,tabs.title,tab_sources.source_tab_id FROM tabs LEFT JOIN tab_sources ON tab_sources.tab_id=tabs.id WHERE tabs.window_id=?",
+            &.{ .{ .integer = sequence }, obj(self.window) },
+        );
+        try self.db.execute("DELETE FROM windows WHERE id=?", &.{obj(self.window)});
+        try self.db.exec("DELETE FROM closed_windows WHERE sequence NOT IN (SELECT sequence FROM closed_windows ORDER BY sequence DESC LIMIT 20)");
+        try self.db.exec("COMMIT");
+        return true;
+    }
+    pub fn restoreWindow(db: Database) !?o.Id {
+        const row = try db.query("SELECT sequence FROM closed_windows ORDER BY closed_at DESC,sequence DESC LIMIT 1", &.{});
+        defer row.deinit();
+        if (!try row.next()) return null;
+        const sequence = row.integer(0);
+        const id = o.retain(uuid());
+        errdefer o.release(id);
+        try db.exec("BEGIN IMMEDIATE");
+        errdefer db.exec("ROLLBACK") catch {};
+        try db.execute("INSERT INTO windows(id,position,selected_tab_id,frame) SELECT ?,(SELECT COALESCE(MAX(position),-1)+1 FROM windows),selected_tab_id,frame FROM closed_windows WHERE sequence=?", &.{ obj(id), .{ .integer = sequence } });
+        try db.execute("INSERT INTO tabs(id,window_id,position,kind,url,title) SELECT id,?,position,kind,url,title FROM closed_window_tabs WHERE window_sequence=? ORDER BY position", &.{ obj(id), .{ .integer = sequence } });
+        try db.execute("INSERT INTO tab_sources(tab_id,source_tab_id) SELECT id,source_tab_id FROM closed_window_tabs WHERE window_sequence=? AND source_tab_id IS NOT NULL", &.{.{ .integer = sequence }});
+        try db.execute("INSERT INTO tab_focus(tab_id,window_id,sequence,last_active_at) SELECT selected_tab_id,?,(SELECT COALESCE(MAX(sequence),0)+1 FROM tab_focus),? FROM closed_windows WHERE sequence=? AND selected_tab_id IS NOT NULL", &.{ obj(id), .{ .real = now() }, .{ .integer = sequence } });
+        try db.execute("DELETE FROM closed_windows WHERE sequence=?", &.{.{ .integer = sequence }});
+        try db.exec("COMMIT");
         return id;
     }
     pub fn move(self: *Store, id: o.Id, destination: *Store) !void {
@@ -311,6 +353,32 @@ test "new tabs exist before navigation; native reuse; MRU close; reorder and reo
     try std.testing.expectEqualStrings(o.text(settings), o.text(try s.selected()));
     _ = try s.reopen();
     try std.testing.expectEqualStrings("https://example.test/original", o.text(try db.string("SELECT url FROM tabs WHERE id=?", &.{obj(try s.selected())})));
+}
+
+test "closed window restores its tabs, selection, frame, and source links" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var original = try Store.init(db, null);
+    defer original.deinit();
+    const first = try original.add(.web, a.url("https://example.test/first"), true);
+    const second = try original.addFrom(first, a.url("https://example.test/second"), true);
+    try db.execute("UPDATE windows SET frame=? WHERE id=?", &.{ t("{{100, 200}, {1180, 800}}"), obj(original.window) });
+    try std.testing.expect(try original.snapshotWindow());
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM windows", &.{}));
+    try std.testing.expectEqual(Store.ClosedKind.window, (try Store.latestClosed(db)).?);
+    const restored_id = (try Store.restoreWindow(db)).?;
+    defer o.release(restored_id);
+    var restored = try Store.init(db, restored_id);
+    defer restored.deinit();
+    try std.testing.expectEqual(@as(usize, 2), try restored.count());
+    try std.testing.expectEqualStrings(o.text(second), o.text(try restored.selected()));
+    try std.testing.expectEqualStrings("{{100, 200}, {1180, 800}}", o.text(try db.string("SELECT frame FROM windows WHERE id=?", &.{obj(restored_id)})));
+    try std.testing.expectEqualStrings(o.text(first), o.text(try db.string("SELECT source_tab_id FROM tab_sources WHERE tab_id=?", &.{obj(second)})));
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM closed_windows", &.{}));
+    try restored.close(second);
+    try std.testing.expectEqual(Store.ClosedKind.tab, (try Store.latestClosed(db)).?);
 }
 fn expectTabOrder(s: Store, expected: []const o.Id) !void {
     const rows = try s.rows();

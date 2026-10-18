@@ -280,6 +280,9 @@ or local storage. Real WebKit cookie stores prove isolation from regular
 browsing and other private roots. History and closed-tab reopening remain active
 in the temporary database; a separate disk-profile test reopens the disk file
 and verifies that private records did not reach its tables.
+Window restoration checks preserve tab order, selected tab, frame, and tab
+source links. Native checks cover the shared `⇧⌘T` shortcut, File menu entries,
+palette commands, and restoring after the last regular window closes.
 
 Downloads use the loopback `browser-server.py` fixture and a temporary directory.
 The attachment fixture serves renderable text with `Content-Disposition:

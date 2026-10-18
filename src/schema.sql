@@ -19,7 +19,18 @@ CREATE TABLE IF NOT EXISTS tab_focus (
   sequence INTEGER NOT NULL, last_active_at REAL NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS closed_tabs (
-  sequence INTEGER PRIMARY KEY, kind TEXT NOT NULL, url TEXT, title TEXT NOT NULL
+  sequence INTEGER PRIMARY KEY, kind TEXT NOT NULL, url TEXT, title TEXT NOT NULL,
+  closed_at REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS closed_windows (
+  sequence INTEGER PRIMARY KEY, frame TEXT, selected_tab_id TEXT,
+  closed_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS closed_window_tabs (
+  window_sequence INTEGER NOT NULL REFERENCES closed_windows(sequence) ON DELETE CASCADE,
+  id TEXT NOT NULL, position INTEGER NOT NULL, kind TEXT NOT NULL, url TEXT,
+  title TEXT NOT NULL, source_tab_id TEXT,
+  PRIMARY KEY(window_sequence,id)
 );
 CREATE TABLE IF NOT EXISTS permission_sites (origin TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS permission_overrides (

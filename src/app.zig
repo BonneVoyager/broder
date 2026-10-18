@@ -73,7 +73,7 @@ const content_radius: f64 = 10;
 fn contentFrame(size: o.Size) o.Rect {
     return o.rect(content_inset, content_top, @max(0, size.width - content_inset * 2), @max(0, size.height - content_top - content_inset));
 }
-const Action = enum(isize) { new_tab, new_window, new_private_window, address, palette, close_tab, close_window, close_others, reopen, back, forward, reload, reload_origin, stop, history, downloads, settings, find, find_next, find_previous, zoom_in, zoom_out, zoom_reset, next_tab, previous_tab, inspector, profile, quit };
+const Action = enum(isize) { new_tab, new_window, new_private_window, address, palette, close_tab, close_window, close_others, reopen, reopen_tab, reopen_window, back, forward, reload, reload_origin, stop, history, downloads, settings, find, find_next, find_previous, zoom_in, zoom_out, zoom_reset, next_tab, previous_tab, inspector, profile, quit };
 fn privateColor(lightness: f64) Id {
     return send(o.cls("NSColor"), "colorWithSRGBRed:green:blue:alpha:", Id, .{ lightness * 1.15, lightness * 0.72, lightness * 1.65, @as(f64, 1) });
 }
@@ -795,7 +795,7 @@ const Window = struct {
             const action = o.retain(r.action);
             defer o.release(action);
             if (!self.palette_embedded) self.dismissPalette();
-            inline for (.{ .{ "newTab", Action.new_tab }, .{ "newWindow", Action.new_window }, .{ "newPrivateWindow", Action.new_private_window }, .{ "history", Action.history }, .{ "downloads", Action.downloads }, .{ "settings", Action.settings }, .{ "reload", Action.reload }, .{ "back", Action.back }, .{ "forward", Action.forward }, .{ "reopen", Action.reopen }, .{ "find", Action.find }, .{ "inspector", Action.inspector }, .{ "quit", Action.quit } }) |entry| {
+            inline for (.{ .{ "newTab", Action.new_tab }, .{ "newWindow", Action.new_window }, .{ "newPrivateWindow", Action.new_private_window }, .{ "history", Action.history }, .{ "downloads", Action.downloads }, .{ "settings", Action.settings }, .{ "reload", Action.reload }, .{ "back", Action.back }, .{ "forward", Action.forward }, .{ "reopen", Action.reopen }, .{ "reopenTab", Action.reopen_tab }, .{ "reopenWindow", Action.reopen_window }, .{ "find", Action.find }, .{ "inspector", Action.inspector }, .{ "quit", Action.quit } }) |entry| {
                 if (eqText(action, entry[0])) {
                     try perform(self, entry[1]);
                     return;
@@ -1384,9 +1384,19 @@ fn perform(w: *Window, action: Action) !void {
             try w.sync();
         },
         .reopen => {
+            switch ((try model.Store.latestClosed(w.store.db)) orelse return) {
+                .tab => {
+                    _ = try w.store.reopen();
+                    try w.sync();
+                },
+                .window => try restoreClosedWindow(w),
+            }
+        },
+        .reopen_tab => {
             _ = try w.store.reopen();
             try w.sync();
         },
+        .reopen_window => try restoreClosedWindow(w),
         .back => {
             _ = send(w.web(), "goBack", Id, .{});
         },
@@ -1443,6 +1453,13 @@ fn perform(w: *Window, action: Action) !void {
         .profile => openProfile(),
         .quit => send(application, "terminate:", void, .{@as(Id, null)}),
     }
+}
+fn restoreClosedWindow(context: ?*Window) !void {
+    const db = if (context) |w| w.store.db else database orelse return error.NoDatabase;
+    const id = (try model.Store.restoreWindow(db)) orelse return;
+    defer o.release(id);
+    const mode: Window.Mode = if (context) |w| w.mode else .regular;
+    _ = try makeWindowMode(id, null, false, mode, if (mode == .private) context else null);
 }
 fn menuItem(menu: Id, title: []const u8, action: [*:0]const u8, key: []const u8, modifiers: usize, tag: isize) Id {
     const item = send(send(o.cls("NSMenuItem"), "alloc", Id, .{}), "initWithTitle:action:keyEquivalent:", Id, .{ str(title), o.sel(action), str(key) });
@@ -1605,7 +1622,7 @@ fn installMenu() void {
     defer o.release(main);
     const groups = .{
         .{ "Broder", .{ .{ "Settings…", ",", command, Action.settings }, .{ "Quit Broder", "q", command, Action.quit } } },
-        .{ "File", .{ .{ "New Tab", "t", command, Action.new_tab }, .{ "New Window", "n", command, Action.new_window }, .{ "New Private Window", "n", command | shift, Action.new_private_window }, .{ "Close Tab", "w", command, Action.close_tab }, .{ "Close Window", "w", command | shift, Action.close_window }, .{ "Close Other Tabs", "w", command | option, Action.close_others }, .{ "Reopen Closed Tab", "t", command | shift, Action.reopen } } },
+        .{ "File", .{ .{ "New Tab", "t", command, Action.new_tab }, .{ "New Window", "n", command, Action.new_window }, .{ "New Private Window", "n", command | shift, Action.new_private_window }, .{ "Close Tab", "w", command, Action.close_tab }, .{ "Close Window", "w", command | shift, Action.close_window }, .{ "Close Other Tabs", "w", command | option, Action.close_others }, .{ "Reopen Last Closed", "t", command | shift, Action.reopen }, .{ "Reopen Closed Tab", "", @as(usize, 0), Action.reopen_tab }, .{ "Reopen Closed Window", "", @as(usize, 0), Action.reopen_window } } },
         .{ "View", .{ .{ "Command Palette", "k", command, Action.palette }, .{ "Open Location…", "l", command, Action.address }, .{ "Reload", "r", command, Action.reload }, .{ "Reload from Origin", "r", command | option, Action.reload_origin }, .{ "Stop Loading", ".", command, Action.stop }, .{ "Actual Size", "0", command, Action.zoom_reset }, .{ "Zoom In", "+", command, Action.zoom_in }, .{ "Zoom Out", "-", command, Action.zoom_out } } },
         .{ "History", .{ .{ "Back", "[", command, Action.back }, .{ "Forward", "]", command, Action.forward }, .{ "History", "y", command, Action.history }, .{ "Downloads", "l", command | option, Action.downloads } } },
         .{ "Develop", .{ .{ "Show Web Inspector", "i", command | option, Action.inspector }, .{ "Show Profile Folder", "", @as(usize, 0), Action.profile } } },
@@ -1690,6 +1707,10 @@ fn keyEquivalent(self: Id, _: o.Sel, event: Id) callconv(.c) bool {
     // Resolve privacy-sensitive creation before WebKit/native menu matching.
     if (modifiers == command | shift and (eqText(chars, "n") or eqText(chars, "N"))) {
         perform(w, .new_private_window) catch |e| report(e);
+        return true;
+    }
+    if (modifiers == command | shift and (eqText(chars, "t") or eqText(chars, "T"))) {
+        perform(w, .reopen) catch |e| report(e);
         return true;
     }
     if (modifiers == command and eqText(chars, "t")) {
@@ -1911,6 +1932,24 @@ fn overlayDown(_: Id, _: o.Sel, _: Id) callconv(.c) void {
 fn actionCallback(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
     const tag = send(sender, "tag", isize, .{});
     const w = active() orelse {
+        if (tag == @backingInt(Action.reopen) or tag == @backingInt(Action.reopen_tab) or tag == @backingInt(Action.reopen_window)) {
+            const db = database orelse return;
+            const kind = if (tag == @backingInt(Action.reopen)) model.Store.latestClosed(db) catch |e| {
+                report(e);
+                return;
+            } else if (tag == @backingInt(Action.reopen_tab)) model.Store.ClosedKind.tab else model.Store.ClosedKind.window;
+            if (kind == .window) {
+                restoreClosedWindow(null) catch |e| report(e);
+            } else if (kind == .tab) {
+                if (db.scalar("SELECT count(*) FROM closed_tabs", &.{}) catch 0 == 0) return;
+                const fresh = makeWindowMode(null, null, false, .regular, null) catch |e| {
+                    report(e);
+                    return;
+                };
+                perform(fresh, .reopen_tab) catch |e| report(e);
+            }
+            return;
+        }
         _ = makeWindowMode(null, null, true, if (tag == @backingInt(Action.new_private_window)) .private else .regular, null) catch |e| {
             report(e);
         };
@@ -2673,7 +2712,13 @@ fn closeWindow(w: *Window) void {
     w.closed = true;
     for (w.tabs.items) |tab| tab.deinit();
     w.tabs.clearRetainingCapacity();
-    if (!terminating or w.mode == .private) w.store.db.execute("DELETE FROM windows WHERE id=?", &.{value(w.store.window)}) catch |e| report(e);
+    if (!terminating) {
+        const saved = w.store.snapshotWindow() catch |e| blk: {
+            report(e);
+            break :blk false;
+        };
+        if (!saved) w.store.db.execute("DELETE FROM windows WHERE id=?", &.{value(w.store.window)}) catch |e| report(e);
+    } else if (w.mode == .private) w.store.db.execute("DELETE FROM windows WHERE id=?", &.{value(w.store.window)}) catch |e| report(e);
     native_ui.clear(w.content);
     w.native_page = null;
     w.clearDownloadProgress();
@@ -3955,6 +4000,77 @@ extern "c" fn broder_test_key_fallback_install(Id) void;
 extern "c" fn broder_test_key_fallback_count() usize;
 extern "c" fn broder_test_key_fallback_remove() void;
 extern "c" fn broder_test_key_up(Id, [*:0]const u8, usize, u16) bool;
+
+test "recently closed windows share the reopen shortcut and appear in menu and palette" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    const extra = try makeWindow(null, null);
+    _ = try extra.store.add(.web, a.url("about:blank#second"), true);
+    try extra.sync();
+    const selected = o.retain(try extra.store.selected());
+    defer o.release(selected);
+    send(extra.native, "performClose:", void, .{@as(Id, null)});
+    try std.testing.expect(extra.closed);
+    const file = send(send(send(application, "mainMenu", Id, .{}), "itemWithTitle:", Id, .{str("File")}), "submenu", Id, .{});
+    const shared = send(file, "itemWithTitle:", Id, .{str("Reopen Last Closed")});
+    try std.testing.expect(shared != null);
+    try std.testing.expectEqualStrings("t", o.text(send(shared, "keyEquivalent", Id, .{})));
+    try std.testing.expectEqual(command | shift, send(shared, "keyEquivalentModifierMask", usize, .{}));
+    try std.testing.expect(send(file, "itemWithTitle:", Id, .{str("Reopen Closed Tab")}) != null);
+    try std.testing.expect(send(file, "itemWithTitle:", Id, .{str("Reopen Closed Window")}) != null);
+    const recently_closed_tab = try w.store.add(.web, a.url("about:blank#recent"), true);
+    try w.store.close(recently_closed_tab);
+    try w.sync();
+    try std.testing.expect(try testShortcut(w, "T", command | shift, 17));
+    try std.testing.expectEqualStrings("about:blank#recent", o.text(try w.store.db.string("SELECT url FROM tabs WHERE id=?", &.{value(try w.store.selected())})));
+    try std.testing.expect(try testShortcut(w, "T", command | shift, 17));
+    const restored = windows.items[windows.items.len - 1];
+    try std.testing.expect(restored != extra and !restored.closed);
+    try std.testing.expectEqual(@as(usize, 2), restored.tabs.items.len);
+    try std.testing.expect(eq(selected, try restored.store.selected()));
+    send(restored.native, "performClose:", void, .{@as(Id, null)});
+    try w.presentPalette(false);
+    inline for (.{ .{ "Reopen Last Closed", "reopen" }, .{ "Reopen Closed Tab", "reopenTab" }, .{ "Reopen Closed Window", "reopenWindow" } }) |entry| {
+        ui.native.textField(w.input).setText(entry[0]);
+        try w.search();
+        var present = false;
+        for (w.results.items) |result| if (eqText(result.action, entry[1])) {
+            present = true;
+            break;
+        };
+        try std.testing.expect(present);
+    }
+    ui.native.textField(w.input).setText("Reopen Closed Window");
+    try w.search();
+    var found = false;
+    for (w.results.items, 0..) |result, i| if (eqText(result.action, "reopenWindow")) {
+        w.selection = i;
+        found = true;
+        break;
+    };
+    try std.testing.expect(found);
+    try w.activateResult(0);
+    const restored_regular = windows.items[windows.items.len - 1];
+    try std.testing.expectEqual(@as(usize, 2), restored_regular.tabs.items.len);
+    const private = try makeWindowMode(null, null, true, .private, null);
+    const private_child = try private.childWindow(null, true);
+    send(private_child.native, "performClose:", void, .{@as(Id, null)});
+    try perform(private, .reopen_window);
+    const restored_private = windows.items[windows.items.len - 1];
+    try std.testing.expectEqual(Window.Mode.private, restored_private.mode);
+    try std.testing.expect(restored_private.store.db.handle == private.store.db.handle);
+    send(restored_private.native, "performClose:", void, .{@as(Id, null)});
+    send(private.native, "performClose:", void, .{@as(Id, null)});
+    send(restored_regular.native, "performClose:", void, .{@as(Id, null)});
+    send(w.native, "performClose:", void, .{@as(Id, null)});
+    try std.testing.expect(active() == null);
+    actionCallback(delegate, o.sel("action:"), shared);
+    try std.testing.expect(active() != null);
+    try std.testing.expect(broder_test_desktop_isolated());
+}
 
 test "WebKit unhandled gallery keys are silent and editing still works" {
     const p = o.pool();

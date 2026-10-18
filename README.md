@@ -85,8 +85,9 @@ packaging. Other build steps/packages can consume the `Broder.app` named path.
 Broder uses the existing **`~/Library/Application Support/Broder/Broder.sqlite`**
 and WebKit's default persistent website data store. `BRODER_PROFILE_DIRECTORY`
 selects an alternate profile. The former `Broder Zig` development profile is
-left alone. Older schemas migrate to version 6 without changing existing
-persisted rows. Version 6 adds tab source tracking; older builds cannot reopen it.
+left alone. Older schemas migrate to version 7 without changing existing
+persisted rows. Version 6 adds tab source tracking; version 7 adds recently
+closed window snapshots and orders them with closed tabs.
 
 The palette reuses native rows and controls during filtering. SQLite filters
 history through a pure Zig Unicode matcher with SIMD fast paths; no FTS index
@@ -110,6 +111,8 @@ position as the palette over a web page. Empty tabs have no WebView; opening an
 address creates one in that same tab. Search drafts follow native tabs when
 switching or moving between windows. Escape clears the draft while keeping the
 embedded palette visible. On web pages, Escape still dismisses the overlay.
+**Reopen Last Closed** (`⇧⌘T`) restores the most recently closed tab or window.
+The File menu and command palette also offer separate commands for each.
 Ambiguous input such as `immiseration.`, `3.14`, or an email address searches the
 web. Domains, IP addresses, `localhost`, and explicit URLs open directly. Prefix
 input with `? ` to force a web search (for example, `? example.com`), or use
@@ -234,7 +237,8 @@ nonpersistent WebKit storage and an in-memory SQLite database. Regular windows
 continue using the existing shared profile. Private tabs, history, permissions,
 site zoom, download records, and favicon caches stay out of that profile.
 
-History, search, and reopening closed tabs work normally inside private storage.
+History, search, and reopening closed tabs or windows work within private
+storage while a related private window remains open.
 Links, pop-ups, and windows created from a private window inherit its mode and
 storage; moving a tab preserves its live page and login. Independently opening
 another **New Private Window** creates separate storage. Related private windows

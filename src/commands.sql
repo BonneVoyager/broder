@@ -8,7 +8,9 @@ INSERT INTO commands(id, title, shortcut, symbol) VALUES
   ('reload', 'Reload Page', '⌘R', 'arrow.clockwise'),
   ('back', 'Go Back', '⌘[', 'chevron.left'),
   ('forward', 'Go Forward', '⌘]', 'chevron.right'),
-  ('reopen', 'Reopen Closed Tab', '⇧⌘T', 'arrow.uturn.backward'),
+  ('reopen', 'Reopen Last Closed', '⇧⌘T', 'arrow.uturn.backward'),
+  ('reopenTab', 'Reopen Closed Tab', '', 'plus.square.on.square'),
+  ('reopenWindow', 'Reopen Closed Window', '', 'macwindow'),
   ('find', 'Find on Page', '⌘F', 'doc.text.magnifyingglass'),
   ('inspector', 'Show Web Inspector', '⌥⌘I', 'hammer'),
   ('quit', 'Quit Broder', '⌘Q', 'power')

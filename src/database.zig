@@ -76,7 +76,7 @@ pub const Database = struct {
         _ = sqlite3_busy_timeout(self.handle, 2000);
         try self.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON");
         const version = try self.scalar("PRAGMA user_version", &.{});
-        if (version > 6) return error.NewerProfileVersion;
+        if (version > 7) return error.NewerProfileVersion;
         try @import("search_sqlite.zig").register(@ptrCast(self.handle));
         const had_fts = version < 5 and try self.scalar("SELECT count(*) FROM sqlite_master WHERE name='visits_search'", &.{}) > 0;
         try self.exec("BEGIN IMMEDIATE");
@@ -93,9 +93,10 @@ pub const Database = struct {
             try self.exec("ALTER TABLE tabs DROP COLUMN zoom");
         }
         if (version < 3 and !try self.hasColumn("tab_focus", "last_active_at")) try self.exec("ALTER TABLE tab_focus ADD COLUMN last_active_at REAL NOT NULL DEFAULT 0");
+        if (version < 7 and !try self.hasColumn("closed_tabs", "closed_at")) try self.exec("ALTER TABLE closed_tabs ADD COLUMN closed_at REAL NOT NULL DEFAULT 0");
         if (version < 5) try self.exec(@embedFile("remove_fts.sql"));
         try self.exec(@embedFile("commands.sql"));
-        try self.exec("PRAGMA user_version=6; COMMIT");
+        try self.exec("PRAGMA user_version=7; COMMIT");
         // Reclaim the experimental index pages once, after the migration transaction.
         if (had_fts) try self.exec("VACUUM");
         return self;
@@ -208,7 +209,7 @@ test "on-disk persistence across connections version-one migration and newer-pro
         try std.testing.expectEqual(@as(f64, 1.4), rows.real(1));
         try std.testing.expect(!try migrated.hasColumn("tabs", "zoom"));
         try std.testing.expectEqual(@as(i64, 1), try migrated.scalar("SELECT count(*) FROM tabs WHERE broder_matches('legacy',title,url)", &.{}));
-        try migrated.exec("PRAGMA user_version=7");
+        try migrated.exec("PRAGMA user_version=8");
     }
     try std.testing.expectError(error.NewerProfileVersion, Database.open(z));
 }
@@ -228,7 +229,7 @@ test "version-five migration adds persistent tab sources without rewriting tabs"
     {
         const db = try Database.open(z);
         defer db.deinit();
-        try std.testing.expectEqual(@as(i64, 6), try db.scalar("PRAGMA user_version", &.{}));
+        try std.testing.expectEqual(@as(i64, 7), try db.scalar("PRAGMA user_version", &.{}));
         try std.testing.expectEqual(@as(i64, 2), try db.scalar("SELECT count(*) FROM tabs", &.{}));
         try std.testing.expectEqual(@as(i64, 2), try db.scalar("SELECT position FROM tabs WHERE id='source'", &.{}));
         try std.testing.expectEqual(@as(i64, 7), try db.scalar("SELECT position FROM tabs WHERE id='child'", &.{}));
@@ -299,12 +300,14 @@ test "original Broder version-three profile preserves every persisted table" {
     }
     const migrated = try Database.open(z);
     defer migrated.deinit();
-    try std.testing.expectEqual(@as(i64, 6), try migrated.scalar("PRAGMA user_version", &.{}));
+    try std.testing.expectEqual(@as(i64, 7), try migrated.scalar("PRAGMA user_version", &.{}));
     try migrated.execute("ATTACH DATABASE ? AS previous", &.{.{ .text = o.text(original) }});
-    inline for (.{ "settings", "windows", "tabs", "tab_focus", "closed_tabs", "permission_sites", "permission_overrides", "downloads", "visits", "visit_links", "commands", "filters", "site_zoom", "link_preferences" }) |table| {
+    inline for (.{ "settings", "windows", "tabs", "tab_focus", "permission_sites", "permission_overrides", "downloads", "visits", "visit_links", "commands", "filters", "site_zoom", "link_preferences" }) |table| {
         try std.testing.expectEqual(@as(i64, 0), try migrated.scalar("SELECT count(*) FROM (SELECT * FROM main." ++ table ++ " EXCEPT SELECT * FROM previous." ++ table ++ ")", &.{}));
         try std.testing.expectEqual(@as(i64, 0), try migrated.scalar("SELECT count(*) FROM (SELECT * FROM previous." ++ table ++ " EXCEPT SELECT * FROM main." ++ table ++ ")", &.{}));
     }
+    try std.testing.expectEqual(@as(i64, 0), try migrated.scalar("SELECT count(*) FROM (SELECT sequence,kind,url,title FROM main.closed_tabs EXCEPT SELECT * FROM previous.closed_tabs)", &.{}));
+    try std.testing.expectEqual(@as(i64, 0), try migrated.scalar("SELECT count(*) FROM closed_tabs WHERE closed_at!=0", &.{}));
     try std.testing.expectEqualStrings("ok", o.text(try migrated.string("PRAGMA integrity_check", &.{})));
     try std.testing.expectEqual(@as(i64, 1), try migrated.scalar("SELECT count(*) FROM visits WHERE broder_matches('cafe',title,url)", &.{}));
 }
@@ -352,7 +355,7 @@ test "version-four FTS migration preserves history and reclaims index pages" {
     {
         const db = try Database.open(z);
         defer db.deinit();
-        try std.testing.expectEqual(@as(i64, 6), try db.scalar("PRAGMA user_version", &.{}));
+        try std.testing.expectEqual(@as(i64, 7), try db.scalar("PRAGMA user_version", &.{}));
         try std.testing.expectEqual(@as(i64, 1000), try db.scalar("SELECT count(*) FROM visits", &.{}));
         try std.testing.expectEqual(@as(i64, 1000), try db.scalar("SELECT count(*) FROM visits WHERE broder_matches('cafe',title,url)", &.{}));
         try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM sqlite_master WHERE name LIKE '%_search%'", &.{}));
