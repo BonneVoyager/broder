@@ -54,6 +54,7 @@ extern "c" fn broder_open_panel_cancel(Id) void;
 extern "c" fn NSStringFromRect(o.Rect) Id;
 extern "c" fn NSRectFromString(Id) o.Rect;
 extern "c" var NSRunLoopCommonModes: Id;
+extern "c" var NSEventTrackingRunLoopMode: Id;
 
 pub var application: Id = null;
 var delegate: Id = null;
@@ -1249,8 +1250,20 @@ fn hiddenTests() bool {
     return builtin.is_test and getenv("BRODER_VISIBLE_TESTS") == null;
 }
 fn presentWindow(native: Id) void {
-    // Tests use real windows/view trees without ordering them onto the desktop.
-    if (!hiddenTests()) send(native, "makeKeyAndOrderFront:", void, .{@as(Id, null)});
+    const runloop = send(o.cls("NSRunLoop"), "currentRunLoop", Id, .{});
+    if (eq(send(runloop, "currentMode", Id, .{}), NSEventTrackingRunLoopMode)) {
+        // NSMenu can reactivate its source while finishing a mouse selection.
+        // Present after tracking ends, in the default mode, so that restoration
+        // cannot put the requested window behind its source.
+        send(delegate, "performSelector:withObject:afterDelay:", void, .{ o.sel("presentWindowAfterTracking:"), native, @as(f64, 0) });
+        return;
+    }
+    // Hidden tests intercept the native presentation boundary.
+    send(native, "makeKeyAndOrderFront:", void, .{@as(Id, null)});
+}
+fn presentWindowAfterTracking(_: Id, _: o.Sel, native: Id) callconv(.c) void {
+    // The queued request retains the native window, which may since have closed.
+    if (forNative(native) != null) presentWindow(native);
 }
 fn makeWindowWithInitial(existing: Id, url: Id, create_initial: bool) !*Window {
     return makeWindowMode(existing, url, create_initial, .regular, null);
@@ -2842,6 +2855,7 @@ pub fn register() void {
     o.method(d, "_webView:queryPermission:forOrigin:completionHandler:", &queryPermission, "v@:@@@@?");
     o.method(d, "openLinkTab:", &openLinkTab, "v@:@");
     o.method(d, "openLinkWindow:", &openLinkWindow, "v@:@");
+    o.method(d, "presentWindowAfterTracking:", &presentWindowAfterTracking, "v@:@");
     o.method(d, "copyMediaURL:", &copyMediaURL, "v@:@");
     o.method(d, "inspector:openURLExternally:", &inspectorOpenURL, "v@:@@");
     o.method(d, "contextBack:", &contextBack, "v@:@");
@@ -2880,6 +2894,7 @@ fn prepareTestApplication() !void {
     database = try sql.Database.open(":memory:");
 }
 fn finishTestApplication() void {
+    send(o.cls("NSObject"), "cancelPreviousPerformRequestsWithTarget:", void, .{delegate});
     icon_cache.deinit();
     terminating = true;
     for (windows.items) |w| closeWindow(w);
@@ -4533,6 +4548,76 @@ fn testNavigationMenu(web: Id, back: bool, forward: bool) !Id {
     try std.testing.expectEqual(back, send(first, "isEnabled", bool, .{}));
     try std.testing.expectEqual(forward, send(second, "isEnabled", bool, .{}));
     return menu;
+}
+
+extern "c" fn broder_test_menu_action_while_tracking(Id, usize) bool;
+extern "c" fn broder_test_presented_window() Id;
+extern "c" fn broder_test_window_presentation_count() usize;
+
+test "context menu new windows request foreground after tracking ends" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const source = try makeWindowMode(null, a.url("about:blank#source"), true, mode, null);
+        defer closeWindow(source);
+        const source_tab = source.selected().?;
+        for ([_][]const u8{ "/two", "/redirect", "/tab-loading" }) |path| {
+            var buffer: [160]u8 = undefined;
+            const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}{s}", .{ port, path }));
+            const before_windows = windows.items.len;
+            const before_presentations = broder_test_window_presentation_count();
+            const menu = broder_test_context_menu(source_tab.web, null, url, false);
+            try std.testing.expect(menu != null);
+            // A real NSMenu action in AppKit's tracking mode. No website or
+            // WindowServer input is needed to reproduce the ordering problem.
+            const dispatched = broder_test_menu_action_while_tracking(menu, 1);
+            o.release(menu);
+            try std.testing.expect(dispatched);
+            try std.testing.expectEqual(before_presentations, broder_test_window_presentation_count());
+            const deadline = model.now() + 8;
+            while ((windows.items.len == before_windows or broder_test_window_presentation_count() == before_presentations) and model.now() < deadline) pump();
+            try std.testing.expectEqual(before_windows + 1, windows.items.len);
+            const destination = windows.items[windows.items.len - 1];
+            defer send(destination.native, "performClose:", void, .{@as(Id, null)});
+            try std.testing.expectEqual(mode, destination.mode);
+            try std.testing.expect(source.selected() == source_tab);
+            if (mode == .private) try std.testing.expect(destination.storage_owner == source.storage_owner);
+            try std.testing.expectEqual(before_presentations + 1, broder_test_window_presentation_count());
+            try std.testing.expect(broder_test_presented_window() == destination.native);
+            if (std.mem.eql(u8, path, "/tab-loading")) {
+                while (!eqText(send(destination.web(), "title", Id, .{}), "Tab loading fixture") and model.now() < deadline) pump();
+                try std.testing.expect(send(destination.web(), "isLoading", bool, .{}));
+                o.release(try testJavaScript(destination.web(), "fetch('/tab-loading-release'); true"));
+            }
+            try waitForPath(destination.web(), if (std.mem.eql(u8, path, "/redirect")) "/target" else path);
+            try std.testing.expect(broder_test_presented_window() == destination.native);
+            try std.testing.expect(broder_test_desktop_isolated());
+        }
+        // Closing a requested window before tracking finishes must not let a
+        // retained native window reopen or steal focus from a later request.
+        const menu = broder_test_context_menu(source_tab.web, null, a.url("about:blank#queued"), false);
+        defer o.release(menu);
+        const before_presentations = broder_test_window_presentation_count();
+        try std.testing.expect(broder_test_menu_action_while_tracking(menu, 1));
+        const cancelled = windows.items[windows.items.len - 1];
+        closeWindow(cancelled);
+        try std.testing.expect(broder_test_menu_action_while_tracking(menu, 1));
+        const surviving = windows.items[windows.items.len - 1];
+        defer closeWindow(surviving);
+        try std.testing.expect(surviving != cancelled);
+        const deadline = model.now() + 2;
+        while (broder_test_window_presentation_count() == before_presentations and model.now() < deadline) pump();
+        try std.testing.expectEqual(before_presentations + 1, broder_test_window_presentation_count());
+        try std.testing.expect(broder_test_presented_window() == surviving.native);
+        try std.testing.expect(cancelled.closed);
+        try std.testing.expect(broder_test_desktop_isolated());
+    }
 }
 
 fn testWebMenus(w: *Window) !void {

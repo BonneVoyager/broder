@@ -83,6 +83,10 @@ static BOOL presentationGuardInstalled;
 static NSUInteger unexpectedWindowOrders;
 static BOOL inspectorGuardInstalled;
 static NSUInteger inspectorPresentationAttempts;
+static BOOL windowFrontOverrideInstalled;
+static __weak NSWindow *presentedWindow;
+static NSUInteger windowPresentationAttempts;
+static void (*originalWindowFront)(id, SEL, id);
 static void (*originalOrderWindow)(id, SEL, NSWindowOrderingMode, NSInteger);
 static void (*originalInspectorOrderWindow)(id, SEL, NSWindowOrderingMode, NSInteger);
 static void hiddenInspectorFront(id window, SEL command, id sender) {
@@ -103,16 +107,34 @@ static void hiddenOrderWindow(id window, SEL command, NSWindowOrderingMode order
     }
     originalOrderWindow(window, command, order, relativeTo);
 }
+static void testWindowFront(NSWindow *window, SEL command, id sender) {
+    presentedWindow = window;
+    windowPresentationAttempts += 1;
+    if (!hiddenTests) originalWindowFront(window, command, sender);
+}
+void *broder_test_presented_window(void) { return (__bridge void *)presentedWindow; }
+NSUInteger broder_test_window_presentation_count(void) { return windowPresentationAttempts; }
 void broder_test_prepare(void *windowClass, bool hidden) {
     hiddenTests = hidden;
+    presentedWindow = nil;
+    windowPresentationAttempts = 0;
+    Class cls = (__bridge Class)windowClass;
+    if (!windowFrontOverrideInstalled) {
+        // Record production presentation calls, stopping only at the desktop
+        // boundary in hidden mode; visible tests still reach AppKit normally.
+        Method front = class_getInstanceMethod(cls, @selector(makeKeyAndOrderFront:));
+        originalWindowFront = (void *)method_getImplementation(front);
+        windowFrontOverrideInstalled = class_addMethod(cls, @selector(makeKeyAndOrderFront:),
+            (IMP)testWindowFront, method_getTypeEncoding(front));
+    }
     if (!hidden) return;
     [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
     if (presentationGuardInstalled) return;
-    Class cls = (__bridge Class)windowClass;
     SEL selector = @selector(orderWindow:relativeTo:);
     Method method = class_getInstanceMethod(cls, selector);
     originalOrderWindow = (void *)method_getImplementation(method);
     presentationGuardInstalled = class_addMethod(cls, selector, (IMP)hiddenOrderWindow, method_getTypeEncoding(method));
+    presentationGuardInstalled &= windowFrontOverrideInstalled;
     // The real inspector frontend still loads and connects; only presenting
     // its separate native window is suppressed in the test process.
     Class inspector = NSClassFromString(@"_WKInspectorWindow");
@@ -222,6 +244,20 @@ void *broder_test_context_media_menu(void *webValue, void *proposed, void *url,
 }
 void *broder_test_context_menu(void *webValue, void *proposed, void *url, bool editable) {
     return broder_test_context_media_menu(webValue, proposed, url, NULL, NULL, 0, editable);
+}
+
+// Exercise the native tracking mode without displaying a menu or posting input.
+bool broder_test_menu_action_while_tracking(void *menuValue, NSUInteger index) {
+    NSMenu *menu = (__bridge NSMenu *)menuValue;
+    __block BOOL dispatched = NO;
+    [NSRunLoop.currentRunLoop performInModes:@[NSEventTrackingRunLoopMode] block:^{
+        [menu performActionForItemAtIndex:index];
+        dispatched = YES;
+    }];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:2];
+    while (!dispatched && deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.currentRunLoop runMode:NSEventTrackingRunLoopMode beforeDate:deadline];
+    return dispatched;
 }
 
 @protocol BroderTestContextDownloadDelegate <WKNavigationDelegate>

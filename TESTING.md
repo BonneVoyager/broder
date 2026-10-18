@@ -26,6 +26,10 @@ is inactive and that none of its windows is visible, key, or main. There is no
 automatic fallback to visible windows. No test helper posts global `CGEvent`s,
 moves the physical pointer, or requires Accessibility permission.
 
+Production foreground requests run through `makeKeyAndOrderFront:` in tests.
+A native override records the requested window and suppresses desktop
+presentation, so tests can verify foreground routing without skipping that path.
+
 ## Clicks and keyboard input
 
 `test/native.m` provides process-local input helpers:
@@ -76,6 +80,15 @@ selection, and preserved native items. Copy dispatch uses a private pasteboard
 without changing the user's clipboard. Temporary local pages exercise actual
 back/forward navigation. The larger new-tab icon is also clicked through its real
 native button.
+
+The new-window focus regression dispatches the real link menu action inside
+AppKit's event-tracking run-loop mode. It requires foreground presentation to
+wait until tracking finishes, then target the destination window without
+waiting for navigation to complete. Loopback fixtures cover ordinary links,
+redirects, and held subresources in regular and private windows. A window closed while its
+presentation is queued must stay closed and leave a later request in front.
+These checks verify native presentation requests and ordering; actual desktop
+focus and mouse-driven menu dismissal still need a visible-session check.
 
 The Develop-menu shortcut loads and connects WebKit's real inspector frontend.
 A test-only guard on its native window suppresses presentation; the test refuses
