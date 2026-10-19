@@ -45,6 +45,7 @@ pub fn build(b: *std.Build) void {
         }
     }
     run_tests.addFileInput(b.path("test/fixtures/browser-server.py"));
+    run_tests.addFileInput(b.path("test/fixtures/playback.mp4"));
     if (b.option(bool, "visible-tests", "Show test windows on the desktop (default: hidden)") orelse false) {
         run_tests.setEnvironmentVariable("BRODER_VISIBLE_TESTS", "1");
         run_tests.has_side_effects = true;

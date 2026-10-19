@@ -3,6 +3,26 @@
 #import <WebKit/WebKit.h>
 #import <QuartzCore/QuartzCore.h>
 
+// Counts real renderer activity without retaining the WebView. The controller
+// owns the probe; the test retains it separately to inspect activity after close.
+@interface BroderPlaybackProbe : NSObject <WKScriptMessageHandler>
+@property NSUInteger ticks;
+@end
+@implementation BroderPlaybackProbe
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
+    self.ticks++;
+}
+@end
+void *broder_test_playback_probe(void *value) {
+    BroderPlaybackProbe *probe = [BroderPlaybackProbe new];
+    WKWebView *web = (__bridge WKWebView *)value;
+    [web.configuration.userContentController addScriptMessageHandler:probe name:@"playbackProbe"];
+    return (__bridge_retained void *)probe;
+}
+NSUInteger broder_test_playback_ticks(void *value) {
+    return [(__bridge BroderPlaybackProbe *)value ticks];
+}
+
 // Sample actual mask pixels, independently of the configured path/gradient stops.
 double broder_test_layer_point_alpha(void *value, double x, double y) {
     CALayer *layer = (__bridge CALayer *)value;

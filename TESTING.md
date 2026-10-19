@@ -58,6 +58,21 @@ arrow selection, Cmd+L/T/W, preserved view identities, and settings scroll
 position. WebKit still loads local HTML, evaluates JavaScript, and fetches
 favicon fixtures through the production URL session.
 
+The media-close regression streams a local H.264/AAC video through the loopback
+server, verifies advancing video frames and WebKit's audible state, then closes
+the selected tab, a background tab through its close button, or its window in
+regular and private sessions. A retained WebView models outstanding native work:
+closing must still dispose of the page, clear audio, stop script heartbeats, and
+reject further JavaScript execution. A surviving tab must remain usable.
+`test/fixtures/playback.mp4` is a generated two-second test pattern and quiet
+440 Hz tone (played at 1% volume); no external media service is required.
+Recreate it with:
+
+```sh
+ffmpeg -f lavfi -i 'testsrc2=size=160x90:rate=10' -f lavfi -i 'sine=frequency=440:sample_rate=44100' -t 2 -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 32k -movflags +faststart test/fixtures/playback.mp4
+zig build test -Doptimize=debug -Dtest-filter='closing playing' --summary all
+```
+
 New-tab checks exercise both `⌘T` and the plus button in regular and private
 windows. Each creates a selected, persisted tab immediately, with an embedded
 native palette and no WebView or WebKit observer. Tests cover draft restoration

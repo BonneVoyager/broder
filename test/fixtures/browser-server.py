@@ -34,7 +34,32 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path in ("/tab-loading", "/tab-loading-cancel"):
+        if self.path == "/playback":
+            payload = b'''<!doctype html><title>Playback fixture</title>
+              <video id="video" src="/playback.mp4" loop playsinline controls></video>
+              <script>setInterval(() => window.webkit.messageHandlers.playbackProbe.postMessage('tick'), 50)</script>'''
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        elif self.path == "/playback.mp4":
+            payload = Path(__file__).with_name("playback.mp4").read_bytes()
+            start, end = 0, len(payload) - 1
+            requested = self.headers.get("Range")
+            if requested:
+                first, last = requested.removeprefix("bytes=").split("-", 1)
+                start = int(first or 0)
+                end = min(int(last) if last else end, end)
+            self.send_response(206 if requested else 200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Accept-Ranges", "bytes")
+            if requested:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(payload)}")
+            self.send_header("Content-Length", str(end - start + 1))
+            self.end_headers()
+            self.wfile.write(payload[start:end + 1])
+        elif self.path in ("/tab-loading", "/tab-loading-cancel"):
             Handler.tab_loading.clear()
             title = b"Tab cancellation fixture" if self.path.endswith("-cancel") else b"Tab loading fixture"
             payload = b'<!doctype html><title>' + title + b'</title><img src="/tab-loading-resource">'

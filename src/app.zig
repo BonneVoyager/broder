@@ -118,6 +118,9 @@ const Tab = struct {
             send(self.web, "setNavigationDelegate:", void, .{@as(Id, null)});
             send(self.web, "setUIDelegate:", void, .{@as(Id, null)});
             native_ui.remove(self.web);
+            // stopLoading only cancels navigation. Close the page even when a
+            // native event, inspector, or pending snapshot still retains its view.
+            send(self.web, "_close", void, .{});
             o.release(self.web);
         }
         o.release(self.id);
@@ -4164,6 +4167,85 @@ fn testTabInsertion() !void {
 }
 
 extern "c" fn broder_test_link_policy(Id, Id, usize) bool;
+extern "c" fn broder_test_playback_probe(Id) Id;
+extern "c" fn broder_test_playback_ticks(Id) usize;
+
+fn testPlayingVideo(w: *Window, port: c_int) !Id {
+    const tab = w.selected().?;
+    w.ensureWebView(tab);
+    const probe = broder_test_playback_probe(tab.web);
+    errdefer o.release(probe);
+    var buffer: [128]u8 = undefined;
+    try load(w, tab, a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/playback", .{port})));
+    try w.sync();
+    try waitForPath(tab.web, "/playback");
+    o.release(try testJavaScript(tab.web, "video.volume=0.01; video.play().catch(e => window.playbackError=String(e)); true"));
+    const deadline = model.now() + 10;
+    while (model.now() < deadline) {
+        const result = try testJavaScript(tab.web, "!video.paused && video.currentTime > 0.1 && video.videoWidth > 0");
+        const playing = send(result, "boolValue", bool, .{});
+        o.release(result);
+        if (playing and send(tab.web, "_isPlayingAudio", bool, .{}) and broder_test_playback_ticks(probe) > 1) return probe;
+        pump();
+    }
+    return error.VideoDidNotStart;
+}
+
+test "closing playing tabs and windows stops media and renderer activity" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        for (0..3) |route| {
+            const w = try makeWindowMode(null, null, true, mode, null);
+            defer closeWindow(w);
+            const probe = try testPlayingVideo(w, port);
+            defer o.release(probe);
+            const tab = w.selected().?;
+            // A snapshot, inspector, native event, or another client may still
+            // retain the view. Closing must dispose of the page independently.
+            const web = o.retain(tab.web);
+            defer o.release(web);
+            defer send(web, "_close", void, .{}); // Stop the fixture even on regression failure.
+            if (route == 0) {
+                try std.testing.expect(try testShortcut(w, "w", command, 13));
+            } else if (route == 1) {
+                _ = try w.store.add(.web, a.url("about:blank#survivor"), true);
+                try w.sync();
+                try testClick(ui.native.id(tab.cell.?.close));
+                try std.testing.expect(w.tabs.items.len == 1);
+                const alive = try testJavaScript(w.web(), "'alive'");
+                defer o.release(alive);
+                try std.testing.expectEqualStrings("alive", o.text(alive));
+            } else {
+                send(w.native, "performClose:", void, .{@as(Id, null)});
+                try std.testing.expect(w.closed);
+            }
+            // Allow already-delivered IPC to drain, then observe a full second.
+            const drain = model.now() + 0.2;
+            while (model.now() < drain) pump();
+            const ticks = broder_test_playback_ticks(probe);
+            const deadline = model.now() + 1;
+            while (model.now() < deadline) pump();
+            try std.testing.expectEqual(ticks, broder_test_playback_ticks(probe));
+            try std.testing.expect(send(web, "_isClosed", bool, .{}));
+            try std.testing.expect(!send(web, "_isPlayingAudio", bool, .{}));
+            var evaluation = Evaluation{};
+            broder_evaluate(web, str("'still running'"), &evaluation, evaluated);
+            const evaluated_by = model.now() + 5;
+            while (!evaluation.done and model.now() < evaluated_by) pump();
+            defer o.release(evaluation.result);
+            try std.testing.expect(evaluation.done and evaluation.failed);
+        }
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
 extern "c" fn broder_test_context_menu(Id, Id, Id, bool) Id;
 extern "c" fn broder_test_context_media_menu(Id, Id, Id, Id, Id, isize, bool) Id;
 extern "c" fn broder_test_clipboard_install(bool) void;
