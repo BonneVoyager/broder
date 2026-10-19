@@ -85,9 +85,10 @@ packaging. Other build steps/packages can consume the `Broder.app` named path.
 Broder uses the existing **`~/Library/Application Support/Broder/Broder.sqlite`**
 and WebKit's default persistent website data store. `BRODER_PROFILE_DIRECTORY`
 selects an alternate profile. The former `Broder Zig` development profile is
-left alone. Older schemas migrate to version 7 without changing existing
-persisted rows. Version 6 adds tab source tracking; version 7 adds recently
-closed window snapshots and orders them with closed tabs.
+left alone. Older schemas migrate to version 8, preserving existing history IDs and data.
+Version 6 adds tab source tracking; version 7 adds recently closed window
+snapshots; version 8 adds visit origins, focus/blur events, and retained tab
+opening/closing timestamps.
 
 The palette reuses native rows and controls during filtering. SQLite filters
 history through a pure Zig Unicode matcher with SIMD fast paths; no FTS index
@@ -170,6 +171,34 @@ scrolling a mouse wheel or trackpad to magnify around the pointer. Magnification
 ranges from 100% to 300% and stays local to the page. Ordinary scrolling still
 scrolls. **⌘+ / ⌘−** changes the saved website zoom; **⌘0** resets both website
 zoom and the current page's magnification.
+
+## Visit history and activity
+
+Each committed HTTP, HTTPS, or file navigation creates a `visits` row with its
+`tab_id` and optional `source_visit_id`. Opening a history result preserves that exact visit
+ID as the origin, including palette results and new windows. Link origins are
+captured before loading, so later changes to the opener cannot change the trail.
+Reloads, back/forward, and same-document push/pop/hash navigations create visits;
+`replaceState` updates the current visit. Provisional failures retain the displayed
+visit. `visited_at` records commit time even for never-focused background pages.
+
+`visit_events` stores only `focus` and `blur`, linked to the visit. Blur reasons
+include tab/window switching, leaving the app, navigation, close, quit, sleep,
+session inactivity, and idle timeout. Only the selected page in the foreground,
+visible browser window receives focus. Native keyboard, button, scroll, drag,
+and gesture input refreshes the five-minute idle deadline. Passive mouse motion,
+page scripts, loading, and media playback do not. The grace period counts as
+active time. A late timer records idle blur at the deadline; fresh input starts
+focus again. Sleep/wake alone does not resume activity.
+
+Events include a per-launch `session_id`, Unix `timestamp`, and `monotonic_at`
+(seconds of system uptime). Derive durations by pairing focus with the next blur
+for that visit/session and subtracting monotonic timestamps. Unmatched focus
+is ignored. There are no stored active intervals, checkpoints, or crash recovery.
+Closing a live tab retains visits and events; deleting history cascades to its
+events and clears references to deleted source visits. `tab_history` retains the
+original opening time and latest closure state; pre-migration opening times are
+unknown. Private profiles keep all of this in their existing in-memory database.
 
 ## Website permissions
 

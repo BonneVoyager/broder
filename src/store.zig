@@ -316,12 +316,30 @@ pub const Store = struct {
     }
 };
 pub fn record(db: Database, url: o.Id, title: []const u8, at: f64, aliases: []const o.Id) !?i64 {
+    return recordVisit(db, url, title, at, aliases, null, null);
+}
+/// A pending origin is captured at the opening action, never inferred by URL.
+pub fn setVisitSource(db: Database, tab: o.Id, source: ?i64) !void {
+    try db.execute("INSERT INTO pending_visit_sources(tab_id,source_visit_id) VALUES (?,(SELECT id FROM visits WHERE id=?)) ON CONFLICT(tab_id) DO UPDATE SET source_visit_id=excluded.source_visit_id", &.{ obj(tab), if (source) |id| .{ .integer = id } else .null });
+}
+pub fn ensureVisitSource(db: Database, tab: o.Id, source: ?i64) !void {
+    try db.execute("INSERT OR IGNORE INTO pending_visit_sources(tab_id,source_visit_id) VALUES (?,(SELECT id FROM visits WHERE id=?))", &.{ obj(tab), if (source) |id| .{ .integer = id } else .null });
+}
+pub fn takeVisitSource(db: Database, tab: o.Id, fallback: ?i64) !?i64 {
+    const row = try db.query("SELECT source_visit_id FROM pending_visit_sources WHERE tab_id=?", &.{obj(tab)});
+    defer row.deinit();
+    if (!try row.next()) return fallback;
+    const source: ?i64 = if (row.isNull(0)) null else row.integer(0);
+    try db.execute("DELETE FROM pending_visit_sources WHERE tab_id=?", &.{obj(tab)});
+    return source;
+}
+pub fn recordVisit(db: Database, url: o.Id, title: []const u8, at: f64, aliases: []const o.Id, tab: o.Id, source: ?i64) !?i64 {
     const scheme = o.text(o.send(url, "scheme", o.Id, .{}));
     if (!std.mem.eql(u8, scheme, "http") and !std.mem.eql(u8, scheme, "https") and !std.mem.eql(u8, scheme, "file")) return null;
     try db.exec("BEGIN IMMEDIATE");
     errdefer db.exec("ROLLBACK") catch {};
     const u = a.absolute(url);
-    try db.execute("INSERT INTO visits(url,title,visited_at) VALUES (?,?,?)", &.{ t(u), t(if (title.len == 0) u else title), .{ .real = at } });
+    try db.execute("INSERT INTO visits(url,title,visited_at,tab_id,source_visit_id) VALUES (?,?,?,?,(SELECT id FROM visits WHERE id=?))", &.{ t(u), t(if (title.len == 0) u else title), .{ .real = at }, obj(tab), if (source) |id| .{ .integer = id } else .null });
     const id = db.lastID();
     for (aliases) |alias| {
         const s = o.text(o.send(alias, "scheme", o.Id, .{}));
@@ -331,6 +349,11 @@ pub fn record(db: Database, url: o.Id, title: []const u8, at: f64, aliases: []co
     try db.exec("COMMIT");
     return id;
 }
+/// A deleted history entry must not be resurrected by a late focus/blur callback.
+pub fn recordVisitEvent(db: Database, session: []const u8, visit: i64, timestamp: f64, monotonic_at: f64, kind: enum { focus, blur }, reason: ?[]const u8) !void {
+    try db.execute("INSERT INTO visit_events(session_id,visit_id,timestamp,monotonic_at,type,reason) SELECT ?,id,?,?,?,? FROM visits WHERE id=?", &.{ t(session), .{ .real = timestamp }, .{ .real = monotonic_at }, t(@tagName(kind)), if (reason) |r| t(r) else .null, .{ .integer = visit } });
+}
+
 pub fn history(db: Database, query: []const u8, limit: i64, offset: i64) !sql.Query {
     return db.query("SELECT id,url,title,visited_at FROM visits WHERE broder_matches(?,title,url) ORDER BY visited_at DESC,id DESC LIMIT ? OFFSET ?", &.{ t(query), .{ .integer = @max(1, limit) }, .{ .integer = @max(0, offset) } });
 }
@@ -639,7 +662,7 @@ test "Zig SQLite matching sees writes immediately and preserves literal Unicode 
     defer db.deinit();
     var store = try Store.init(db, null);
     defer store.deinit();
-    try db.exec("INSERT INTO visits VALUES (1,'https://one.test','Café Type—safe 100% Swift''s',1), (2,'https://two.test','ＴＹＰＥ fullwidth',2), (3,'https://three.test','other',3)");
+    try db.exec("INSERT INTO visits(id,url,title,visited_at) VALUES (1,'https://one.test','Café Type—safe 100% Swift''s',1), (2,'https://two.test','ＴＹＰＥ fullwidth',2), (3,'https://three.test','other',3)");
     const Case = struct { query: []const u8, count: usize };
     for ([_]Case{
         .{ .query = "SAFE cafe typ", .count = 1 }, .{ .query = "100%", .count = 1 },
@@ -687,7 +710,7 @@ test "palette history is latest per URL suppresses open tabs and is bounded in r
     defer db.deinit();
     var store = try Store.init(db, null);
     defer store.deinit();
-    try db.exec("INSERT INTO visits VALUES(1,'https://duplicate.test','Needle stale',1),(2,'https://duplicate.test','Replacement',2),(3,'https://open.test','Needle open',3); WITH RECURSIVE n(i) AS (VALUES(4) UNION ALL SELECT i+1 FROM n WHERE i<30) INSERT INTO visits SELECT i,'https://history.test/'||i,'Needle '||i,i FROM n");
+    try db.exec("INSERT INTO visits(id,url,title,visited_at) VALUES(1,'https://duplicate.test','Needle stale',1),(2,'https://duplicate.test','Replacement',2),(3,'https://open.test','Needle open',3); WITH RECURSIVE n(i) AS (VALUES(4) UNION ALL SELECT i+1 FROM n WHERE i<30) INSERT INTO visits(id,url,title,visited_at) SELECT i,'https://history.test/'||i,'Needle '||i,i FROM n");
     _ = try store.add(.web, a.url("https://open.test"), true);
     const rows = try store.search("needle");
     defer rows.deinit();
@@ -717,7 +740,7 @@ test "history search includes old matches and orders by date independently of ID
     defer db.deinit();
     var store = try Store.init(db, null);
     defer store.deinit();
-    try db.exec("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<600) INSERT INTO visits SELECT i,'https://history.test/'||i,CASE WHEN i<=20 OR i>=595 THEN 'Needle ' ELSE 'Unrelated ' END||i,i FROM n; UPDATE visits SET visited_at=1000 WHERE id=3");
+    try db.exec("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<600) INSERT INTO visits(id,url,title,visited_at) SELECT i,'https://history.test/'||i,CASE WHEN i<=20 OR i>=595 THEN 'Needle ' ELSE 'Unrelated ' END||i,i FROM n; UPDATE visits SET visited_at=1000 WHERE id=3");
     const rows = try store.search("needle");
     defer rows.deinit();
     const expected = [_]i64{ 3, 600, 599, 598, 597, 596, 595, 20, 19, 18, 17, 16, 15, 14 };
@@ -741,7 +764,7 @@ test "a complete recent result set skips the full history scan" {
     defer db.deinit();
     var store = try Store.init(db, null);
     defer store.deinit();
-    try db.exec("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000) INSERT INTO visits SELECT i,'https://history.test/'||i,'Needle '||i,i FROM n");
+    try db.exec("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000) INSERT INTO visits(id,url,title,visited_at) SELECT i,'https://history.test/'||i,'Needle '||i,i FROM n");
     const matcher = @import("search_sqlite.zig");
     const calls = matcher.test_calls;
     const rows = try store.search("needle");
@@ -795,4 +818,31 @@ test "drop boundaries preserve selection and identities across gaps; file batche
     try std.testing.expectError(error.InvalidFileURL, store.dropFiles(invalid, 0));
     try std.testing.expectEqual(@as(usize, 5), try store.count());
     try std.testing.expectError(error.TabNotFound, store.dropTab(o.string("foreign-tab"), 0));
+}
+
+test "visit provenance survives tab closure and history deletion clears only references" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var store = try Store.init(db, null);
+    defer store.deinit();
+    const source_tab = try store.add(.web, null, true);
+    const first = (try recordVisit(db, a.url("https://source.test"), "Source", 1, &.{}, source_tab, null)).?;
+    const child = try store.addFrom(source_tab, a.url("https://child.test"), false);
+    try setVisitSource(db, child, first);
+    // Navigating the opener before the child commits cannot change the origin.
+    _ = try recordVisit(db, a.url("https://changed.test"), "Changed", 2, &.{}, source_tab, first);
+    const origin = try takeVisitSource(db, child, null);
+    const second = (try recordVisit(db, a.url("https://child.test"), "Child", 3, &.{}, child, origin)).?;
+    try store.close(source_tab);
+    try std.testing.expectEqual(first, try db.scalar("SELECT source_visit_id FROM visits WHERE id=?", &.{.{ .integer = second }}));
+    try std.testing.expectEqualStrings(o.text(source_tab), o.text(try db.string("SELECT tab_id FROM visits WHERE id=?", &.{.{ .integer = first }})));
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM tab_history WHERE id=? AND opened_at IS NOT NULL AND closed_at IS NOT NULL", &.{obj(source_tab)}));
+    try recordVisitEvent(db, "launch", second, 3, 3, .focus, null);
+    try db.execute("DELETE FROM visits WHERE id=?", &.{.{ .integer = first }});
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM visits WHERE id=? AND source_visit_id IS NULL", &.{.{ .integer = second }}));
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM visit_events", &.{}));
+    try db.execute("DELETE FROM visits WHERE id=?", &.{.{ .integer = second }});
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM visit_events", &.{}));
 }

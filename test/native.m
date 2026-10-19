@@ -319,14 +319,22 @@ bool broder_test_click(void *referenceValue, double x, double y, void *expectedV
     NSView *reference = (__bridge NSView *)referenceValue;
     __attribute__((objc_precise_lifetime)) NSView *expected = (__bridge NSView *)expectedValue;
     NSWindow *window = reference.window;
-    if (!window || expected.window != window) return false;
+    if (!window || expected.window != window) {
+        fprintf(stderr, "Click target has no shared window: reference=%s expected=%s\n", object_getClassName(reference), object_getClassName(expected));
+        return false;
+    }
     [window.contentView layoutSubtreeIfNeeded];
     NSPoint point = [reference convertPoint:NSMakePoint(x, y) toView:nil];
     NSPoint rootPoint = [window.contentView.superview convertPoint:point fromView:nil];
     __attribute__((objc_precise_lifetime)) NSView *hit = [window.contentView hitTest:rootPoint];
     // A control can contain labels/images that forward mouseDown to it. Keep
     // that real responder path; an unrelated overlapping view is a failure.
-    if (!hit || (hit != expected && ![hit isDescendantOf:expected])) return false;
+    if (!hit || (hit != expected && ![hit isDescendantOf:expected])) {
+        fprintf(stderr, "Click hit %s instead of %s at (%.1f, %.1f); reference frame=%s expected frame=%s\n",
+            object_getClassName(hit), object_getClassName(expected), point.x, point.y,
+            NSStringFromRect(reference.frame).UTF8String, NSStringFromRect(expected.frame).UTF8String);
+        return false;
+    }
     NSTimeInterval timestamp = NSProcessInfo.processInfo.systemUptime;
     NSEvent *down = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:point
         modifierFlags:modifiers timestamp:timestamp windowNumber:window.windowNumber context:nil
@@ -334,6 +342,11 @@ bool broder_test_click(void *referenceValue, double x, double y, void *expectedV
     NSEvent *up = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:point
         modifierFlags:modifiers timestamp:timestamp + 0.001 windowNumber:window.windowNumber context:nil
         eventNumber:2 clickCount:1 pressure:0];
+    // Establish currentEvent before native mouse tracking, just as for keys.
+    [NSApp postEvent:down atStart:YES];
+    down = [NSApp nextEventMatchingMask:NSEventMaskLeftMouseDown untilDate:NSDate.distantPast
+        inMode:NSEventTrackingRunLoopMode dequeue:YES];
+    if (!down) return false;
     [NSApp postEvent:up atStart:YES];
     // NSWindow drops clicks for unordered windows. Start at its actual hit-test
     // responder instead; this still executes NSButton/NSCell mouse tracking.
@@ -342,12 +355,21 @@ bool broder_test_click(void *referenceValue, double x, double y, void *expectedV
     // loop receive the queued release here instead; no event leaks into a test.
     NSEvent *remaining = [NSApp nextEventMatchingMask:NSEventMaskLeftMouseUp untilDate:NSDate.distantPast
         inMode:NSEventTrackingRunLoopMode dequeue:YES];
-    if (remaining && remaining != up) {
+    // Posting round-trips through AppKit's event queue, which can copy the event
+    // and quantize its timestamp. Keep sub-microsecond tolerance for that round-trip.
+    if (remaining && (remaining.eventNumber != up.eventNumber ||
+        fabs(remaining.timestamp - up.timestamp) > 0.000001 || remaining.windowNumber != up.windowNumber ||
+        remaining.modifierFlags != up.modifierFlags ||
+        !NSEqualPoints(remaining.locationInWindow, up.locationInWindow))) {
+        fprintf(stderr, "Click encountered an unexpected queued mouse-up event: remaining=%s expected=%s\n", remaining.description.UTF8String, up.description.UTF8String);
         [NSApp postEvent:remaining atStart:YES];
         return false;
     }
     if (remaining) [hit mouseUp:remaining];
-    return broder_test_desktop_isolated();
+    bool isolated = broder_test_desktop_isolated();
+    if (!isolated) fprintf(stderr, "Click broke desktop isolation: guard=%d orders=%lu active=%d policy=%ld\n",
+        presentationGuardInstalled, (unsigned long)unexpectedWindowOrders, NSApp.active, (long)NSApp.activationPolicy);
+    return isolated;
 }
 
 // Measure layout directly: firstRectForCharacterRange: is an IME API which can
@@ -889,4 +911,53 @@ void broder_test_web_fullscreen_state(void *value, NSInteger state) {
     [web willChangeValueForKey:@"fullscreenState"];
     objc_setAssociatedObject(web, &fullscreenStateKey, @(state), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [web didChangeValueForKey:@"fullscreenState"];
+}
+
+// Process-local foreground simulation; never orders or activates a test window.
+static BOOL activityFixtureEnabled, activityFixtureActive, activityFixtureVisible;
+static __weak NSWindow *activityFixtureWindow;
+static BOOL (*activityOriginalActive)(id, SEL);
+static NSWindow *(*activityOriginalKey)(id, SEL);
+static BOOL (*activityOriginalVisible)(id, SEL);
+static NSUInteger (*activityOriginalOcclusion)(id, SEL);
+static BOOL activityTestActive(id self, SEL cmd) {
+    return activityFixtureEnabled ? activityFixtureActive : activityOriginalActive(self, cmd);
+}
+static NSWindow *activityTestKey(id self, SEL cmd) {
+    return activityFixtureEnabled ? activityFixtureWindow : activityOriginalKey(self, cmd);
+}
+static BOOL activityTestVisible(id self, SEL cmd) {
+    return activityFixtureEnabled && self == activityFixtureWindow ? activityFixtureVisible : activityOriginalVisible(self, cmd);
+}
+static NSUInteger activityTestOcclusion(id self, SEL cmd) {
+    return activityFixtureEnabled && self == activityFixtureWindow ? (activityFixtureVisible ? NSWindowOcclusionStateVisible : 0) : activityOriginalOcclusion(self, cmd);
+}
+void broder_test_activity_state(void *value, bool active, bool visible) {
+    if (!activityOriginalActive) {
+        Class app = NSApplication.class;
+        Class window = NSClassFromString(@"BroderWindow");
+        activityOriginalActive = (void *)class_getMethodImplementation(app, @selector(isActive));
+        activityOriginalKey = (void *)class_getMethodImplementation(app, @selector(keyWindow));
+        activityOriginalVisible = (void *)class_getMethodImplementation(window, @selector(isVisible));
+        activityOriginalOcclusion = (void *)class_getMethodImplementation(window, @selector(occlusionState));
+        class_replaceMethod(app, @selector(isActive), (IMP)activityTestActive, "B@:");
+        class_replaceMethod(app, @selector(keyWindow), (IMP)activityTestKey, "@@:");
+        class_replaceMethod(window, @selector(isVisible), (IMP)activityTestVisible, "B@:");
+        class_replaceMethod(window, @selector(occlusionState), (IMP)activityTestOcclusion, "Q@:");
+    }
+    activityFixtureEnabled = YES;
+    activityFixtureActive = active;
+    activityFixtureVisible = visible;
+    activityFixtureWindow = (__bridge NSWindow *)value;
+}
+void broder_test_activity_reset(void) {
+    activityFixtureEnabled = NO;
+    activityFixtureWindow = nil;
+}
+void broder_test_activity_input(void *value) {
+    NSWindow *window = (__bridge NSWindow *)value;
+    NSEvent *event = [NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint
+        modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
+        context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:56];
+    [NSApp sendEvent:event];
 }

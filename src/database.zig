@@ -74,13 +74,19 @@ pub const Database = struct {
         const self: Database = .{ .handle = connection.? };
         errdefer self.deinit();
         _ = sqlite3_busy_timeout(self.handle, 2000);
+        // Refuse an unsupported profile before changing even its journal mode.
+        const observed_version = try self.scalar("PRAGMA user_version", &.{});
+        if (observed_version > 8) return error.NewerProfileVersion;
         try self.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON");
-        const version = try self.scalar("PRAGMA user_version", &.{});
-        if (version > 7) return error.NewerProfileVersion;
         try @import("search_sqlite.zig").register(@ptrCast(self.handle));
-        const had_fts = version < 5 and try self.scalar("SELECT count(*) FROM sqlite_master WHERE name='visits_search'", &.{}) > 0;
+        if (observed_version < 8) try self.exec("PRAGMA foreign_keys=OFF");
         try self.exec("BEGIN IMMEDIATE");
         errdefer self.exec("ROLLBACK") catch {};
+        // Another launch may have upgraded while this connection waited for the
+        // write lock. Decide which migration to run from the locked version.
+        const version = try self.scalar("PRAGMA user_version", &.{});
+        if (version > 8) return error.NewerProfileVersion;
+        const had_fts = version < 5 and try self.scalar("SELECT count(*) FROM sqlite_master WHERE name='visits_search'", &.{}) > 0;
         try self.exec(@embedFile("schema.sql"));
         if (version == 1 and try self.hasColumn("tabs", "zoom")) {
             {
@@ -95,10 +101,30 @@ pub const Database = struct {
         if (version < 3 and !try self.hasColumn("tab_focus", "last_active_at")) try self.exec("ALTER TABLE tab_focus ADD COLUMN last_active_at REAL NOT NULL DEFAULT 0");
         if (version < 7 and !try self.hasColumn("closed_tabs", "closed_at")) try self.exec("ALTER TABLE closed_tabs ADD COLUMN closed_at REAL NOT NULL DEFAULT 0");
         if (version < 5) try self.exec(@embedFile("remove_fts.sql"));
+        if (version < 8 and !try self.hasColumn("visits", "tab_id")) {
+            // Keep IDs/aliases intact and prevent IDs of deleted visits being reused.
+            try self.exec(
+                \\CREATE TABLE visits_v8(id INTEGER PRIMARY KEY AUTOINCREMENT,url TEXT NOT NULL,title TEXT NOT NULL,visited_at REAL NOT NULL,tab_id TEXT,source_visit_id INTEGER REFERENCES visits(id) ON DELETE SET NULL);
+                \\INSERT INTO visits_v8(id,url,title,visited_at) SELECT id,url,title,visited_at FROM visits;
+                \\DROP TABLE visits;
+                \\ALTER TABLE visits_v8 RENAME TO visits;
+                \\CREATE INDEX visits_by_date ON visits(visited_at DESC,id DESC);
+                \\CREATE INDEX visits_palette_latest ON visits(url,visited_at DESC,id DESC);
+            );
+        }
+        try self.exec("CREATE INDEX IF NOT EXISTS visits_by_tab ON visits(tab_id,id); CREATE INDEX IF NOT EXISTS visits_by_source ON visits(source_visit_id)");
         try self.exec(@embedFile("commands.sql"));
-        try self.exec("PRAGMA user_version=7; COMMIT");
-        // Reclaim the experimental index pages once, after the migration transaction.
-        if (had_fts) try self.exec("VACUUM");
+        if (version < 8) {
+            // Rebuilding visits temporarily disables FK enforcement. Validate all
+            // references before advancing the version or committing any changes.
+            const violations = try self.query("PRAGMA foreign_key_check", &.{});
+            defer violations.deinit();
+            if (try violations.next()) return error.InvalidProfileReferences;
+        }
+        try self.exec("PRAGMA user_version=8; COMMIT; PRAGMA foreign_keys=ON");
+        // Space reclamation is optional: a failure after a successful migration
+        // must not prevent the user's upgraded browser from starting.
+        if (had_fts) self.exec("VACUUM") catch {};
         return self;
     }
     pub fn deinit(self: Database) void {
@@ -209,7 +235,7 @@ test "on-disk persistence across connections version-one migration and newer-pro
         try std.testing.expectEqual(@as(f64, 1.4), rows.real(1));
         try std.testing.expect(!try migrated.hasColumn("tabs", "zoom"));
         try std.testing.expectEqual(@as(i64, 1), try migrated.scalar("SELECT count(*) FROM tabs WHERE broder_matches('legacy',title,url)", &.{}));
-        try migrated.exec("PRAGMA user_version=8");
+        try migrated.exec("PRAGMA user_version=9");
     }
     try std.testing.expectError(error.NewerProfileVersion, Database.open(z));
 }
@@ -229,7 +255,7 @@ test "version-five migration adds persistent tab sources without rewriting tabs"
     {
         const db = try Database.open(z);
         defer db.deinit();
-        try std.testing.expectEqual(@as(i64, 7), try db.scalar("PRAGMA user_version", &.{}));
+        try std.testing.expectEqual(@as(i64, 8), try db.scalar("PRAGMA user_version", &.{}));
         try std.testing.expectEqual(@as(i64, 2), try db.scalar("SELECT count(*) FROM tabs", &.{}));
         try std.testing.expectEqual(@as(i64, 2), try db.scalar("SELECT position FROM tabs WHERE id='source'", &.{}));
         try std.testing.expectEqual(@as(i64, 7), try db.scalar("SELECT position FROM tabs WHERE id='child'", &.{}));
@@ -290,7 +316,7 @@ test "original Broder version-three profile preserves every persisted table" {
             \\INSERT INTO permission_sites VALUES ('https://example.test');
             \\INSERT INTO permission_overrides VALUES ('https://example.test','camera','allow');
             \\INSERT INTO downloads VALUES ('d','https://example.test/file','file:///tmp/file','file','interrupted',100,50,100,0.5,'Offline',X'00FF10');
-            \\INSERT INTO visits VALUES (9,'https://example.test/caf%C3%A9','Café',100.5);
+            \\INSERT INTO visits(id,url,title,visited_at) VALUES (9,'https://example.test/caf%C3%A9','Café',100.5);
             \\INSERT INTO visit_links VALUES (9,'https://redirect.test');
             \\INSERT INTO filters VALUES ('easylist','[{"trigger":{"url-filter":"ad"},"action":{"type":"block"}}]');
             \\INSERT INTO site_zoom VALUES ('https://example.test',1.5);
@@ -300,9 +326,11 @@ test "original Broder version-three profile preserves every persisted table" {
     }
     const migrated = try Database.open(z);
     defer migrated.deinit();
-    try std.testing.expectEqual(@as(i64, 7), try migrated.scalar("PRAGMA user_version", &.{}));
+    try std.testing.expectEqual(@as(i64, 8), try migrated.scalar("PRAGMA user_version", &.{}));
     try migrated.execute("ATTACH DATABASE ? AS previous", &.{.{ .text = o.text(original) }});
-    inline for (.{ "settings", "windows", "tabs", "tab_focus", "permission_sites", "permission_overrides", "downloads", "visits", "visit_links", "commands", "filters", "site_zoom", "link_preferences" }) |table| {
+    try std.testing.expectEqual(@as(i64, 0), try migrated.scalar("SELECT count(*) FROM (SELECT id,url,title,visited_at FROM main.visits EXCEPT SELECT * FROM previous.visits)", &.{}));
+    try std.testing.expectEqual(@as(i64, 0), try migrated.scalar("SELECT count(*) FROM (SELECT * FROM previous.visits EXCEPT SELECT id,url,title,visited_at FROM main.visits)", &.{}));
+    inline for (.{ "settings", "windows", "tabs", "tab_focus", "permission_sites", "permission_overrides", "downloads", "visit_links", "commands", "filters", "site_zoom", "link_preferences" }) |table| {
         try std.testing.expectEqual(@as(i64, 0), try migrated.scalar("SELECT count(*) FROM (SELECT * FROM main." ++ table ++ " EXCEPT SELECT * FROM previous." ++ table ++ ")", &.{}));
         try std.testing.expectEqual(@as(i64, 0), try migrated.scalar("SELECT count(*) FROM (SELECT * FROM previous." ++ table ++ " EXCEPT SELECT * FROM main." ++ table ++ ")", &.{}));
     }
@@ -347,7 +375,7 @@ test "version-four FTS migration preserves history and reclaims index pages" {
     {
         const db = try Database.open(z);
         defer db.deinit();
-        try db.exec("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000) INSERT INTO visits SELECT i,'https://example.test/'||i,'Café example '||i,i FROM n");
+        try db.exec("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000) INSERT INTO visits(id,url,title,visited_at) SELECT i,'https://example.test/'||i,'Café example '||i,i FROM n");
         try db.exec(@embedFile("fixtures/fts_v4.sql"));
         try db.exec("PRAGMA user_version=4");
         before = try db.scalar("PRAGMA page_count", &.{});
@@ -355,7 +383,7 @@ test "version-four FTS migration preserves history and reclaims index pages" {
     {
         const db = try Database.open(z);
         defer db.deinit();
-        try std.testing.expectEqual(@as(i64, 7), try db.scalar("PRAGMA user_version", &.{}));
+        try std.testing.expectEqual(@as(i64, 8), try db.scalar("PRAGMA user_version", &.{}));
         try std.testing.expectEqual(@as(i64, 1000), try db.scalar("SELECT count(*) FROM visits", &.{}));
         try std.testing.expectEqual(@as(i64, 1000), try db.scalar("SELECT count(*) FROM visits WHERE broder_matches('cafe',title,url)", &.{}));
         try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM sqlite_master WHERE name LIKE '%_search%'", &.{}));
@@ -396,4 +424,155 @@ test "ephemeral profile runs normal features without changing an on-disk profile
     inline for (.{ "windows", "tabs", "closed_tabs", "visits", "downloads", "permission_sites", "site_zoom" }) |table| {
         try std.testing.expectEqual(@as(i64, 0), try disk.scalar("SELECT count(*) FROM " ++ table, &.{}));
     }
+}
+
+test "version-seven visit migration preserves IDs aliases and adds event foreign keys" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const name = o.send(o.string("/tmp/broder-v8-"), "stringByAppendingString:", o.Id, .{o.send(o.send(o.cls("NSUUID"), "UUID", o.Id, .{}), "UUIDString", o.Id, .{})});
+    const path = std.mem.span(o.send(name, "UTF8String", [*:0]const u8, .{}));
+    defer _ = o.send(o.send(o.cls("NSFileManager"), "defaultManager", o.Id, .{}), "removeItemAtPath:error:", bool, .{ name, @as(o.Id, null) });
+    {
+        var connection: ?*Connection = null;
+        try std.testing.expectEqual(@as(c_int, 0), sqlite3_open_v2(path, &connection, 2 | 4, null));
+        const old = Database{ .handle = connection.? };
+        defer old.deinit();
+        try old.exec("CREATE TABLE visits(id INTEGER PRIMARY KEY,url TEXT NOT NULL,title TEXT NOT NULL,visited_at REAL NOT NULL); CREATE TABLE visit_links(visit_id INTEGER NOT NULL REFERENCES visits(id) ON DELETE CASCADE,url TEXT NOT NULL,PRIMARY KEY(visit_id,url)); INSERT INTO visits VALUES(42,'https://old.test','Old',12.5); INSERT INTO visit_links VALUES(42,'https://alias.test'); PRAGMA user_version=7");
+    }
+    const db = try Database.open(path);
+    defer db.deinit();
+    try std.testing.expectEqual(@as(i64, 8), try db.scalar("PRAGMA user_version", &.{}));
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("PRAGMA foreign_keys", &.{}));
+    try std.testing.expectEqual(@as(i64, 42), try db.scalar("SELECT visit_id FROM visit_links", &.{}));
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM visits WHERE id=42 AND visited_at=12.5 AND tab_id IS NULL AND source_visit_id IS NULL", &.{}));
+    try db.exec("INSERT INTO visits(url,title,visited_at,source_visit_id) VALUES('https://new.test','New',13,42); INSERT INTO visit_events(session_id,visit_id,timestamp,monotonic_at,type) VALUES('launch',43,13,1,'focus'); DELETE FROM visits WHERE id=42");
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM visit_links", &.{}));
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM visits WHERE id=43 AND source_visit_id IS NULL", &.{}));
+    try db.exec("DELETE FROM visits; INSERT INTO visits(url,title,visited_at) VALUES('https://later.test','Later',14)");
+    try std.testing.expectEqual(@as(i64, 44), try db.scalar("SELECT id FROM visits", &.{}));
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM visit_events", &.{}));
+    const check = try db.query("PRAGMA foreign_key_check", &.{});
+    defer check.deinit();
+    try std.testing.expect(!try check.next());
+}
+
+/// Shared by disk-migration and hidden native startup tests; never a real profile.
+pub fn testVersionSevenProfile(path: [:0]const u8) !void {
+    std.debug.assert(@import("builtin").is_test);
+    var connection: ?*Connection = null;
+    try std.testing.expectEqual(@as(c_int, 0), sqlite3_open_v2(path, &connection, 2 | 4, null));
+    const db = Database{ .handle = connection.? };
+    defer db.deinit();
+    try db.exec(@embedFile("fixtures/profile_v7.sql"));
+    try db.exec(@embedFile("commands.sql"));
+    try db.exec(
+        \\INSERT INTO settings VALUES('active_window','saved'),('custom.setting','preserve me');
+        \\INSERT INTO windows VALUES('saved',0,'page','{{100, 200}, {1180, 800}}');
+        \\INSERT INTO tabs VALUES('page','saved',0,'web','about:blank','Saved page'),('empty','saved',1,'web',NULL,'New Tab'),('history','saved',2,'history',NULL,'History');
+        \\INSERT INTO tab_sources VALUES('empty','page');
+        \\INSERT INTO tab_focus VALUES('page','saved',9,100.5);
+        \\INSERT INTO closed_tabs VALUES(17,'web','https://closed.test','Closed tab',110);
+        \\INSERT INTO closed_windows VALUES(18,'{{300, 200}, {1180, 800}}','closed',120);
+        \\INSERT INTO closed_window_tabs VALUES(18,'closed',0,'web','https://window.test','Closed window',NULL);
+        \\INSERT INTO visits VALUES(42,'https://old.test','Old visit',12.5);
+        \\INSERT INTO visit_links VALUES(42,'https://alias.test');
+        \\INSERT INTO permission_sites VALUES('https://old.test');
+        \\INSERT INTO permission_overrides VALUES('https://old.test','camera','deny');
+        \\INSERT INTO downloads VALUES('d','https://old.test/file','file:///tmp/file','file','interrupted',100,50,100,0.5,'Offline',X'00FF10');
+        \\INSERT INTO filters VALUES('easylist','[]');
+        \\INSERT INTO site_zoom VALUES('https://old.test',1.5);
+        \\INSERT INTO link_preferences VALUES('old.test','org.example.app','Example','browser','https://old.test/');
+        \\PRAGMA user_version=7;
+    );
+}
+
+const UpgradeFixture = struct {
+    db: Database,
+    directory: o.Id,
+    path: [:0]const u8,
+    fn init() !UpgradeFixture {
+        const manager = o.send(o.cls("NSFileManager"), "defaultManager", o.Id, .{});
+        const uuid = o.send(o.send(o.cls("NSUUID"), "UUID", o.Id, .{}), "UUIDString", o.Id, .{});
+        const directory = o.send(o.string("/tmp/broder-upgrade-"), "stringByAppendingString:", o.Id, .{uuid});
+        try std.testing.expect(o.send(manager, "createDirectoryAtPath:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(o.Id, null), @as(o.Id, null) }));
+        const file = o.send(directory, "stringByAppendingPathComponent:", o.Id, .{o.string("Broder.sqlite")});
+        const path = std.mem.span(o.send(file, "UTF8String", [*:0]const u8, .{}));
+        try testVersionSevenProfile(path);
+        var connection: ?*Connection = null;
+        try std.testing.expectEqual(@as(c_int, 0), sqlite3_open_v2(path, &connection, 2, null));
+        return .{ .db = .{ .handle = connection.? }, .directory = directory, .path = path };
+    }
+    fn deinit(self: UpgradeFixture) void {
+        self.db.deinit();
+        _ = o.send(o.send(o.cls("NSFileManager"), "defaultManager", o.Id, .{}), "removeItemAtPath:error:", bool, .{ self.directory, @as(o.Id, null) });
+    }
+};
+
+test "upgrade preserves the complete saved profile across repeated launches" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const fixture = try UpgradeFixture.init();
+    defer fixture.deinit();
+    const snapshot = o.send(fixture.directory, "stringByAppendingPathComponent:", o.Id, .{o.string("before.sqlite")});
+    try fixture.db.execute("VACUUM INTO ?", &.{.{ .text = o.text(snapshot) }});
+    for (0..3) |_| {
+        const upgraded = try Database.open(fixture.path);
+        defer upgraded.deinit();
+        try upgraded.execute("ATTACH DATABASE ? AS previous", &.{.{ .text = o.text(snapshot) }});
+        inline for (.{ "settings", "windows", "tabs", "tab_sources", "tab_focus", "closed_tabs", "closed_windows", "closed_window_tabs", "visit_links", "permission_sites", "permission_overrides", "downloads", "filters", "site_zoom", "link_preferences", "commands" }) |table| {
+            try std.testing.expectEqual(@as(i64, 0), try upgraded.scalar("SELECT count(*) FROM (SELECT * FROM main." ++ table ++ " EXCEPT SELECT * FROM previous." ++ table ++ ")", &.{}));
+            try std.testing.expectEqual(@as(i64, 0), try upgraded.scalar("SELECT count(*) FROM (SELECT * FROM previous." ++ table ++ " EXCEPT SELECT * FROM main." ++ table ++ ")", &.{}));
+        }
+        try std.testing.expectEqual(@as(i64, 1), try upgraded.scalar("SELECT count(*) FROM visits WHERE id=42 AND url='https://old.test' AND title='Old visit' AND visited_at=12.5 AND tab_id IS NULL AND source_visit_id IS NULL", &.{}));
+        try std.testing.expectEqual(@as(i64, 0), try upgraded.scalar("SELECT count(*) FROM visit_events", &.{}));
+        try std.testing.expectEqual(@as(i64, 3), try upgraded.scalar("SELECT count(*) FROM tab_history WHERE opened_at IS NULL AND closed_at IS NULL", &.{}));
+        try std.testing.expectEqualStrings("ok", o.text(try upgraded.string("PRAGMA integrity_check", &.{})));
+    }
+    // New events and IDs also survive reopening without another backfill.
+    {
+        const upgraded = try Database.open(fixture.path);
+        defer upgraded.deinit();
+        try upgraded.exec("INSERT INTO visits(url,title,visited_at,tab_id,source_visit_id) VALUES('https://new.test','New',20,'page',42); INSERT INTO visit_events(session_id,visit_id,timestamp,monotonic_at,type) VALUES('launch',43,20,1,'focus')");
+    }
+    const reopened = try Database.open(fixture.path);
+    defer reopened.deinit();
+    try std.testing.expectEqual(@as(i64, 42), try reopened.scalar("SELECT source_visit_id FROM visits WHERE id=43", &.{}));
+    try std.testing.expectEqual(@as(i64, 1), try reopened.scalar("SELECT count(*) FROM visit_events WHERE visit_id=43 AND type='focus'", &.{}));
+}
+
+test "upgrade failure rolls back the schema version and data and can be retried" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const fixture = try UpgradeFixture.init();
+    defer fixture.deinit();
+    // Fail after rebuilding visits, just before the migration could commit.
+    try fixture.db.exec("CREATE TRIGGER reject_upgrade BEFORE INSERT ON commands BEGIN SELECT RAISE(ABORT,'upgrade failure fixture'); END");
+    try std.testing.expectError(error.SQLite, Database.open(fixture.path));
+    try std.testing.expectEqual(@as(i64, 7), try fixture.db.scalar("PRAGMA user_version", &.{}));
+    try std.testing.expect(!try fixture.db.hasColumn("visits", "tab_id"));
+    try std.testing.expectEqual(@as(i64, 0), try fixture.db.scalar("SELECT count(*) FROM sqlite_master WHERE name IN ('visits_v8','visit_events','tab_history','pending_visit_sources')", &.{}));
+    try std.testing.expectEqualStrings("Old visit", o.text(try fixture.db.string("SELECT title FROM visits WHERE id=42", &.{})));
+    try std.testing.expectEqual(@as(i64, 42), try fixture.db.scalar("SELECT visit_id FROM visit_links", &.{}));
+    try std.testing.expectEqual(@as(i64, 3), try fixture.db.scalar("SELECT count(*) FROM tabs", &.{}));
+    try fixture.db.exec("DROP TRIGGER reject_upgrade");
+    const retry = try Database.open(fixture.path);
+    defer retry.deinit();
+    try std.testing.expectEqual(@as(i64, 8), try retry.scalar("PRAGMA user_version", &.{}));
+    try std.testing.expectEqual(@as(i64, 42), try retry.scalar("SELECT id FROM visits", &.{}));
+}
+
+test "upgrade refuses invalid references before commit and leaves future profiles untouched" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const fixture = try UpgradeFixture.init();
+    defer fixture.deinit();
+    try fixture.db.exec("INSERT INTO visit_links VALUES(999,'https://orphan.test')");
+    try std.testing.expectError(error.InvalidProfileReferences, Database.open(fixture.path));
+    try std.testing.expectEqual(@as(i64, 7), try fixture.db.scalar("PRAGMA user_version", &.{}));
+    try std.testing.expect(!try fixture.db.hasColumn("visits", "tab_id"));
+    try fixture.db.exec("DELETE FROM visit_links WHERE visit_id=999; PRAGMA user_version=9; PRAGMA journal_mode=DELETE");
+    try std.testing.expectError(error.NewerProfileVersion, Database.open(fixture.path));
+    try std.testing.expectEqualStrings("delete", o.text(try fixture.db.string("PRAGMA journal_mode", &.{})));
+    try std.testing.expectEqual(@as(i64, 9), try fixture.db.scalar("PRAGMA user_version", &.{}));
+    try std.testing.expectEqual(@as(i64, 0), try fixture.db.scalar("SELECT count(*) FROM sqlite_master WHERE name='visit_events'", &.{}));
 }

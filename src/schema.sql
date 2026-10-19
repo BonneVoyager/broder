@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS downloads (
   error TEXT, resume_data BLOB
 );
 CREATE TABLE IF NOT EXISTS visits (
-  id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, visited_at REAL NOT NULL
+  id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, title TEXT NOT NULL, visited_at REAL NOT NULL,
+  tab_id TEXT, source_visit_id INTEGER REFERENCES visits(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS visits_by_date ON visits(visited_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS visits_palette_latest ON visits(url, visited_at DESC, id DESC);
@@ -62,3 +63,31 @@ CREATE TABLE IF NOT EXISTS link_preferences (
   decision TEXT NOT NULL CHECK(decision IN ('open', 'browser')), sample_url TEXT NOT NULL
 );
 
+
+-- Historical identities survive deletion of the live tab row.
+CREATE TABLE IF NOT EXISTS tab_history (
+  id TEXT PRIMARY KEY, opened_at REAL, closed_at REAL
+);
+INSERT OR IGNORE INTO tab_history(id) SELECT id FROM tabs;
+CREATE TRIGGER IF NOT EXISTS tab_history_open AFTER INSERT ON tabs BEGIN
+  INSERT INTO tab_history(id,opened_at) VALUES (NEW.id,unixepoch('subsec'))
+    ON CONFLICT(id) DO UPDATE SET closed_at=NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS tab_history_close AFTER DELETE ON tabs BEGIN
+  UPDATE tab_history SET closed_at=unixepoch('subsec') WHERE id=OLD.id;
+END;
+CREATE TABLE IF NOT EXISTS pending_visit_sources (
+  tab_id TEXT PRIMARY KEY REFERENCES tabs(id) ON DELETE CASCADE,
+  source_visit_id INTEGER REFERENCES visits(id) ON DELETE SET NULL
+);
+CREATE TABLE IF NOT EXISTS visit_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL,
+  visit_id INTEGER NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+  timestamp REAL NOT NULL,
+  monotonic_at REAL NOT NULL,
+  type TEXT NOT NULL CHECK(type IN ('focus','blur')),
+  reason TEXT CHECK(reason IN ('tab_switch','window_switch','app_background','idle','navigation','close','quit','sleep','session_inactive')),
+  CHECK((type='focus' AND reason IS NULL) OR (type='blur' AND reason IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS visit_events_by_visit ON visit_events(visit_id,session_id,id);

@@ -348,3 +348,37 @@ WebKit delegate delivery. They cover background and selected popups, moving a
 live popup to a child window, closing its last tab/window, duplicate callbacks,
 and preservation of the opener in regular and private browsing. A native drag
 hit test also verifies that the surviving page remains the file-drop destination.
+
+## Visit provenance and focus/blur events
+
+`activity.zig` uses injected wall/monotonic timestamps to exercise app/tab/window
+switches, duplicate callbacks, delayed idle timers, sleep/wake, rollback on write
+failure, history deletion, and independent private databases. Migration checks
+preserve version-seven visit IDs and aliases, verify foreign keys, and prevent
+reuse of deleted visit IDs.
+
+The `AppKit visit events` test loads real local WebKit pages. Process-local
+foreground/visibility fixtures exercise the production native notifications and
+local input monitor without ordering a window or activating the app. It checks
+background openings, history and palette origins, same-document navigation,
+reload, provisional failure, tab closure, and private database teardown. It also
+runs the live metadata-observation regression checks. Run it with:
+
+```sh
+zig build test -Doptimize=debug -Dtest-filter='AppKit visit' --summary all
+```
+
+The fixtures simulate foreground state; they do not establish WindowServer
+notification delivery on every macOS release. Same-document navigation uses
+WebKit's existing private delegate mechanism, exercised by the native tests.
+
+Upgrade-specific checks use the preserved version-seven schema in
+`src/fixtures/profile_v7.sql`. They compare every persisted table across repeated
+opens, verify a late migration failure rolls back both DDL and data before a
+successful retry, reject invalid foreign keys before commit, and leave unsupported
+future profiles untouched. A hidden AppKit test restores saved tabs across two
+launches and opens a legacy history entry with its original ID as provenance.
+
+```sh
+zig build test -Doptimize=debug -Dtest-filter=upgrade --summary all
+```

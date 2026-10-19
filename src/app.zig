@@ -12,6 +12,7 @@ const favicons = @import("favicons.zig");
 var icon_cache = favicons.Cache{ .changed = iconsChanged };
 const a = @import("address.zig");
 const model = @import("store.zig");
+const activity = @import("activity.zig");
 const sql = @import("database.zig");
 const policies = @import("policies.zig");
 const adblock = @import("adblock.zig");
@@ -60,6 +61,13 @@ pub var application: Id = null;
 var delegate: Id = null;
 var database: ?sql.Database = null;
 var windows: std.ArrayList(*Window) = .empty;
+var activity_tracker: ?activity.Tracker = null;
+var activity_session: Id = null;
+var activity_observer: Id = null;
+var activity_suspended: u8 = 0;
+var activity_needs_input = false;
+extern "c" fn broder_activity_start(*const fn (c_uint) callconv(.c) void) Id;
+extern "c" fn broder_activity_stop(Id) void;
 var terminating = false;
 var ready = false;
 var pending_urls: std.ArrayList(Id) = .empty;
@@ -88,6 +96,10 @@ const Tab = struct {
     draft: Id = null,
     last_url: Id = null,
     visit: ?i64 = null,
+    navigation: Id = null,
+    navigation_source: ?i64 = null,
+    navigation_pending: bool = false,
+    navigation_recorded: bool = false,
     cell: ?tab_cell.Cell = null,
     favicon: Id = null,
     icon_candidates: Id = null,
@@ -113,6 +125,7 @@ const Tab = struct {
         o.release(self.title);
         o.release(self.draft);
         o.release(self.last_url);
+        o.release(self.navigation);
         alloc.destroy(self);
     }
     fn stopObserving(self: *Tab) void {
@@ -132,6 +145,7 @@ const Result = struct {
     address: Id,
     tab: Id,
     window: Id,
+    source_visit: ?i64 = null,
     fn deinit(self: Result) void {
         inline for (.{ "title", "subtitle", "symbol", "action", "address", "tab", "window" }) |field| o.release(@field(self, field));
     }
@@ -214,7 +228,17 @@ const Window = struct {
     attachment_expiry: ?f64 = null,
 
     fn childWindow(self: *Window, url: Id, create_initial: bool) !*Window {
-        return makeWindowMode(null, url, create_initial, self.mode, self);
+        return self.childWindowFrom(url, create_initial, if (self.selected()) |tab| tab.visit else null);
+    }
+    fn childWindowFrom(self: *Window, url: Id, create_initial: bool, source: ?i64) !*Window {
+        const child = try makeWindowMode(null, null, false, self.mode, self);
+        errdefer closeWindow(child);
+        if (create_initial or url != null) {
+            const id = try child.store.add(.web, url, true);
+            try model.setVisitSource(child.store.db, id, source);
+            try child.sync();
+        }
+        return child;
     }
     fn releaseStorage(self: *Window) void {
         const owner = self.storage_owner orelse return;
@@ -296,7 +320,17 @@ const Window = struct {
         return if (self.selected()) |tab| tab.web else null;
     }
     fn addLinkTab(self: *Window, source: Id, url: Id, select_tab: bool) !Id {
-        return self.store.addFrom(source, url, select_tab);
+        var source_visit: ?i64 = null;
+        for (self.tabs.items) |tab| if (eq(tab.id, source)) {
+            source_visit = tab.visit;
+            break;
+        };
+        return self.addLinkTabFrom(source, url, select_tab, source_visit);
+    }
+    fn addLinkTabFrom(self: *Window, source: Id, url: Id, select_tab: bool, source_visit: ?i64) !Id {
+        const id = try self.store.addFrom(source, url, select_tab);
+        try model.setVisitSource(self.store.db, id, source_visit);
+        return id;
     }
     fn syncTabs(self: *Window) !void {
         const rows = try self.store.rows();
@@ -340,6 +374,7 @@ const Window = struct {
                 if (self.dialog) |d| {
                     if (d.tab == tab) self.finishDialog(false);
                 }
+                endTabActivity(self, tab, .close);
                 tab.deinit();
             }
         }
@@ -349,6 +384,7 @@ const Window = struct {
     fn sync(self: *Window) !void {
         // Once committed, self.tabs must survive any later attachment/UI error.
         try self.syncTabs();
+        reconcileActivity(.tab_switch, false);
         const tab = self.selected();
         if (self.file_panel) |panel| if (tab != panel.tab) self.cancelFilePanel();
         self.renderTabs();
@@ -724,7 +760,7 @@ const Window = struct {
         if (destination) |d| if (d.kind == .navigation or d.force_search) try self.suggestion(d.text, d.url, d.kind == .search);
         const rows = try self.store.search(if (destination) |d| d.text else text);
         defer rows.deinit();
-        while (try rows.next()) try self.results.append(alloc, .{ .title = o.retain(str(rows.text(1))), .subtitle = o.retain(str(rows.text(2))), .symbol = o.retain(str(rows.text(3))), .action = o.retain(str(rows.text(4))), .address = if (rows.isNull(5)) null else o.retain(str(rows.text(5))), .tab = if (rows.isNull(6)) null else o.retain(str(rows.text(6))), .window = if (rows.isNull(7)) null else o.retain(str(rows.text(7))) });
+        while (try rows.next()) try self.results.append(alloc, .{ .title = o.retain(str(rows.text(1))), .subtitle = o.retain(str(rows.text(2))), .symbol = o.retain(str(rows.text(3))), .action = o.retain(str(rows.text(4))), .address = if (rows.isNull(5)) null else o.retain(str(rows.text(5))), .tab = if (rows.isNull(6)) null else o.retain(str(rows.text(6))), .window = if (rows.isNull(7)) null else o.retain(str(rows.text(7))), .source_visit = if (std.mem.startsWith(u8, rows.text(0), "history-")) std.fmt.parseInt(i64, rows.text(0)[8..], 10) catch null else null });
         if (destination) |d| if (d.kind == .search and !d.force_search) try self.suggestion(d.text, d.url, true);
     }
     fn suggestion(self: *Window, text: []const u8, url: Id, search_: bool) !void {
@@ -780,12 +816,14 @@ const Window = struct {
             const url = a.url(o.text(address));
             if (modifiers & command != 0) {
                 if (modifiers & option != 0) {
-                    _ = try self.childWindow(url, true);
+                    _ = try self.childWindowFrom(url, true, r.source_visit orelse if (self.selected()) |tab| tab.visit else null);
                 } else {
-                    _ = try self.addLinkTab(try self.store.selected(), url, modifiers & shift != 0);
+                    _ = try self.addLinkTabFrom(try self.store.selected(), url, modifiers & shift != 0, r.source_visit orelse if (self.selected()) |tab| tab.visit else null);
                 }
             } else {
+                const origin = r.source_visit orelse if (self.selected()) |tab| tab.visit else null;
                 const id = try self.store.navigate(url);
+                try model.setVisitSource(self.store.db, id, origin);
                 for (self.tabs.items) |tab| {
                     if (eq(tab.id, id)) try load(self, tab, url);
                 }
@@ -1213,6 +1251,7 @@ fn userAgent() Id {
     return str(std.fmt.bufPrint(&buf, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{s} Safari/605.1.15", .{if (version == null) "26.0" else o.text(version)}) catch unreachable);
 }
 fn load(w: *Window, tab: *Tab, url: Id) !void {
+    try model.ensureVisitSource(w.store.db, tab.id, tab.visit);
     w.ensureWebView(tab);
     if (w.file_panel) |panel| if (panel.tab == tab) w.cancelFilePanel();
     if (w.dialog) |d| if (d.tab == tab) {
@@ -1586,7 +1625,7 @@ fn inspectorOpenURL(_: Id, _: o.Sel, inspector: Id, url: Id) callconv(.c) void {
     if (url == null or !send(inspector, "respondsToSelector:", bool, .{o.sel("webView")})) return;
     const web = send(inspector, "webView", Id, .{}) orelse return;
     const found = forWeb(web) orelse return;
-    _ = found.window.childWindow(url, true) catch |e| report(e);
+    _ = found.window.childWindowFrom(url, true, found.tab.visit) catch |e| report(e);
 }
 
 fn openLinkTab(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
@@ -1603,7 +1642,7 @@ fn openLinkTab(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
 fn openLinkWindow(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
     const context = send(sender, "representedObject", Id, .{});
     const found = forWeb(send(context, "objectAtIndex:", Id, .{@as(usize, 0)})) orelse return;
-    _ = found.window.childWindow(send(context, "objectAtIndex:", Id, .{@as(usize, 1)}), true) catch |e| report(e);
+    _ = found.window.childWindowFrom(send(context, "objectAtIndex:", Id, .{@as(usize, 1)}), true, found.tab.visit) catch |e| report(e);
 }
 
 fn validateMenuItem(_: Id, _: o.Sel, item: Id) callconv(.c) bool {
@@ -2128,13 +2167,13 @@ fn historyEntry(w: *Window, sender: ui.Button) void {
         report(e);
         return;
     };
-    _ = w.addLinkTab(source.id, a.url(o.text(address)), true) catch |e| {
+    _ = w.addLinkTabFrom(source.id, a.url(o.text(address)), true, id) catch |e| {
         report(e);
         return;
     };
     w.sync() catch |e| report(e);
 }
-fn didStart(_: Id, _: o.Sel, web: Id, _: Id) callconv(.c) void {
+fn didStart(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
     passkeys.cancel(web);
     if (forWeb(web)) |found| {
         broder_web_zoom_discard(web);
@@ -2143,7 +2182,14 @@ fn didStart(_: Id, _: o.Sel, web: Id, _: Id) callconv(.c) void {
             found.window.finishDialog(false);
         };
         if (found.tab.cell) |*cell| cell.setLoading(send(web, "isLoading", bool, .{}));
-        found.tab.visit = null;
+        found.tab.navigation_source = model.takeVisitSource(found.window.store.db, found.tab.id, found.tab.visit) catch |e| blk: {
+            report(e);
+            break :blk found.tab.visit;
+        };
+        o.release(found.tab.navigation);
+        found.tab.navigation = o.retain(navigation);
+        found.tab.navigation_pending = true;
+        found.tab.navigation_recorded = false;
         found.tab.icon_generation += 1;
         o.release(found.tab.icon_candidates);
         found.tab.icon_candidates = null;
@@ -2446,15 +2492,49 @@ fn openProfile() void {
     const path = profileDirectory();
     _ = send(send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{}), "openURL:", bool, .{send(o.cls("NSURL"), "fileURLWithPath:", Id, .{path})});
 }
-fn didFinish(_: Id, _: o.Sel, web: Id, _: Id) callconv(.c) void {
+fn commitVisit(w: *Window, tab: *Tab) !void {
+    const url = send(tab.web, "URL", Id, .{});
+    const title = send(tab.web, "title", Id, .{});
+    const visit = try model.recordVisit(w.store.db, url, o.text(title), model.now(), &.{}, tab.id, tab.navigation_source);
+    tab.visit = visit;
+    tab.navigation_pending = false;
+    tab.navigation_recorded = true;
+    reconcileActivity(.navigation, false);
+    try updateMetadata(w, tab);
+}
+fn didCommit(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
+    const found = forWeb(web) orelse return;
+    if (found.tab.navigation_recorded or navigation != found.tab.navigation) return;
+    commitVisit(found.window, found.tab) catch |e| report(e);
+}
+fn didFailNavigation(_: Id, _: o.Sel, web: Id, navigation: Id, _: Id) callconv(.c) void {
+    const found = forWeb(web) orelse return;
+    if (navigation != found.tab.navigation) return;
+    found.tab.navigation_pending = false;
+    found.tab.navigation_source = null;
+    updateMetadata(found.window, found.tab) catch |e| report(e);
+}
+// WebKit's native same-document callback distinguishes push/pop from replace.
+// No injected page scripts or URL-based guessing is needed.
+fn sameDocument(_: Id, _: o.Sel, web: Id, _: Id, kind: isize) callconv(.c) void {
+    const found = forWeb(web) orelse return;
+    const tab = found.tab;
+    const db = found.window.store.db;
+    // replaceState keeps this visit; the normal metadata transaction updates URL/title.
+    if (kind == 2) return; // _WKSameDocumentNavigationTypeSessionStateReplace
+    tab.navigation_source = model.takeVisitSource(db, tab.id, tab.visit) catch |e| {
+        report(e);
+        return;
+    };
+    commitVisit(found.window, tab) catch |e| report(e);
+}
+fn didFinish(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
     const found = forWeb(web) orelse return;
     const tab = found.tab;
     const w = found.window;
+    if (navigation != tab.navigation) return;
+    if (!tab.navigation_recorded) commitVisit(w, tab) catch |e| report(e);
     updateMetadata(w, tab) catch |e| report(e);
-    tab.visit = model.record(w.store.db, a.url(o.text(tab.url)), o.text(tab.title), model.now(), &.{}) catch |e| blk: {
-        report(e);
-        break :blk null;
-    };
     requestFavicon(tab);
     w.updateTabMetadata(tab);
 }
@@ -2538,7 +2618,10 @@ fn updateMetadata(w: *Window, tab: *Tab) !void {
     try db.exec("BEGIN IMMEDIATE");
     errdefer db.exec("ROLLBACK") catch {};
     try db.execute("UPDATE tabs SET url=?,title=? WHERE id=?", &.{ value(text), value(next_title), value(tab.id) });
-    if (tab.visit) |id| try db.execute("UPDATE visits SET title=? WHERE id=? AND title IS NOT ?", &.{ value(next_title), .{ .integer = id }, value(next_title) });
+    if (!tab.navigation_pending) if (tab.visit) |id| {
+        try db.execute("UPDATE visits SET title=? WHERE id=? AND title IS NOT ?", &.{ value(next_title), .{ .integer = id }, value(next_title) });
+        if (url_changed) try db.execute("UPDATE visits SET url=? WHERE id=? AND url IS NOT ?", &.{ value(text), .{ .integer = id }, value(text) });
+    };
     try db.exec("COMMIT");
     if (url_changed) {
         tab.icon_generation += 1;
@@ -2586,7 +2669,7 @@ fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(.c) 
     const type_ = send(action, "navigationType", isize, .{});
     if (type_ == 0 and flags & command != 0) {
         if (flags & option != 0) {
-            _ = found.window.childWindow(url, true) catch |e| {
+            _ = found.window.childWindowFrom(url, true, found.tab.visit) catch |e| {
                 report(e);
             };
         } else {
@@ -2694,6 +2777,82 @@ fn attachmentExpired(_: Id, _: o.Sel, timer: Id) callconv(.c) void {
     w.cancelAttachmentExpiry();
     w.attach() catch |e| report(e);
 }
+fn activityClock() activity.Clock {
+    return .{ .wall = model.now(), .monotonic = send(send(o.cls("NSProcessInfo"), "processInfo", Id, .{}), "systemUptime", f64, .{}) };
+}
+fn activityTarget(w: *Window) ?activity.Target {
+    if (w.closed) return null;
+    const tab = w.selected() orelse return null;
+    return .{ .db = w.store.db, .visit = tab.visit orelse return null, .window = @intFromPtr(w) };
+}
+fn foregroundActivity() ?activity.Target {
+    if (terminating or activity_suspended != 0 or !send(application, "isActive", bool, .{})) return null;
+    // active() deliberately falls back to another window for commands; attention
+    // must never use that fallback when an inspector/panel/another app has focus.
+    const native = send(application, "keyWindow", Id, .{});
+    const w = forNative(native) orelse fullscreen: {
+        for (windows.items) |candidate| {
+            if (candidate.closed) continue;
+            if (candidate.selected()) |tab| if (webFullscreen(tab.web) and send(tab.web, "window", Id, .{}) == native) break :fullscreen candidate;
+        }
+        return null;
+    };
+    if (!send(native, "isVisible", bool, .{}) or send(native, "isMiniaturized", bool, .{})) return null;
+    if (send(native, "occlusionState", usize, .{}) & 2 == 0) return null;
+    return activityTarget(w);
+}
+fn reconcileActivity(reason: activity.Reason, input: bool) void {
+    if (activity_tracker) |*tracker| tracker.update(foregroundActivity(), reason, activityClock(), input and activity_suspended == 0) catch |e| report(e);
+}
+fn endTabActivity(w: *Window, tab: *Tab, reason: activity.Reason) void {
+    if (activity_tracker) |*tracker| if (tracker.active) |target| {
+        if (target.db.handle == w.store.db.handle and target.visit == tab.visit) {
+            tracker.expire(activityClock()) catch |e| report(e);
+            tracker.transition(null, reason, activityClock()) catch |e| report(e);
+            // A closing private profile is about to release its connection.
+            tracker.active = null;
+        }
+    };
+}
+const NativeActivity = enum(c_uint) { state, input, activated, deactivated, sleep, wake, screens_sleep, screens_wake, session_out, session_in };
+fn activityChanged(code: c_uint) callconv(.c) void {
+    const event: NativeActivity = @fromBackingInt(@intCast(code));
+    switch (event) {
+        .sleep, .screens_sleep, .session_out => {
+            activity_needs_input = true;
+            activity_suspended |= @as(u8, 1) << @as(u3, if (event == .sleep) 0 else if (event == .screens_sleep) 1 else 2);
+            if (activity_tracker) |*tracker| tracker.pause(if (event == .session_out) .session_inactive else .sleep, activityClock()) catch |e| report(e);
+        },
+        .wake, .screens_wake, .session_in => {
+            activity_suspended &= ~(@as(u8, 1) << @as(u3, if (event == .wake) 0 else if (event == .screens_wake) 1 else 2));
+            reconcileActivity(.window_switch, false);
+        },
+        .deactivated => {
+            if (activity_tracker) |*tracker| tracker.update(null, .app_background, activityClock(), false) catch |e| report(e);
+        },
+        .activated => reconcileActivity(.window_switch, !activity_needs_input),
+        .input => {
+            if (activity_suspended == 0) activity_needs_input = false;
+            reconcileActivity(.window_switch, true);
+        },
+        .state => reconcileActivity(if (send(application, "isActive", bool, .{})) .window_switch else .app_background, false),
+    }
+}
+fn startActivity() void {
+    if (activity_tracker != null) return;
+    activity_session = o.retain(model.uuid());
+    activity_tracker = .{ .session = o.text(activity_session), .last_input = activityClock() };
+    activity_observer = broder_activity_start(activityChanged);
+}
+fn stopActivity() void {
+    broder_activity_stop(activity_observer);
+    activity_observer = null;
+    activity_tracker = null;
+    activity_suspended = 0;
+    activity_needs_input = false;
+    o.release(activity_session);
+    activity_session = null;
+}
 fn activated(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
     const w = forNative(send(notification, "object", Id, .{})) orelse return;
     w.attach() catch |e| report(e);
@@ -2722,6 +2881,7 @@ fn closeWindow(w: *Window) void {
     w.ui_scope.cancel();
     if (w.palette_rows) |*rows| rows.deinit();
     w.palette_rows = null;
+    for (w.tabs.items) |tab| endTabActivity(w, tab, if (terminating) .quit else .close);
     w.closed = true;
     for (w.tabs.items) |tab| tab.deinit();
     w.tabs.clearRetainingCapacity();
@@ -2739,6 +2899,8 @@ fn closeWindow(w: *Window) void {
     w.releaseStorage();
 }
 fn shouldTerminate(_: Id, _: o.Sel, _: Id) callconv(.c) usize {
+    if (activity_tracker) |*tracker| tracker.pause(.quit, activityClock()) catch |e| report(e);
+    stopActivity();
     terminating = true;
     return 1;
 }
@@ -2790,6 +2952,7 @@ fn start() !void {
     const path = send(directory, "stringByAppendingPathComponent:", Id, .{str("Broder.sqlite")});
     const z = std.mem.span(send(path, "UTF8String", [*:0]const u8, .{}));
     database = try sql.Database.open(z);
+    startActivity();
     installMenu();
     const db = database.?;
     blocker = .{ .db = db, .changed = blockerChanged };
@@ -2844,6 +3007,10 @@ pub fn register() void {
     o.objc_registerClassPair(web);
     const d = o.objc_allocateClassPair(o.cls("NSObject"), "BroderDelegate", 0);
     o.method(d, "windowDidBecomeKey:", &activated, "v@:@");
+    o.method(d, "webView:didCommitNavigation:", &didCommit, "v@:@@");
+    o.method(d, "webView:didFailProvisionalNavigation:withError:", &didFailNavigation, "v@:@@@");
+    o.method(d, "webView:didFailNavigation:withError:", &didFailNavigation, "v@:@@@");
+    o.method(d, "_webView:navigation:didSameDocumentNavigation:", &sameDocument, "v@:@@q");
     o.method(d, "application:openURLs:", &openURLs, "v@:@@");
     o.method(d, "_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:", &contextMenu, "v@:@@@@@?");
     o.method(d, "_webView:contextMenuDidCreateDownload:", &contextMenuDownload, "v@:@@");
@@ -2894,6 +3061,7 @@ fn prepareTestApplication() !void {
     database = try sql.Database.open(":memory:");
 }
 fn finishTestApplication() void {
+    stopActivity();
     send(o.cls("NSObject"), "cancelPreviousPerformRequestsWithTarget:", void, .{delegate});
     icon_cache.deinit();
     terminating = true;
@@ -4303,7 +4471,7 @@ test "WebKit location and website permission checks" {
     try std.testing.expect(send(delegate, "respondsToSelector:", bool, .{o.sel("_webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:")}));
     try std.testing.expect(send(delegate, "respondsToSelector:", bool, .{o.sel("_webView:queryPermission:forOrigin:completionHandler:")}));
     for ([_]Window.Mode{ .regular, .private }) |mode| {
-        const w = try makeWindowMode(null, null, true, mode, null);
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
         defer if (!w.closed) closeWindow(w);
         w.dismissPalette();
         const web = o.retain(w.web());
@@ -6403,4 +6571,177 @@ fn testPageFullscreenOwnership() !void {
         while (send(web, "superview", Id, .{}) != null and model.now() < detached_deadline) pump();
         try std.testing.expect(send(web, "superview", Id, .{}) == null);
     }
+}
+
+extern "c" fn broder_test_activity_state(Id, bool, bool) void;
+extern "c" fn broder_test_activity_reset() void;
+extern "c" fn broder_test_activity_input(Id) void;
+fn waitForVisit(tab: *Tab, previous: ?i64) !i64 {
+    const deadline = model.now() + 8;
+    while ((tab.visit == null or tab.visit == previous or send(tab.web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+    try std.testing.expect(tab.visit != null and tab.visit != previous);
+    return tab.visit.?;
+}
+fn postActivityNotification(name: []const u8) void {
+    send(send(o.cls("NSNotificationCenter"), "defaultCenter", Id, .{}), "postNotificationName:object:", void, .{ str(name), if (std.mem.startsWith(u8, name, "NSWindow")) send(application, "keyWindow", Id, .{}) else application });
+}
+
+test "AppKit visit events native activation idle navigation origins and private teardown" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const files = try TestFiles.init();
+    defer files.deinit();
+    const url = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("visits.html")});
+    try std.testing.expect(send(str("<!doctype html><title>Visit fixture</title><p>Activity</p>"), "writeToURL:atomically:encoding:error:", bool, .{ url, true, @as(usize, 4), @as(Id, null) }));
+    const w = try makeWindow(null, url);
+    defer if (!w.closed) closeWindow(w);
+    const first = w.selected().?;
+    const original = try waitForVisit(first, null);
+    const db = w.store.db;
+    startActivity();
+    defer stopActivity();
+    broder_test_activity_state(w.native, true, true);
+    defer broder_test_activity_reset();
+    postActivityNotification("NSApplicationDidBecomeActiveNotification");
+    try std.testing.expectEqual(original, activity_tracker.?.active.?.visit);
+    broder_test_activity_state(w.native, false, true);
+    postActivityNotification("NSApplicationDidResignActiveNotification");
+    postActivityNotification("NSApplicationDidResignActiveNotification");
+    try std.testing.expect(activity_tracker.?.active == null);
+    broder_test_activity_state(w.native, true, true);
+    postActivityNotification("NSApplicationDidBecomeActiveNotification");
+    try std.testing.expectEqual(@as(i64, 3), try db.scalar("SELECT count(*) FROM visit_events", &.{}));
+    var expired = activityClock();
+    expired.monotonic -= 301;
+    expired.wall -= 301;
+    activity_tracker.?.last_input = expired;
+    activityChanged(0);
+    try std.testing.expectEqualStrings("idle", o.text(try db.string("SELECT reason FROM visit_events ORDER BY id DESC LIMIT 1", &.{})));
+    broder_test_activity_input(w.native);
+    try std.testing.expect(activity_tracker.?.active != null);
+    try std.testing.expectEqual(@as(i64, 5), try db.scalar("SELECT count(*) FROM visit_events", &.{}));
+    activityChanged(4); // sleep
+    activityChanged(5); // wake
+    postActivityNotification("NSApplicationDidBecomeActiveNotification");
+    try std.testing.expect(activity_tracker.?.active == null);
+    broder_test_activity_input(w.native);
+    try std.testing.expect(activity_tracker.?.active != null);
+    // A background child carries the original visit even if the opener navigates.
+    const child_id = try w.addLinkTab(first.id, url, false);
+    try w.sync();
+    const child = w.tabs.items[1];
+    o.release(try testJavaScript(first.web, "history.pushState({}, '', '#next'); true"));
+    const pushed = try waitForVisit(first, original);
+    const child_visit = try waitForVisit(child, null);
+    try std.testing.expectEqual(original, try db.scalar("SELECT source_visit_id FROM visits WHERE id=?", &.{.{ .integer = pushed }}));
+    try std.testing.expectEqual(original, try db.scalar("SELECT source_visit_id FROM visits WHERE id=?", &.{.{ .integer = child_visit }}));
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM visit_events WHERE visit_id=?", &.{.{ .integer = child_visit }}));
+    o.release(try testJavaScript(first.web, "history.replaceState({}, '', '#replacement'); true"));
+    pump();
+    try std.testing.expectEqual(pushed, first.visit.?);
+    // The history row's ID, rather than the currently selected page, is the origin.
+    const history_button = w.ui_scope.button(v(w.root), .{ .tag = @as(isize, @intCast(original)) });
+    historyEntry(w, history_button);
+    const reopened_tab = w.selected().?;
+    const reopened_visit = try waitForVisit(reopened_tab, null);
+    try std.testing.expectEqual(original, try db.scalar("SELECT source_visit_id FROM visits WHERE id=?", &.{.{ .integer = reopened_visit }}));
+    try w.store.select(child_id);
+    try w.sync();
+    try std.testing.expectEqual(child_visit, activity_tracker.?.active.?.visit);
+    // A failed provisional request leaves the displayed visit and its focus intact.
+    didStart(null, o.sel("webView:didStartProvisionalNavigation:"), child.web, null);
+    didFailNavigation(null, o.sel("webView:didFailProvisionalNavigation:withError:"), child.web, null, null);
+    try std.testing.expectEqual(child_visit, child.visit.?);
+    try std.testing.expectEqual(child_visit, activity_tracker.?.active.?.visit);
+    try perform(w, .close_tab);
+    try std.testing.expectEqualStrings("close", o.text(try db.string("SELECT reason FROM visit_events WHERE visit_id=? AND type='blur' ORDER BY id DESC LIMIT 1", &.{.{ .integer = child_visit }})));
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM visits WHERE id=?", &.{.{ .integer = child_visit }}));
+    // Palette history preserves the selected history ID when opening a window.
+    const palette_url = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("palette.html")});
+    try std.testing.expect(send(str("<!doctype html><title>Palette origin</title>"), "writeToURL:atomically:encoding:error:", bool, .{ palette_url, true, @as(usize, 4), @as(Id, null) }));
+    const palette_origin = (try model.record(db, palette_url, "Palette origin", model.now(), &.{})).?;
+    try w.presentPalette(false);
+    ui.native.textField(w.input).setText("Palette origin");
+    try w.search();
+    var found_history = false;
+    for (w.results.items, 0..) |result, index| if (result.source_visit == palette_origin) {
+        w.selection = index;
+        found_history = true;
+        break;
+    };
+    try std.testing.expect(found_history);
+    try w.activateResult(command | option);
+    const opened_window = windows.items[windows.items.len - 1];
+    const palette_visit = try waitForVisit(opened_window.selected().?, null);
+    try std.testing.expectEqual(palette_origin, try db.scalar("SELECT source_visit_id FROM visits WHERE id=?", &.{.{ .integer = palette_visit }}));
+    closeWindow(opened_window);
+    const reloaded = w.selected().?;
+    const before_reload = reloaded.visit;
+    try perform(w, .reload);
+    const after_reload = try waitForVisit(reloaded, before_reload);
+    try std.testing.expectEqual(before_reload.?, try db.scalar("SELECT source_visit_id FROM visits WHERE id=?", &.{.{ .integer = after_reload }}));
+    const count = try db.scalar("SELECT count(*) FROM visits", &.{});
+    didFinish(null, o.sel("webView:didFinishNavigation:"), reloaded.web, reloaded.navigation);
+    try std.testing.expectEqual(count, try db.scalar("SELECT count(*) FROM visits", &.{}));
+    const private = try makeWindowMode(null, url, true, .private, null);
+    defer if (!private.closed) closeWindow(private);
+    const private_visit = try waitForVisit(private.selected().?, null);
+    broder_test_activity_state(private.native, true, true);
+    postActivityNotification("NSWindowDidBecomeKeyNotification");
+    try std.testing.expectEqual(private_visit, activity_tracker.?.active.?.visit);
+    try std.testing.expect(activity_tracker.?.active.?.db.handle != db.handle);
+    closeWindow(private);
+    try std.testing.expect(activity_tracker.?.active == null);
+    // Observation callbacks after private teardown cannot use its closed database.
+    activityChanged(0);
+    broder_test_activity_state(w.native, true, false);
+    activityChanged(1);
+    try std.testing.expect(activity_tracker.?.active == null);
+    broder_test_activity_reset();
+    stopActivity();
+    try testMetadataObservations();
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "AppKit upgrade restores saved tabs and can open legacy history" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const files = try TestFiles.init();
+    defer files.deinit();
+    const profile_url = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("upgrade.sqlite")});
+    const path = std.mem.span(send(send(profile_url, "path", Id, .{}), "UTF8String", [*:0]const u8, .{}));
+    try sql.testVersionSevenProfile(path);
+    const upgraded = try sql.Database.open(path);
+    database.?.deinit();
+    database = upgraded;
+    const db = database.?;
+    const window = try makeWindow(str("saved"), null);
+    try std.testing.expectEqual(@as(usize, 3), window.tabs.items.len);
+    try std.testing.expect(eqText(window.tabs.items[0].id, "page"));
+    try std.testing.expect(eqText(window.tabs.items[1].id, "empty"));
+    try std.testing.expect(window.tabs.items[1].web == null);
+    try std.testing.expectEqual(model.Kind.history, window.tabs.items[2].kind);
+    try std.testing.expect(eqText(window.selected().?.id, "page"));
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM visit_events", &.{}));
+    // Simulate a normal quit: persisted windows survive and restore a second time.
+    terminating = true;
+    closeWindow(window);
+    terminating = false;
+    const restored = try makeWindow(str("saved"), null);
+    try std.testing.expectEqual(@as(usize, 3), restored.tabs.items.len);
+    try std.testing.expect(eqText(restored.selected().?.id, "page"));
+    // An old row with unknown provenance can still be opened and become an origin.
+    const page = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("legacy.html")});
+    try std.testing.expect(send(str("<!doctype html><title>Legacy history</title>"), "writeToURL:atomically:encoding:error:", bool, .{ page, true, @as(usize, 4), @as(Id, null) }));
+    try db.execute("UPDATE visits SET url=? WHERE id=42", &.{value(str(a.absolute(page)))});
+    const button = restored.ui_scope.button(v(restored.root), .{ .tag = @as(isize, 42) });
+    historyEntry(restored, button);
+    const visit = try waitForVisit(restored.selected().?, null);
+    try std.testing.expectEqual(@as(i64, 42), try db.scalar("SELECT source_visit_id FROM visits WHERE id=?", &.{.{ .integer = visit }}));
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM visits WHERE id=42 AND tab_id IS NULL AND source_visit_id IS NULL", &.{}));
+    try std.testing.expect(broder_test_desktop_isolated());
 }

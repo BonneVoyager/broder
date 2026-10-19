@@ -5,6 +5,7 @@ test {
     _ = @import("address.zig");
     _ = @import("database.zig");
     _ = @import("store.zig");
+    _ = @import("activity.zig");
     _ = @import("app.zig");
     _ = @import("policies.zig");
     _ = @import("adblock.zig");
