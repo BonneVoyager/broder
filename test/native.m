@@ -319,22 +319,14 @@ bool broder_test_click(void *referenceValue, double x, double y, void *expectedV
     NSView *reference = (__bridge NSView *)referenceValue;
     __attribute__((objc_precise_lifetime)) NSView *expected = (__bridge NSView *)expectedValue;
     NSWindow *window = reference.window;
-    if (!window || expected.window != window) {
-        fprintf(stderr, "Click target has no shared window: reference=%s expected=%s\n", object_getClassName(reference), object_getClassName(expected));
-        return false;
-    }
+    if (!window || expected.window != window) return false;
     [window.contentView layoutSubtreeIfNeeded];
     NSPoint point = [reference convertPoint:NSMakePoint(x, y) toView:nil];
     NSPoint rootPoint = [window.contentView.superview convertPoint:point fromView:nil];
     __attribute__((objc_precise_lifetime)) NSView *hit = [window.contentView hitTest:rootPoint];
     // A control can contain labels/images that forward mouseDown to it. Keep
     // that real responder path; an unrelated overlapping view is a failure.
-    if (!hit || (hit != expected && ![hit isDescendantOf:expected])) {
-        fprintf(stderr, "Click hit %s instead of %s at (%.1f, %.1f); reference frame=%s expected frame=%s\n",
-            object_getClassName(hit), object_getClassName(expected), point.x, point.y,
-            NSStringFromRect(reference.frame).UTF8String, NSStringFromRect(expected.frame).UTF8String);
-        return false;
-    }
+    if (!hit || (hit != expected && ![hit isDescendantOf:expected])) return false;
     NSTimeInterval timestamp = NSProcessInfo.processInfo.systemUptime;
     NSEvent *down = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:point
         modifierFlags:modifiers timestamp:timestamp windowNumber:window.windowNumber context:nil
@@ -348,9 +340,20 @@ bool broder_test_click(void *referenceValue, double x, double y, void *expectedV
         inMode:NSEventTrackingRunLoopMode dequeue:YES];
     if (!down) return false;
     [NSApp postEvent:up atStart:YES];
-    // NSWindow drops clicks for unordered windows. Start at its actual hit-test
-    // responder instead; this still executes NSButton/NSCell mouse tracking.
-    [hit mouseDown:down];
+    // Unordered windows have no WindowServer gesture dispatch. Newer AppKit
+    // routes standard NSControl clicks through a gesture recognizer, so its
+    // mouseDown: no longer starts cell tracking. Use the public native cell
+    // tracking entry point for those buttons; preserve custom mouse handlers
+    // (including tab dragging) and other responders.
+    NSView *button = hit;
+    while (button && ![button isKindOfClass:NSButton.class]) button = button.superview;
+    if (button && class_getMethodImplementation(button.class, @selector(mouseDown:)) ==
+        class_getMethodImplementation(NSControl.class, @selector(mouseDown:))) {
+        NSButton *control = (NSButton *)button;
+        if (control.enabled) [control.cell trackMouse:down inRect:control.bounds ofView:control untilMouseUp:YES];
+    } else {
+        [hit mouseDown:down];
+    }
     // Controls normally consume this while tracking. Views without a tracking
     // loop receive the queued release here instead; no event leaks into a test.
     NSEvent *remaining = [NSApp nextEventMatchingMask:NSEventMaskLeftMouseUp untilDate:NSDate.distantPast
@@ -366,10 +369,7 @@ bool broder_test_click(void *referenceValue, double x, double y, void *expectedV
         return false;
     }
     if (remaining) [hit mouseUp:remaining];
-    bool isolated = broder_test_desktop_isolated();
-    if (!isolated) fprintf(stderr, "Click broke desktop isolation: guard=%d orders=%lu active=%d policy=%ld\n",
-        presentationGuardInstalled, (unsigned long)unexpectedWindowOrders, NSApp.active, (long)NSApp.activationPolicy);
-    return isolated;
+    return broder_test_desktop_isolated();
 }
 
 // Measure layout directly: firstRectForCharacterRange: is an IME API which can

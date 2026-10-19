@@ -36,11 +36,14 @@ presentation, so tests can verify foreground routing without skipping that path.
 
 - `broder_test_click(reference, x, y, expected, modifiers)` converts view-local
   coordinates, performs the real content-view hit test, and rejects a target
-  outside the expected control's subtree. It sends mouse-down to the actual hit
-  responder, allowing labels to forward to their buttons. Mouse-up is queued
-  inside this application's event queue so native `NSButton`/`NSCell` tracking
-  runs normally. This exercises mouse handling, rather than just invoking an
-  action or using `performClick:`. Each test must also assert the resulting state.
+  outside the expected control's subtree. Standard buttons enter native
+  `NSCell` mouse tracking directly: newer AppKit uses gesture dispatch that
+  unordered windows do not receive. Custom mouse handlers, including tab
+  dragging, still receive mouse-down through the actual hit responder. Mouse-up
+  is queued inside this application's event queue; copied events are matched by
+  contents with a microsecond timestamp tolerance. This exercises mouse
+  tracking rather than invoking an action or using `performClick:`. Each test
+  must also assert the resulting state.
 - `broder_test_key(window, characters, modifiers, keyCode)` dequeues a local key
   event, tries the window's key-equivalent handling, and otherwise sends it to
   the first responder. Native field editing and its change/command delegates

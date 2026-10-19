@@ -5168,7 +5168,7 @@ fn testPrivateWindows(regular: *Window) !void {
     while ((!eqText(send(source.web, "title", Id, .{}), "Private sentinel") or send(source.web, "isLoading", bool, .{})) and model.now() < deadline) pump();
     try std.testing.expectEqualStrings("Private sentinel", o.text(send(source.web, "title", Id, .{})));
     // Exercise the same completion/recording path as ordinary browsing.
-    didFinish(delegate, o.sel("webView:didFinishNavigation:"), source.web, null);
+    didFinish(delegate, o.sel("webView:didFinishNavigation:"), source.web, source.navigation);
     try std.testing.expect(try private.store.db.scalar("SELECT count(*) FROM visits WHERE title='Private sentinel'", &.{}) > 0);
     const stored = try testJavaScript(source.web, "localStorage.setItem('private-sentinel','secret'); localStorage.getItem('private-sentinel')");
     defer o.release(stored);
