@@ -77,6 +77,9 @@ pub const Cell = struct {
     picture: o.Id,
     icon_clip: o.Id,
     glyph: ui.View,
+    audio: ui.View,
+    audio_icon: ui.Image,
+    playing_audio: bool = false,
     loading_ring: o.Id,
     title_mask: o.Id,
     loading: bool = false,
@@ -96,6 +99,11 @@ pub const Cell = struct {
         o.release(ui.native.id(root));
         const glass = if (style == .classic) n.glassBackdrop(ui.native.id(root), n.bounds(ui.native.id(root)), 15) else null;
         const button = ui.native.button(scope, root, "BroderTabButton", .{ .frame = o.rect(0, 0, 234, 30), .on_click = ui.onClick(context, select), .alignment = .left });
+        const audio = ui.native.view(n.view("BroderDecoration", o.rect(210, 7, 16, 16)));
+        n.add(ui.native.id(button), ui.native.id(audio));
+        o.release(ui.native.id(audio));
+        const audio_icon = ui.image(audio, .{ .symbol = "speaker.wave.2.fill", .point_size = 13, .frame = o.rect(0, 0, 16, 16) });
+        audio.setHidden(true);
         const glyph = ui.native.view(n.view("BroderDecoration", o.rect(leading, 3, glyph_size, glyph_size)));
         n.add(ui.native.id(button), ui.native.id(glyph));
         o.release(ui.native.id(glyph));
@@ -159,7 +167,7 @@ pub const Cell = struct {
         o.send(o.send(ui.native.id(root), "layer", o.Id, .{}), "addSublayer:", void, .{indicator});
         o.release(indicator);
         broder_ui_hover_swap(ui.native.id(root), ui.native.id(glyph), ui.native.id(close_button));
-        var cell = Cell{ .root = root, .glass = glass, .button = button, .close = close_button, .icon = icon, .picture = picture, .icon_clip = icon_clip, .glyph = glyph, .loading_ring = ring, .title_mask = title_mask, .title = title, .indicator = indicator, .style = style };
+        var cell = Cell{ .root = root, .glass = glass, .button = button, .close = close_button, .icon = icon, .picture = picture, .icon_clip = icon_clip, .glyph = glyph, .audio = audio, .audio_icon = audio_icon, .loading_ring = ring, .title_mask = title_mask, .title = title, .indicator = indicator, .style = style };
         cell.setPicture(null, symbol);
         return cell;
     }
@@ -225,6 +233,7 @@ pub const Cell = struct {
             else => n.color("labelColor"),
         };
         o.send(ui.native.id(self.title), "setTextColor:", void, .{foreground});
+        o.send(ui.native.id(self.audio_icon), "setContentTintColor:", void, .{foreground});
         if (self.image == null) o.send(self.picture, "setBackgroundColor:", void, .{o.send(foreground, "CGColor", o.Id, .{})});
         // The hover close glyph follows the selected foreground too.
         const close_icon = o.send(o.send(ui.native.id(self.close), "subviews", o.Id, .{}), "firstObject", o.Id, .{});
@@ -247,18 +256,10 @@ pub const Cell = struct {
         o.send(self.loading_ring, "setContentsScale:", void, .{backing_scale});
         const template = o.send(self.picture, "mask", o.Id, .{});
         if (template != null) o.send(template, "setContentsScale:", void, .{backing_scale});
-        const compact = geometry.width < 56;
-        const slot = @min(glyph_size, @max(0, geometry.width - 4));
-        const glyph_x = if (compact) (geometry.width - slot) / 2 else leading;
-        self.glyph.setFrame(o.rect(glyph_x, (30 - slot) / 2, slot, slot));
-        o.send(ui.native.id(self.glyph), "setBounds:", void, .{o.rect(0, 0, glyph_size, glyph_size)});
-        self.close.view().setFrame(o.rect(@max(0, glyph_x + (slot - 20) / 2), 0, @min(20, geometry.width * 0.6), 30));
-        self.title.view().setFrame(o.rect(title_x, 6, @max(0, geometry.width - title_x - 10), 18));
-        self.title.view().setHidden(compact);
         self.button.view().setFrame(o.rect(0, 0, geometry.width, 30));
+        self.layoutContents(geometry.width);
         o.send(self.indicator, "setFrame:", void, .{o.rect(8, 27, @max(0, geometry.width - 16), 3)});
         const mask_frame = o.rect(0, 0, self.title.view().frame().size.width + 40, 18);
-        o.send(self.title_mask, "setFrame:", void, .{mask_frame});
         if (fresh and self.opening and motion.enabled()) {
             self.root.setFrame(o.rect(target.origin.x, 5, @min(opening_width, geometry.width), 30));
             motion.scalar(o.send(ui.native.id(self.glyph), "layer", o.Id, .{}), "opacity", "broder.tab-appear", 0, 1, 0.12, 0);
@@ -269,13 +270,43 @@ pub const Cell = struct {
         self.opening = false;
     }
 
+    fn layoutContents(self: *Cell, width: f64) void {
+        const compact = width < 56;
+        const paired = compact and self.playing_audio;
+        const slot = @min(glyph_size, @max(0, if (paired) (width - 6) / 2 else width - 4));
+        const glyph_x = if (paired) @min(2, width / 4) else if (compact) (width - slot) / 2 else leading;
+        self.glyph.setFrame(o.rect(glyph_x, (30 - slot) / 2, slot, slot));
+        o.send(ui.native.id(self.glyph), "setBounds:", void, .{o.rect(0, 0, glyph_size, glyph_size)});
+        const close_width = if (paired) @min(20, slot) else @min(20, width * 0.6);
+        self.close.view().setFrame(o.rect(@max(0, glyph_x + (slot - close_width) / 2), 0, close_width, 30));
+        const audio_size = @min(16, @max(0, if (compact) (width - 6) / 2 else 16));
+        self.audio.setFrame(o.rect(@max(0, width - (if (compact) @min(2, width / 4) else @as(f64, 8)) - audio_size), (30 - audio_size) / 2, audio_size, audio_size));
+        self.audio_icon.view().setFrame(o.rect(0, 0, audio_size, audio_size));
+        self.audio.setHidden(!self.playing_audio);
+        self.title.view().setFrame(o.rect(title_x, 6, @max(0, width - title_x - (if (self.playing_audio) @as(f64, 32) else 10)), 18));
+        self.title.view().setHidden(compact);
+        o.send(self.title_mask, "setFrame:", void, .{o.rect(0, 0, self.title.view().frame().size.width + 40, 18)});
+    }
+
+    fn updateAccessibilityValue(self: *Cell) void {
+        const value = if (self.loading and self.playing_audio) "Loading, Playing audio" else if (self.loading) "Loading" else if (self.playing_audio) "Playing audio" else "";
+        o.send(ui.native.id(self.button), "setAccessibilityValue:", void, .{o.string(value)});
+    }
+
+    pub fn setPlayingAudio(self: *Cell, playing: bool) void {
+        if (self.playing_audio == playing) return;
+        self.playing_audio = playing;
+        self.updateAccessibilityValue();
+        self.layoutContents(self.button.view().frame().size.width);
+    }
+
     pub fn setLoading(self: *Cell, loading: bool) void {
         if (self.loading == loading) return;
         self.loading = loading;
         o.send(o.cls("CATransaction"), "begin", void, .{});
         defer o.send(o.cls("CATransaction"), "commit", void, .{});
         o.send(o.cls("CATransaction"), "setDisableActions:", void, .{true});
-        o.send(ui.native.id(self.button), "setAccessibilityValue:", void, .{o.string(if (loading) "Loading" else "")});
+        self.updateAccessibilityValue();
         const previous_clip = CGPathRetain(o.send(self.icon_clip, "path", o.Id, .{}));
         defer CGPathRelease(previous_clip);
         const path = iconClipPath(loading);

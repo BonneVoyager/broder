@@ -503,6 +503,7 @@ const Window = struct {
         const title = if (tab == current and tab.kind == .web and o.text(tab.url).len > 0) o.text(tab.url) else o.text(tab.title);
         if (tab.cell) |*cell| {
             cell.setLoading(tab.web != null and send(tab.web, "isLoading", bool, .{}));
+            cell.setPlayingAudio(send(tab.web, "respondsToSelector:", bool, .{o.sel("_isPlayingAudio")}) and send(tab.web, "_isPlayingAudio", bool, .{}));
             cell.update(index, title, tab == current, tab.favicon, tab.kind.symbol());
             const preview_content = if (tab.kind == .web and o.text(tab.url).len > 0) tab.web else if (tab == current) self.content else null;
             broder_tab_drag_bind(ui.native.id(cell.button), self.strip_doc, tab.id, preview_content, tab.title);
@@ -2657,9 +2658,10 @@ fn webChanged(_: ?*anyopaque, web: Id, changes: c_uint) callconv(.c) void {
     const found = forWeb(web) orelse return;
     if (changes & 1 != 0) {
         updateMetadata(found.window, found.tab) catch |e| report(e);
-        // Loading also changes on cancellation and failed provisional navigation.
-        found.window.updateTabMetadata(found.tab);
     }
+    // Audio-only notifications update the cell without writing visit metadata.
+    // Loading also changes on cancellation and failed provisional navigation.
+    if (changes & (1 | 4) != 0) found.window.updateTabMetadata(found.tab);
     if (changes & 2 != 0 and !webFullscreen(web)) found.window.attach() catch |e| report(e);
 }
 fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(.c) void {
@@ -4247,6 +4249,109 @@ test "closing playing tabs and windows stops media and renderer activity" {
 }
 
 extern "c" fn broder_test_context_menu(Id, Id, Id, bool) Id;
+
+fn testAudioIndicator(tab: *Tab, playing: bool) !void {
+    const deadline = model.now() + 8;
+    while ((tab.cell.?.playing_audio != playing or send(tab.web, "_isPlayingAudio", bool, .{}) != playing) and model.now() < deadline) pump();
+    try std.testing.expectEqual(playing, send(tab.web, "_isPlayingAudio", bool, .{}));
+    try std.testing.expectEqual(playing, tab.cell.?.playing_audio);
+    try std.testing.expectEqual(!playing, send(ui.native.id(tab.cell.?.audio), "isHidden", bool, .{}));
+    try std.testing.expectEqualStrings(if (playing) "Playing audio" else "", o.text(send(ui.native.id(tab.cell.?.button), "accessibilityValue", Id, .{})));
+}
+
+test "tab audio indicator follows real playback in background and moved tabs" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer closeWindow(w);
+        try std.testing.expect(!w.selected().?.cell.?.playing_audio);
+        const probe = try testPlayingVideo(w, port);
+        defer o.release(probe);
+        const tab = w.selected().?;
+        try testAudioIndicator(tab, true);
+        const cell = &tab.cell.?;
+        for ([_]f64{ 234, 90, 56, 50, 24, 8 }) |width| {
+            cell.layout(.{ .count = 1, .width = width, .gap = 0 }, false);
+            const audio = cell.audio.frame();
+            const glyph = cell.glyph.frame();
+            const close = cell.close.view().frame();
+            try std.testing.expect(audio.origin.x >= glyph.origin.x + glyph.size.width);
+            try std.testing.expect(audio.origin.x >= close.origin.x + close.size.width);
+            try std.testing.expect(audio.origin.x + audio.size.width <= width);
+            // The speaker is decoration: clicking its slot still selects the tab,
+            // and hovering the close slot must not hide it.
+            const root = ui.native.id(cell.root);
+            const frame = cell.root.frame();
+            const hit = send(root, "hitTest:", Id, .{o.Point{ .x = frame.origin.x + audio.origin.x + audio.size.width / 2, .y = frame.origin.y + 15 }});
+            try std.testing.expect(hit == ui.native.id(cell.button));
+            try std.testing.expect(!send(ui.native.id(cell.audio), "isHidden", bool, .{}));
+            send(root, "mouseExited:", void, .{@as(Id, null)});
+            if (width >= 90) {
+                const title = cell.title.view().frame();
+                try std.testing.expect(title.origin.x + title.size.width < audio.origin.x);
+            }
+        }
+        w.layoutTabs();
+        if (getenv("BRODER_SNAPSHOT")) |path| {
+            var buffer: [1024]u8 = undefined;
+            try snapshotRegion(w.root, o.rect(0, 0, native_ui.bounds(w.root).size.width, 50), try std.fmt.bufPrint(&buffer, "{s}.{s}-audio.png", .{ std.mem.span(path), @tagName(mode) }));
+        }
+        _ = try w.store.add(.web, a.url("about:blank#silent"), true);
+        try w.sync();
+        try std.testing.expect(!w.selected().?.cell.?.playing_audio);
+        try testAudioIndicator(tab, true);
+        // No explicit render/sync calls: each transition must arrive through KVO.
+        for ([_]struct { script: []const u8, playing: bool }{
+            .{ .script = "video.pause(); true", .playing = false },
+            .{ .script = "video.play(); true", .playing = true },
+            .{ .script = "video.muted=true; true", .playing = false },
+            .{ .script = "video.muted=false; true", .playing = true },
+            .{ .script = "video.volume=0; true", .playing = false },
+            // WebKit can suspend silent video in an unordered/background view.
+            .{ .script = "video.pause(); video.volume=0.01; video.play(); true", .playing = true },
+            .{ .script = "video.loop=false; video.currentTime=video.duration-0.1; true", .playing = false },
+            .{ .script = "video.loop=true; video.currentTime=0; video.play(); true", .playing = true },
+        }) |transition| {
+            errdefer {
+                const state = testJavaScript(tab.web, "JSON.stringify({paused:video.paused,muted:video.muted,time:video.currentTime,ended:video.ended,error:window.playbackError})") catch null;
+                defer o.release(state);
+                std.debug.print("Audio transition failed ({s}): {s}; state={s}\n", .{ @tagName(mode), transition.script, o.text(state) });
+            }
+            o.release(try testJavaScript(tab.web, transition.script));
+            try testAudioIndicator(tab, transition.playing);
+        }
+        try moveTab(w, 0);
+        const moved = forWeb(tab.web).?.window;
+        defer closeWindow(moved);
+        try std.testing.expect(moved != w and moved.mode == mode);
+        try testAudioIndicator(tab, true);
+        o.release(try testJavaScript(tab.web, "video.pause(); true"));
+        try testAudioIndicator(tab, false);
+        // Web Audio has no <audio>/<video> play event; the native state must
+        // still identify it, including when the context belongs to a subframe.
+        o.release(try testJavaScript(tab.web,
+            \\window.frame=document.createElement('iframe'); document.body.append(frame);
+            \\window.audioContext=new frame.contentWindow.AudioContext();
+            \\window.osc=audioContext.createOscillator(); window.gain=audioContext.createGain();
+            \\gain.gain.value=0.001; osc.connect(gain).connect(audioContext.destination);
+            \\osc.start(); audioContext.resume(); true
+        ));
+        try testAudioIndicator(tab, true);
+        try load(moved, tab, a.url("about:blank#navigated"));
+        try waitForPath(tab.web, "");
+        try std.testing.expectEqualStrings("about:blank#navigated", a.absolute(send(tab.web, "URL", Id, .{})));
+        try testAudioIndicator(tab, false);
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
 extern "c" fn broder_test_context_media_menu(Id, Id, Id, Id, Id, isize, bool) Id;
 extern "c" fn broder_test_clipboard_install(bool) void;
 extern "c" fn broder_test_inspector_guard_ready() bool;

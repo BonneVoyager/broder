@@ -73,6 +73,15 @@ ffmpeg -f lavfi -i 'testsrc2=size=160x90:rate=10' -f lavfi -i 'sine=frequency=44
 zig build test -Doptimize=debug -Dtest-filter='closing playing' --summary all
 ```
 
+The audio-indicator test uses the same video and WebKit's real audio-state
+notifications. It checks pause/resume, mute/unmute, zero volume, playback ending,
+background tabs, moving between windows, and iframe Web Audio followed by
+navigation, in regular and private sessions. Native layout checks keep the
+speaker to the right of the favicon and close control even on crowded strips;
+its slot still selects the tab. Accessibility values describe audio and loading.
+Run with `-Dtest-filter='tab audio indicator'`; `-Dsnapshot=/tmp/broder` also
+saves `.regular-audio.png` and `.private-audio.png` tab-strip images.
+
 New-tab checks exercise both `⌘T` and the plus button in regular and private
 windows. Each creates a selected, persisted tab immediately, with an embedded
 native palette and no WebView or WebKit observer. Tests cover draft restoration

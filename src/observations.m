@@ -38,7 +38,8 @@
         [super observeValueForKeyPath:key ofObject:object change:change context:context];
         return;
     }
-    [self enqueue:[key isEqualToString:@"fullscreenState"] ? 2 : 1];
+    [self enqueue:[key isEqualToString:@"fullscreenState"] ? 2 :
+                  [key isEqualToString:@"_isPlayingAudio"] ? 4 : 1];
 }
 - (void)invalidate {
     NSCAssert(NSThread.isMainThread, @"Observation teardown must run on the main thread");
@@ -68,7 +69,13 @@ static void *observe(NSObject *object, NSArray<NSString *> *keys, void *context,
 }
 
 void *broder_observe_web(void *web, void *context, void (*callback)(void *, void *, unsigned)) {
-    return observe((__bridge WKWebView *)web, @[@"URL", @"title", @"loading", @"fullscreenState"], context, callback);
+    WKWebView *view = (__bridge WKWebView *)web;
+    NSArray *keys = @[@"URL", @"title", @"loading", @"fullscreenState"];
+    // WebKit's native audible state includes subframes and Web Audio. Its KVO
+    // notification uses the getter name, not the _playingAudio property name.
+    if ([view respondsToSelector:NSSelectorFromString(@"_isPlayingAudio")])
+        keys = [keys arrayByAddingObject:@"_isPlayingAudio"];
+    return observe(view, keys, context, callback);
 }
 void *broder_observe_progress(void *progress, void *context, void (*callback)(void *, void *, unsigned)) {
     return observe((__bridge NSProgress *)progress,
