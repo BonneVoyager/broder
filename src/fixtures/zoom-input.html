@@ -1,0 +1,46 @@
+<!doctype html>
+<title>Zoom input regression</title>
+<style>
+  body { margin: 0; width: 4000px; height: 4000px; }
+  #anchor { position: absolute; left: 900px; top: 950px; width: 10px; height: 10px; background: red; }
+  #nested { position: fixed; left: 20px; top: 20px; width: 160px; height: 160px; overflow: auto; }
+  #nested > div { height: 2000px; }
+</style>
+<div id="anchor"></div>
+<div id="nested"><div>Nested scrolling region</div></div>
+<script>
+  // A scrollable document with passive observers models ordinary sites.
+  // Turning claimZoom on models an editor's Safari gesture/key handlers.
+  window.claimZoom = false;
+  window.appZoom = 1;
+  window.keys = [];
+  window.gestures = [];
+  window.wheels = [];
+  window.addEventListener('wheel', () => {}, {capture: true, passive: true});
+  document.addEventListener('wheel', event => {
+    wheels.push([event.metaKey, event.deltaY, event.isTrusted]);
+  }, {passive: true});
+  document.addEventListener('keydown', event => {
+    if (!event.metaKey || !['=', '+', '-', '0'].includes(event.key)) return;
+    if (claimZoom) {
+      event.preventDefault();
+      appZoom = event.key === '0' ? 1 : appZoom + (event.key === '-' ? -0.1 : 0.1);
+    }
+    keys.push([event.key, event.defaultPrevented, event.isTrusted]);
+  });
+  document.addEventListener('gesturestart', event => {
+    if (claimZoom) event.preventDefault();
+    window.baseZoom = appZoom;
+    gestures.push([event.type, event.defaultPrevented, event.isTrusted]);
+  });
+  document.addEventListener('gesturechange', event => {
+    if (claimZoom) {
+      event.preventDefault();
+      appZoom = baseZoom * event.scale;
+    }
+    gestures.push([event.type, event.defaultPrevented, event.isTrusted]);
+  });
+  document.addEventListener('gestureend', event => {
+    gestures.push([event.type, event.defaultPrevented, event.isTrusted]);
+  });
+</script>

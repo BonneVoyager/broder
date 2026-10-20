@@ -496,6 +496,30 @@ void broder_test_magnify(void *referenceValue, double x, double y, double delta,
     [reference.window sendEvent:event];
 }
 
+// Hidden windows have no WindowServer hit-test dispatch. Replace only the
+// NSWindow superclass boundary while sending a local wheel; BroderWindow's
+// production interception runs first, then untouched input reaches its actual
+// hit responder. This never selects or calls a zoom fallback.
+static IMP localScrollOriginal;
+static void localScrollSend(NSWindow *window, SEL selector, NSEvent *event) {
+    if (event.type == NSEventTypeScrollWheel) {
+        NSView *root = window.contentView;
+        NSView *hit = [root hitTest:[root convertPoint:event.locationInWindow fromView:nil]];
+        [hit scrollWheel:event];
+        return;
+    }
+    ((void (*)(id, SEL, id))localScrollOriginal)(window, selector, event);
+}
+void broder_test_send_scroll(void *windowValue, void *eventValue) {
+    NSWindow *window = (__bridge NSWindow *)windowValue;
+    NSEvent *event = (__bridge NSEvent *)eventValue;
+    if (!hiddenTests) { [window sendEvent:event]; return; }
+    Method method = class_getInstanceMethod(NSWindow.class, @selector(sendEvent:));
+    localScrollOriginal = method_setImplementation(method, (IMP)localScrollSend);
+    @try { [window sendEvent:event]; }
+    @finally { method_setImplementation(method, localScrollOriginal); }
+}
+
 void *broder_test_scroll_event(void *referenceValue, double x, double y, double delta,
     bool precise, NSUInteger modifiers) {
     NSView *reference = (__bridge NSView *)referenceValue;
@@ -516,12 +540,28 @@ void *broder_test_scroll_event(void *referenceValue, double x, double y, double 
     return (__bridge_retained void *)event;
 }
 
+// Unordered NSWindows have no WindowServer window number. Keep the real
+// recipient on the event so WebKit's asynchronous NSApp resend can route it.
+@interface BroderTestKeyEvent : NSEvent
+@property(weak) NSWindow *testWindow;
+@property(copy) NSString *testCharacters;
+@end
+@implementation BroderTestKeyEvent
+- (NSWindow *)window { return self.testWindow; }
+- (NSInteger)windowNumber { return self.testWindow.windowNumber; }
+- (NSString *)characters { return self.testCharacters; }
+- (NSString *)charactersIgnoringModifiers { return self.testCharacters; }
+@end
+
 void *broder_test_key_event(void *window, const char *characters, NSUInteger modifiers, unsigned short code) {
     NSString *text = [NSString stringWithUTF8String:characters];
     NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
         modifierFlags:modifiers timestamp:0 windowNumber:((__bridge NSWindow *)window).windowNumber
         context:nil characters:text charactersIgnoringModifiers:text isARepeat:NO keyCode:code];
-    return (__bridge_retained void *)event;
+    BroderTestKeyEvent *local = [[BroderTestKeyEvent alloc] _initWithCGEvent:event.CGEvent eventRef:NULL];
+    local.testWindow = (__bridge NSWindow *)window;
+    local.testCharacters = text;
+    return (__bridge_retained void *)local;
 }
 
 void *broder_test_trackpad_event(void *referenceValue, double x, double y, double delta,
@@ -551,6 +591,19 @@ bool broder_test_key(void *windowValue, const char *characters, NSUInteger modif
         [window.firstResponder keyDown:event];
     }
     return broder_test_desktop_isolated();
+}
+
+@interface WKWebView (BroderTestPendingKeys)
+- (void)_doAfterProcessingAllPendingKeyEvents:(void (^)(void))completion;
+@end
+bool broder_test_wait_keys(void *value) {
+    WKWebView *web = (__bridge WKWebView *)value;
+    __block BOOL done = NO;
+    [web _doAfterProcessingAllPendingKeyEvents:^{ done = YES; }];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3];
+    while (!done && deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    return done;
 }
 
 // Observe the superclass fallback without letting AppKit sound its alert.

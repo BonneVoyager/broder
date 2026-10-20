@@ -138,31 +138,48 @@ test also calls the final window fallback directly, since WebKit's asynchronous
 event resend to a hidden window depends on AppKit's window routing. This checks
 the beep-producing fallback path, without recording system audio.
 
-Zoom tests send process-local wheel events through the browser window, including
-detented mouse input and bursts of precise trackpad deltas. The page receives
-Command-wheel and zoom keys first; tests cover page cancellation and native
-fallback, including wheel listeners registered on window and document.
-`canvas-wheel.html` models Figma's fixed canvas, passive wheel observers,
-non-passive document wheel cancellation, and Safari DOM gesture handlers.
-It covers detented wheels, phased trackpad scrolling, and native magnification
-sequences (including Command-wheel remapped by Mac Mouse Fix). The regression
-requires trusted start/change/end gestures, changed canvas zoom, unchanged
-browser magnification, viewport scale, and saved website zoom, in regular and
-private windows. It fails if magnification bypasses DOM gesture handling.
-It also verifies cancellation and a complete pinch arriving while native wheel
-zoom is still committing.
-Run it with `-Dtest-filter='canvas wheel'`.
-Real WebKit snapshots
-locate a colored page marker to verify that zooming in and out keeps the pointer's
-anchor within two points, including on a scrolled page. Checks cover zoom limits,
-toolbar/palette exclusion, ordinary scrolling, saved keyboard zoom, and ⌘0.
-Pinch tests dispatch began/changed/ended magnify events through the real browser
-window, verify magnification and rendered anchoring, and end with the pointer
-outside the page. Wheel bursts use WebKit's transient gesture zoom and preserve
-input arriving during asynchronous gesture setup. Regular, private, and popup
-web views share the zoom path. Checks also cover pages cancelling DOM gestures,
-consecutive zoom commits, and resetting while another gesture starts. Physical
-multi-touch input still needs a manual check.
+The zoom regression runs as part of `zig build test`. For a focused native run,
+use the existing test filter:
+
+```sh
+zig build test -Dtest-filter='zoom input' --summary all
+```
+
+`zoom-input.html` is a scrollable document with passive wheel observers and
+optional application zoom handlers. The same matrix runs in regular and private
+windows with handlers canceling input or leaving it unhandled. It covers a
+single native key-down/up pair for **⌘=**, **⇧⌘+**, **⌘−**, and **⌘0**; detented
+Command-wheel with Mac Mouse Fix disabled; phased precise wheels; and native
+magnify begin/change/end bursts, which simulate Mac Mouse Fix's enabled mapping.
+The utility itself need not be running. Tests cover both zoom directions and
+nested scrolling containers, and require ordinary wheels to actually scroll.
+Trusted DOM events, application zoom, browser zoom, saved preferences and rendered
+pointer anchoring are checked independently. The original implementation fails
+both the keyboard and raw-wheel cases in this matrix.
+
+The input harness preserves the target NSWindow on key events so WebKit's real
+asynchronous resend through NSApp reaches the hidden window. It never manually
+replays a shortcut or invokes a zoom fallback. For wheel events, BroderWindow's
+production `sendEvent:` runs first. Only the NSWindow superclass dispatch for
+unordered windows is replaced with delivery to the actual native hit responder,
+matching the click harness's WindowServer boundary. This also lets ordinary
+scrolling act as a positive control. No global input is posted.
+
+The additional `canvas wheel` regression retains Figma's fixed canvas, passive
+observers, wheel cancellation and Safari gesture handlers. Normalized raw wheels
+and remapped pinches must reach its trusted DOM gesture handlers, change canvas
+zoom, and leave browser magnification, viewport scale and saved website zoom
+unchanged. It also covers cancellation and switching input types during gesture
+setup. The `cursor anchored wheel` regression uses real WebKit snapshots to
+locate a colored marker within two points of the pointer, tests zoom limits,
+toolbar/palette exclusion, popup configuration, consecutive gestures, and reset
+during pending setup/commit. These tests dispatch all wheel input through the
+window rather than calling the zoom implementation directly.
+
+JavaScript exists only in test pages and assertions for this feature. Production
+routing normalizes magnification input and lets WebKit decide DOM cancellation
+versus browser zoom. Physical hardware and a real mouse utility still benefit
+from a manual smoke test; hidden input does not test the utility's event tap.
 
 ## Website permissions and location
 

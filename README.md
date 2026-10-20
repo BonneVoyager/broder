@@ -170,14 +170,16 @@ to inspect a page in WebKit's separate inspector window. The inspector's Open in
 New Window action opens resources in Broder, using the inspected page's browsing
 session.
 
-Trackpad pinches, **⌘**-scroll, and **⌘+ / ⌘−** go to the website first, so apps
-such as Figma can use their own zoom controls. This includes mouse utilities
-that turn **⌘**-scroll into pinch gestures. Unhandled pinches use WebKit's native
-magnification. If WebKit reports a wheel event unhandled,
-Broder magnifies around the pointer (100% to 300%). Unhandled **⌘+ / ⌘−** changes
-the saved website zoom. **⌘0** also goes to the website first; its fallback
-resets both website zoom and the current page's magnification. Ordinary
-scrolling still scrolls.
+Trackpad pinches and **⌘**-scroll use one native WebKit magnification path.
+Broder converts Command-wheel into native gestures, so websites such as Figma
+can handle Safari's gesture events whether Mac Mouse Fix is enabled or disabled.
+If the website does not cancel the gesture, WebKit magnifies around the pointer
+(100% to 300%). Ordinary scrolling still scrolls.
+
+**⌘+ / ⌘− / ⌘0** also reach the website first. Unhandled **⌘+ / ⌘−** changes
+the saved website zoom; unhandled **⌘0** resets both website zoom and the current
+page's magnification. Zoom routing uses AppKit/WebKit APIs without injecting
+JavaScript into websites.
 
 ## Visit history and activity
 
