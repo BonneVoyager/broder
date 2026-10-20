@@ -28,6 +28,8 @@ extern "c" fn broder_tab_drag_indicator(Id, f64, bool) void;
 extern "c" fn broder_permission(Id, isize) void;
 extern "c" fn broder_geolocation_configure(Id) void;
 extern "c" fn broder_web_zoom_event(Id, Id) void;
+extern "c" fn broder_web_zoom_send_wheel(Id, Id) void;
+extern "c" fn broder_web_zoom_key_forwarded(Id) bool;
 extern "c" fn broder_web_zoom_cancel(Id) void;
 extern "c" fn broder_web_zoom_discard(Id) void;
 extern "c" fn broder_web_zoom_reset(Id) void;
@@ -1003,7 +1005,7 @@ const Window = struct {
         y += 136 + @as(f64, @floatFromInt(count)) * 38;
         _ = ui.label(v(zoom_box), .{ .text = "Default zoom", .frame = o.rect(12, 38, 200, 24), .font_size = 13, .color = .primary });
         self.zoomPicker(zoom_box, "", o.rect(width - 180, 34, 100, 28), try model.zoom(self.store.db, null));
-        _ = ui.label(v(zoom_box), .{ .text = "Pinch or ⌘ + scroll to magnify. ⌘+/⌘− sets the saved website zoom; ⌘0 resets both.", .frame = o.rect(12, 76, width - 96, 24), .font_size = 13, .color = .secondary });
+        _ = ui.label(v(zoom_box), .{ .text = "Sites get ⌘ + scroll and ⌘+/⌘− first. Unhandled input zooms here; ⌘0 resets both zoom levels.", .frame = o.rect(12, 76, width - 96, 24), .font_size = 13, .color = .secondary });
         const zoom_rows = try self.store.db.query("SELECT origin,level FROM site_zoom ORDER BY origin", &.{});
         defer zoom_rows.deinit();
         var row_y: f64 = 112;
@@ -1713,8 +1715,8 @@ fn installMenu() void {
 
 fn windowEvent(self: Id, _: o.Sel, event: Id) callconv(.c) void {
     const kind = send(event, "type", usize, .{});
-    // Route zoom to WebKit before AppKit dispatches to its inner content view.
-    // Both pinch and wheel must enter WebKit's interactive gesture pipeline.
+    // Give WebKit wheel and magnify events before native zoom. Mouse utilities
+    // can remap Command-wheel to magnification before the event reaches us.
     if (kind == 30 or (kind == 22 and send(event, "modifierFlags", usize, .{}) & command != 0)) {
         if (forNative(self)) |w| if (webZoomEvent(w, event)) return;
     }
@@ -1808,8 +1810,16 @@ fn keyEquivalent(self: Id, _: o.Sel, event: Id) callconv(.c) bool {
             return true;
         }
     }
-    // WebKit can consume command keys even when it has no matching page action.
-    // Give the app's menus first refusal, including native editing commands.
+    // WebKit resends a key equivalent when the page does not handle it. Let
+    // websites handle their zoom shortcuts before the native menu fallback.
+    const zoom_key = (modifiers == command or modifiers == command | shift) and
+        (eqText(chars, "+") or eqText(chars, "-") or eqText(chars, "=") or eqText(chars, "0"));
+    if (zoom_key) if (w.selected()) |tab| if (tab.web) |web| {
+        if (send(self, "firstResponder", Id, .{}) == web and !broder_web_zoom_key_forwarded(event)) {
+            if (send(web, "performKeyEquivalent:", bool, .{event})) return true;
+        }
+    };
+    // Keep the native menu as fallback for unhandled page shortcuts.
     if (flags & (command | control) != 0 and send(send(application, "mainMenu", Id, .{}), "performKeyEquivalent:", bool, .{event})) return true;
     if (flags & command != 0 and eqText(send(event, "charactersIgnoringModifiers", Id, .{}), "=")) {
         perform(w, .zoom_in) catch |e| report(e);
@@ -1837,8 +1847,14 @@ fn webZoomEvent(w: *Window, event: Id) bool {
     const hit = send(root, "hitTest:", Id, .{root_point});
     if (!send(hit, "isDescendantOf:", bool, .{web})) return false;
 
-    broder_web_zoom_event(web, event);
+    if (send(event, "type", usize, .{}) == 22) broder_web_zoom_send_wheel(web, event) else broder_web_zoom_event(web, event);
     return true;
+}
+fn webWheelUnhandled(_: Id, _: o.Sel, web: Id, event: Id) callconv(.c) void {
+    if (send(event, "modifierFlags", usize, .{}) & command == 0) return;
+    const found = forWeb(web) orelse return;
+    if (found.window.selected() != found.tab or found.window.overlay != null or found.window.file_panel != null) return;
+    broder_web_zoom_event(web, event);
 }
 fn webDragActions(_: Id, _: o.Sel, web: Id, _: Id) callconv(.c) usize {
     const found = forWeb(web) orelse return 0;
@@ -3021,6 +3037,7 @@ pub fn register() void {
     o.method(d, "_webView:contextMenuDidCreateDownload:", &contextMenuDownload, "v@:@@");
     o.method(d, "_webView:saveDataToFile:suggestedFilename:mimeType:originatingURL:", &saveWebData, "v@:@@@@@");
     o.method(d, "_webView:dragDestinationActionMaskForDraggingInfo:", &webDragActions, "Q@:@@");
+    o.method(d, "_webView:didNotHandleWheelEvent:", &webWheelUnhandled, "v@:@@");
     o.method(d, "webViewDidClose:", &webClosed, "v@:@");
     o.method(d, "_webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:", &locationRequest, "v@:@@@@?");
     o.method(d, "webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:", &locationRequest, "v@:@@@@?");
@@ -4521,6 +4538,7 @@ fn expectKeyboardText(web: Id, element: []const u8, expected: []const u8) !void 
 }
 
 extern "c" fn broder_test_scroll_event(Id, f64, f64, f64, bool, usize) Id;
+extern "c" fn broder_test_trackpad_event(Id, f64, f64, f64, usize, i64, i64) Id;
 extern "c" fn broder_test_magnify(Id, f64, f64, f64, usize) void;
 extern "c" fn broder_test_web_anchor_distance(Id, f64, f64) f64;
 fn testScroll(w: *Window, reference: Id, point: o.Point, delta: f64, precise: bool, modifiers: usize) !void {
@@ -4532,6 +4550,11 @@ fn testScroll(w: *Window, reference: Id, point: o.Point, delta: f64, precise: bo
     try std.testing.expectApproxEqAbs(point.x, location.x, 0.01);
     try std.testing.expectApproxEqAbs(point.y, location.y, 0.01);
     send(w.native, "sendEvent:", void, .{event});
+}
+fn testNativeWheel(web: Id, point: o.Point, delta: f64, precise: bool) void {
+    const event = broder_test_scroll_event(web, point.x, point.y, delta, precise, command);
+    defer o.release(event);
+    broder_web_zoom_event(web, event);
 }
 
 fn expectMagnification(web: Id, expected: f64) !void {
@@ -4549,6 +4572,98 @@ fn expectZoomAnchor(web: Id) !void {
         pump();
     }
     try std.testing.expectApproxEqAbs(@as(f64, 0), distance, 2);
+}
+
+fn expectZoomEventCount(web: Id, expression: []const u8, expected: isize) !void {
+    const deadline = model.now() + 3;
+    var count: isize = 0;
+    while (model.now() < deadline) {
+        const result = try testJavaScript(web, expression);
+        count = send(result, "integerValue", isize, .{});
+        o.release(result);
+        if (count >= expected) break;
+        pump();
+    }
+    try std.testing.expectEqual(expected, count);
+}
+
+test "WebKit canvas wheel and remapped pinch zoom belong to the page" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer if (!w.closed) closeWindow(w);
+        w.dismissPalette();
+        const web = w.web();
+        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(@embedFile("fixtures/canvas-wheel.html")), a.url("https://zoom.broder.test/canvas") });
+        const deadline = model.now() + 8;
+        while ((!eqText(send(web, "title", Id, .{}), "Canvas wheel fixture") or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+        try std.testing.expectEqualStrings("Canvas wheel fixture", o.text(send(web, "title", Id, .{})));
+        const wheel_ready = model.now() + 0.5;
+        while (model.now() < wheel_ready) pump();
+        try testScroll(w, web, .{ .x = 300, .y = 250 }, 2, false, command);
+        try expectZoomEventCount(web, "wheelEvents.length", 1);
+        const events = try testJavaScript(web, "JSON.stringify(wheelEvents)");
+        defer o.release(events);
+        try std.testing.expectEqualStrings("[[true,-80,\"canvas\",true,true,true]]", o.text(events));
+        try expectMagnification(web, 1);
+        o.release(try testJavaScript(web, "wheelEvents=[];true"));
+        for ([_]i64{ 1, 2, 2, 2, 4 }, 0..) |phase, index| {
+            const event = broder_test_trackpad_event(web, 300, 250, if (phase == 4) 0 else 2, command, phase, 0);
+            send(w.native, "sendEvent:", void, .{event});
+            o.release(event);
+            if (phase != 4) try expectZoomEventCount(web, "wheelEvents.length", @intCast(index + 1));
+        }
+        const trackpad_events = try testJavaScript(web, "JSON.stringify(wheelEvents)");
+        defer o.release(trackpad_events);
+        try std.testing.expectEqualStrings("[[true,-2,\"canvas\",true,true,true],[true,-2,\"canvas\",true,true,true],[true,-2,\"canvas\",true,true,true],[true,-2,\"canvas\",true,true,true]]", o.text(trackpad_events));
+        try expectMagnification(web, 1);
+        // Mac Mouse Fix's Command-wheel mapping arrives as native magnify
+        // events. Figma's Safari path cancels DOM gestures at document level.
+        // A wheel-only fixture never exercises this route.
+        o.release(try testJavaScript(web, "canvasZoom=1;true"));
+        broder_test_magnify(web, 300, 250, 0, 1);
+        try std.testing.expect(broder_web_zoom_is_pinching(web));
+        try expectZoomEventCount(web, "gestureEvents.length", 1);
+        broder_test_magnify(web, 300, 250, 0.2, 4);
+        try expectZoomEventCount(web, "gestureEvents.length", 2);
+        broder_test_magnify(web, -20, -20, 0, 8);
+        try std.testing.expect(!broder_web_zoom_is_pinching(web));
+        try expectZoomEventCount(web, "gestureEvents.length", 3);
+        const gesture_settled = model.now() + 0.5;
+        while (model.now() < gesture_settled) pump();
+        const gestures = try testJavaScript(web, "JSON.stringify(gestureEvents)");
+        defer o.release(gestures);
+        try std.testing.expectEqualStrings("[[\"gesturestart\",1,\"canvas\",true,true],[\"gesturechange\",1.2,\"canvas\",true,true],[\"gestureend\",1.2,\"canvas\",false,true]]", o.text(gestures));
+        const canvas_zoom = try testJavaScript(web, "canvasZoom");
+        defer o.release(canvas_zoom);
+        try std.testing.expectApproxEqAbs(@as(f64, 1.2), send(canvas_zoom, "doubleValue", f64, .{}), 0.000001);
+        try expectMagnification(web, 1);
+        try std.testing.expectEqual(@as(f64, 1), send(web, "pageZoom", f64, .{}));
+        const viewport_scale = try testJavaScript(web, "visualViewport.scale");
+        defer o.release(viewport_scale);
+        try std.testing.expectEqual(@as(f64, 1), send(viewport_scale, "doubleValue", f64, .{}));
+        try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM site_zoom", &.{}));
+        // Cancelling an in-progress page gesture must release native routing.
+        broder_test_magnify(web, 300, 250, 0, 1);
+        try expectZoomEventCount(web, "gestureEvents.length", 4);
+        broder_web_zoom_cancel(web);
+        try expectZoomEventCount(web, "gestureEvents.length", 5);
+        try std.testing.expect(!broder_web_zoom_is_pinching(web));
+        // A native wheel fallback may still be committing when a real pinch
+        // begins. It must not swallow the new page gesture.
+        testNativeWheel(web, .{ .x = 300, .y = 250 }, 2, true);
+        broder_test_magnify(web, 300, 250, 0, 1);
+        broder_test_magnify(web, 300, 250, 0.2, 4);
+        broder_test_magnify(web, 300, 250, 0, 8);
+        try expectZoomEventCount(web, "gestureEvents.length", 8);
+        const queued_gestures = try testJavaScript(web, "JSON.stringify(gestureEvents.slice(-3))");
+        defer o.release(queued_gestures);
+        try std.testing.expectEqualStrings("[[\"gesturestart\",1,\"canvas\",true,true],[\"gesturechange\",1.2,\"canvas\",true,true],[\"gestureend\",1.2,\"canvas\",false,true]]", o.text(queued_gestures));
+        try std.testing.expect(broder_test_desktop_isolated());
+    }
 }
 
 test "WebKit cursor anchored wheel zoom and routed pinch gestures" {
@@ -4569,6 +4684,23 @@ test "WebKit cursor anchored wheel zoom and routed pinch gestures" {
         o.release(try testJavaScript(web, "scrollTo(600,700); true"));
         try expectZoomAnchor(web);
         const point = o.Point{ .x = 300, .y = 250 };
+        o.release(try testJavaScript(web, "window.wheelEvents=[];window.pageWheel=e=>{wheelEvents.push([e.metaKey,e.deltaY,e.target.nodeName+':'+e.target.id]);e.preventDefault()};addEventListener('wheel',pageWheel,{passive:false});true"));
+        const wheel_ready = model.now() + 0.5;
+        while (model.now() < wheel_ready) pump();
+        try testScroll(w, web, point, 2, false, command);
+        const wheel_deadline = model.now() + 3;
+        while (model.now() < wheel_deadline) {
+            const count = try testJavaScript(web, "wheelEvents.length");
+            const seen = send(count, "integerValue", isize, .{});
+            o.release(count);
+            if (seen != 0) break;
+            pump();
+        }
+        const wheel_events = try testJavaScript(web, "JSON.stringify(wheelEvents)");
+        defer o.release(wheel_events);
+        try std.testing.expectEqualStrings("[[true,-80,\"DIV:anchor\"]]", o.text(wheel_events));
+        try expectMagnification(web, 1);
+        o.release(try testJavaScript(web, "removeEventListener('wheel',pageWheel);true"));
         broder_test_magnify(web, point.x, point.y, 0, 1);
         for (0..20) |_| pump();
         broder_test_magnify(web, point.x, point.y, 0.2, 4);
@@ -4578,38 +4710,39 @@ test "WebKit cursor anchored wheel zoom and routed pinch gestures" {
         try std.testing.expect(!broder_web_zoom_is_pinching(web));
         try expectMagnification(web, 1.2);
         try expectZoomAnchor(web);
-        try std.testing.expect(try testShortcut(w, "0", command, 29));
+        try testUnhandledZoomShortcut(w, "0", 29);
         try expectMagnification(web, 1);
         try w.store.db.exec("DELETE FROM site_zoom");
         o.release(try testJavaScript(web, "scrollTo(600,700); true"));
-        // Browser wheel zoom must stay native even on pages that cancel DOM
-        // gestures; otherwise every frame waits on the page's main thread.
-        o.release(try testJavaScript(web, "window.zoomGestureStarts=0; addEventListener('gesturestart', e => { zoomGestureStarts++; e.preventDefault(); }); true"));
+        // On a page with no scrollable content and no wheel handler, WebKit
+        // reports the wheel as unhandled and Broder applies native zoom.
+        o.release(try testJavaScript(web, "document.documentElement.style.overflow='hidden';document.body.style.overflow='hidden';true"));
+        const overflow_ready = model.now() + 0.5;
+        while (model.now() < overflow_ready) pump();
         try testScroll(w, web, point, 2, false, command);
         try expectMagnification(web, @exp(@as(f64, 0.2)));
-        try expectZoomAnchor(web);
-        try testScroll(w, web, point, -2, false, command);
+        try testUnhandledZoomShortcut(w, "0", 29);
         try expectMagnification(web, 1);
+        try w.store.db.exec("DELETE FROM site_zoom");
+        o.release(try testJavaScript(web, "document.documentElement.style.overflow='';document.body.style.overflow='';true"));
+        o.release(try testJavaScript(web, "scrollTo(600,700);true"));
         try expectZoomAnchor(web);
 
         // Pixel deltas must produce small continuous changes, including during a
         // burst that arrives before the web process has finished drawing.
-        for (0..10) |_| try testScroll(w, web, point, 2, true, command);
+        for (0..10) |_| testNativeWheel(web, point, 2, true);
         try expectMagnification(web, @exp(@as(f64, 0.1)));
         // A burst must be visible interactively, before waiting for the idle
         // commit. The native gesture owns the live scale in the meantime.
         try expectZoomAnchor(web);
         try std.testing.expectEqual(@as(f64, 1), send(web, "pageZoom", f64, .{}));
         try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM site_zoom", &.{}));
-        const gesture_starts = try testJavaScript(web, "zoomGestureStarts");
-        defer o.release(gesture_starts);
-        try std.testing.expectEqual(@as(isize, 0), send(gesture_starts, "integerValue", isize, .{}));
 
-        try testScroll(w, web, point, 1000, false, command);
+        testNativeWheel(web, point, 1000, false);
         try expectMagnification(web, 3);
-        try testScroll(w, web, point, -1000, false, command);
+        testNativeWheel(web, point, -1000, false);
         try expectMagnification(web, 1);
-        try testScroll(w, web, point, 2, false, command);
+        testNativeWheel(web, point, 2, false);
         try expectMagnification(web, @exp(@as(f64, 0.2)));
         // Window routing must leave the toolbar and palette alone, and ordinary
         // scrolling must never change the page's magnification.
@@ -4620,19 +4753,30 @@ test "WebKit cursor anchored wheel zoom and routed pinch gestures" {
         try testScroll(w, web, point, 2, false, command);
         try expectMagnification(web, @exp(@as(f64, 0.2)));
         w.dismissPalette();
+        o.release(try testJavaScript(web, "window.pageZoomKeys=0; window.pageZoomKey=e=>{if(e.metaKey && e.key==='='){pageZoomKeys++;e.preventDefault()}}; addEventListener('keydown',pageZoomKey); true"));
         try std.testing.expect(try testShortcut(w, "=", command, 24));
+        const key_count = try testJavaScript(web, "pageZoomKeys");
+        defer o.release(key_count);
+        try std.testing.expectEqual(@as(isize, 1), send(key_count, "integerValue", isize, .{}));
+        try std.testing.expectEqual(@as(f64, 1), send(web, "pageZoom", f64, .{}));
+        o.release(try testJavaScript(web, "removeEventListener('keydown',pageZoomKey); true"));
+        try testUnhandledZoomShortcut(w, "=", 24);
         try std.testing.expectApproxEqAbs(@as(f64, 1.1), send(web, "pageZoom", f64, .{}), 0.000001);
         try std.testing.expectApproxEqAbs(@as(f64, 1.1), try model.zoom(w.store.db, a.url("https://zoom.broder.test/other")), 0.000001);
-        try std.testing.expect(try testShortcut(w, "0", command, 29));
+        try testUnhandledZoomShortcut(w, "-", 27);
+        try std.testing.expectEqual(@as(f64, 1), send(web, "pageZoom", f64, .{}));
+        try testUnhandledZoomShortcut(w, "+", 24);
+        try std.testing.expectApproxEqAbs(@as(f64, 1.1), send(web, "pageZoom", f64, .{}), 0.000001);
+        try testUnhandledZoomShortcut(w, "0", 29);
         try expectMagnification(web, 1);
         try std.testing.expectEqual(@as(f64, 1), send(web, "pageZoom", f64, .{}));
         // Reset during setup, then immediately start another burst. Neither
         // the delayed geometry reply nor the previous commit may undo it.
-        try testScroll(w, web, point, 2, false, command);
-        try std.testing.expect(try testShortcut(w, "0", command, 29));
-        try testScroll(w, web, point, 2, false, command);
+        testNativeWheel(web, point, 2, false);
+        try testUnhandledZoomShortcut(w, "0", 29);
+        testNativeWheel(web, point, 2, false);
         try expectMagnification(web, @exp(@as(f64, 0.2)));
-        try std.testing.expect(try testShortcut(w, "0", command, 29));
+        try testUnhandledZoomShortcut(w, "0", 29);
         try expectMagnification(web, 1);
         const actual_scale = try testJavaScript(web, "visualViewport.scale");
         defer o.release(actual_scale);
@@ -5223,6 +5367,15 @@ fn testShortcut(w: *Window, chars: [*:0]const u8, modifiers: usize, code: u16) !
     const event = broder_test_key_event(w.native, chars, modifiers, code);
     defer o.release(event);
     return send(w.native, "performKeyEquivalent:", bool, .{event});
+}
+fn testUnhandledZoomShortcut(w: *Window, chars: [*:0]const u8, code: u16) !void {
+    const event = broder_test_key_event(w.native, chars, command, code);
+    defer o.release(event);
+    try std.testing.expect(send(w.native, "performKeyEquivalent:", bool, .{event}));
+    // WebKit's resend through NSApp is unavailable for hidden test windows.
+    // The second pass represents that resend after WebCore declines the key.
+    for (0..20) |_| pump();
+    try std.testing.expect(send(w.native, "performKeyEquivalent:", bool, .{event}));
 }
 extern "c" fn broder_evaluate(Id, Id, ?*anyopaque, *const fn (?*anyopaque, Id, Id) callconv(.c) void) void;
 const Evaluation = struct { done: bool = false, failed: bool = false, result: Id = null };

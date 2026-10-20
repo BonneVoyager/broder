@@ -1,0 +1,45 @@
+<!doctype html>
+<title>Canvas wheel fixture</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+  #editor { position: fixed; inset: 0; transform: translateZ(0); }
+  canvas { width: 100%; height: 100%; }
+</style>
+<div id="editor"><canvas id="canvas"></canvas></div>
+<script>
+  window.wheelEvents = [];
+  window.canvasZoom = 1;
+  window.gestureEvents = [];
+  // Figma has passive wheel observers (including capture on window and React
+  // roots), and cancels Ctrl/Command-wheel in a non-passive document listener.
+  window.addEventListener('wheel', () => {}, {capture: true, passive: true});
+  editor.addEventListener('wheel', () => {}, {capture: true, passive: true});
+  editor.addEventListener('wheel', () => {}, {passive: true});
+  document.addEventListener('wheel', event => {
+    if (event.ctrlKey || event.metaKey) event.preventDefault();
+  }, {passive: false});
+  document.addEventListener('wheel', event => {
+    if (event.target === canvas && (event.ctrlKey || event.metaKey))
+      canvasZoom *= Math.exp(-event.deltaY * 0.001);
+    wheelEvents.push([event.metaKey, event.deltaY, event.target.id,
+      event.cancelable, event.defaultPrevented, event.isTrusted]);
+  }, {passive: false});
+  // Figma's Safari path handles native magnification as DOM gestures. Mouse
+  // utilities can turn Command-wheel into this input before AppKit sees it.
+  document.addEventListener('gesturestart', event => {
+    event.preventDefault();
+    window.gestureBaseZoom = canvasZoom;
+    gestureEvents.push([event.type, +event.scale.toFixed(6), event.target.id,
+      event.defaultPrevented, event.isTrusted]);
+  });
+  document.addEventListener('gesturechange', event => {
+    event.preventDefault();
+    canvasZoom = gestureBaseZoom * event.scale;
+    gestureEvents.push([event.type, +event.scale.toFixed(6), event.target.id,
+      event.defaultPrevented, event.isTrusted]);
+  });
+  document.addEventListener('gestureend', event => {
+    gestureEvents.push([event.type, +event.scale.toFixed(6), event.target.id,
+      event.defaultPrevented, event.isTrusted]);
+  });
+</script>

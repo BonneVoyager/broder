@@ -30,22 +30,32 @@
 @interface BroderWebZoom : NSObject
 @property(weak) WKWebView *web;
 @property(strong) NSEvent *source;
+@property(strong) NSEvent *pinchSource;
+@property(strong) NSMutableArray<NSEvent *> *pendingPinch;
 @property(strong) NSTimer *timer;
 @property CGFloat target;
 @property CGFloat committedScale;
 @property CFTimeInterval deadline;
 @property BOOL started;
 @property BOOL committing;
-@property BOOL pinching;
 @property BOOL resetPending;
 @property NSUInteger generation;
 - (void)sendPhase:(NSEventPhase)phase amount:(CGFloat)amount source:(NSEvent *)source;
+- (void)forwardPinch:(NSEvent *)event;
 - (void)finish;
 - (void)waitForCommit;
 - (void)tick;
 @end
 
 @implementation BroderWebZoom
+- (void)forwardPinch:(NSEvent *)event {
+    // An active native wheel gesture would consume a pinch before WebCore sees
+    // it. Preserve the entire sequence until that gesture has committed.
+    if (self.committing) {
+        if (!self.pendingPinch) self.pendingPinch = [NSMutableArray new];
+        [self.pendingPinch addObject:event];
+    } else [self.web magnifyWithEvent:event];
+}
 - (void)sendPhase:(NSEventPhase)phase amount:(CGFloat)amount source:(NSEvent *)source {
     WKWebView *web = self.web;
     if (!source || !web) return;
@@ -81,18 +91,29 @@
             zoom.resetPending = NO;
             zoom.web.magnification = 1;
         }
+        NSArray<NSEvent *> *pendingPinch = zoom.pendingPinch;
+        zoom.pendingPinch = nil;
+        for (NSEvent *event in pendingPinch) [zoom forwardPinch:event];
         if (zoom.source) [zoom tick];
     }];
 }
 - (void)finish {
+    if (self.pinchSource) {
+        BroderMagnifyEvent *event = [[BroderMagnifyEvent alloc] _initWithCGEvent:self.pinchSource.CGEvent eventRef:NULL];
+        event.zoomLocation = self.pinchSource.locationInWindow;
+        event.zoomWindow = self.web.window;
+        event.zoomPhase = NSEventPhaseCancelled;
+        [self forwardPinch:event];
+        self.pinchSource = nil;
+    }
     if (self.started) {
         self.committedScale = self.web.magnification;
         self.committing = YES;
         NSUInteger generation = ++self.generation;
         NSEvent *ending = self.source;
         __weak BroderWebZoom *weak = self;
-        // Geometry setup may still be in flight when a pinch is cancelled or
-        // Actual Size is pressed. End after that reply so WebKit cannot lose
+        // Wheel-zoom geometry may still be in flight when the burst is cancelled
+        // or Actual Size is pressed. End after that reply so WebKit cannot lose
         // the end event and leave its native gesture active indefinitely.
         [self.web _doAfterNextPresentationUpdate:^{
             BroderWebZoom *zoom = weak;
@@ -102,7 +123,6 @@
         }];
     }
     self.started = NO;
-    self.pinching = NO;
     [self.timer invalidate];
     self.timer = nil;
     self.source = nil;
@@ -120,7 +140,7 @@
     CGFloat current = web.magnification;
     if (fabs(current - self.target) > 0.0000001)
         [self sendPhase:NSEventPhaseChanged amount:self.target / current - 1 source:self.source];
-    if (!self.pinching && CACurrentMediaTime() >= self.deadline && fabs(web.magnification - self.target) < 0.000001)
+    if (CACurrentMediaTime() >= self.deadline && fabs(web.magnification - self.target) < 0.000001)
         [self finish];
 }
 @end
@@ -136,6 +156,18 @@ static BroderWebZoom *controller(WKWebView *web) {
     return zoom;
 }
 
+static char forwardedZoomKey;
+bool broder_web_zoom_key_forwarded(void *eventValue) {
+    NSEvent *event = (__bridge NSEvent *)eventValue;
+    if (objc_getAssociatedObject(event, &forwardedZoomKey)) return true;
+    objc_setAssociatedObject(event, &forwardedZoomKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return false;
+}
+
+void broder_web_zoom_send_wheel(void *value, void *eventValue) {
+    [(__bridge WKWebView *)value scrollWheel:(__bridge NSEvent *)eventValue];
+}
+
 void broder_web_zoom_cancel(void *value) {
     [objc_getAssociatedObject((__bridge WKWebView *)value, &zoomKey) finish];
 }
@@ -145,6 +177,7 @@ void broder_web_zoom_discard(void *value) {
     zoom.generation += 1;
     zoom.committing = NO;
     zoom.resetPending = NO;
+    zoom.pendingPinch = nil;
 }
 void broder_web_zoom_reset(void *value) {
     WKWebView *web = (__bridge WKWebView *)value;
@@ -157,23 +190,35 @@ void broder_web_zoom_reset(void *value) {
 }
 bool broder_web_zoom_is_pinching(void *value) {
     BroderWebZoom *zoom = objc_getAssociatedObject((__bridge WKWebView *)value, &zoomKey);
-    return zoom.pinching;
+    return zoom.pinchSource != nil;
 }
 
 void broder_web_zoom_event(void *value, void *eventValue) {
     WKWebView *web = (__bridge WKWebView *)value;
     NSEvent *event = (__bridge NSEvent *)eventValue;
     BroderWebZoom *zoom = controller(web);
-    BOOL pinch = event.type == NSEventTypeMagnify;
-    BOOL ended = pinch && (event.phase & (NSEventPhaseEnded | NSEventPhaseCancelled));
-    CGFloat delta = pinch ? event.magnification : event.scrollingDeltaY;
-    if (!isfinite(delta)) return;
-    if (ended) {
-        zoom.pinching = NO;
-        zoom.deadline = CACurrentMediaTime();
-        return; // Preserve the last anchor if the cursor left the page.
+    if (event.type == NSEventTypeMagnify) {
+        if (!isfinite(event.magnification)) return;
+        if (event.phase & NSEventPhaseBegan) [zoom finish];
+        BOOL ended = event.phase & (NSEventPhaseEnded | NSEventPhaseCancelled);
+        if (ended && zoom.pinchSource) {
+            // Keep the last gesture anchor when the pointer leaves the view.
+            BroderMagnifyEvent *ending = [[BroderMagnifyEvent alloc] _initWithCGEvent:event.CGEvent eventRef:NULL];
+            ending.zoomLocation = zoom.pinchSource.locationInWindow;
+            ending.zoomWindow = web.window;
+            ending.zoomAmount = event.magnification;
+            ending.zoomPhase = event.phase;
+            event = ending;
+        }
+        zoom.pinchSource = ended ? nil : event;
+        // This includes Command-wheel remapped to a pinch by mouse utilities.
+        // WebKit must dispatch DOM gesture events before choosing native zoom.
+        [zoom forwardPinch:event];
+        return;
     }
-    if (!pinch && !delta) return;
+    CGFloat delta = event.scrollingDeltaY;
+    if (!isfinite(delta)) return;
+    if (!delta) return;
     BOOL beginning = !zoom.source;
     if (beginning) {
         zoom.target = zoom.resetPending ? 1 : zoom.committing ? zoom.committedScale : web.magnification;
@@ -181,8 +226,7 @@ void broder_web_zoom_event(void *value, void *eventValue) {
         [NSRunLoop.mainRunLoop addTimer:zoom.timer forMode:NSRunLoopCommonModes];
     }
     zoom.source = event;
-    zoom.pinching = pinch;
-    CGFloat factor = pinch ? fmax(0.01, 1 + delta) : exp(delta * (event.hasPreciseScrollingDeltas ? 0.005 : 0.1));
+    CGFloat factor = exp(delta * (event.hasPreciseScrollingDeltas ? 0.005 : 0.1));
     zoom.target = fmax(1, fmin(3, zoom.target * factor));
     zoom.deadline = CACurrentMediaTime() + 0.15;
     // The first tick is immediate; later events coalesce to at most 120 Hz.

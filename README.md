@@ -170,11 +170,14 @@ to inspect a page in WebKit's separate inspector window. The inspector's Open in
 New Window action opens resources in Broder, using the inspected page's browsing
 session.
 
-Pinch the trackpad to magnify around the gesture location, or hold **⌘** while
-scrolling a mouse wheel or trackpad to magnify around the pointer. Magnification
-ranges from 100% to 300% and stays local to the page. Ordinary scrolling still
-scrolls. **⌘+ / ⌘−** changes the saved website zoom; **⌘0** resets both website
-zoom and the current page's magnification.
+Trackpad pinches, **⌘**-scroll, and **⌘+ / ⌘−** go to the website first, so apps
+such as Figma can use their own zoom controls. This includes mouse utilities
+that turn **⌘**-scroll into pinch gestures. Unhandled pinches use WebKit's native
+magnification. If WebKit reports a wheel event unhandled,
+Broder magnifies around the pointer (100% to 300%). Unhandled **⌘+ / ⌘−** changes
+the saved website zoom. **⌘0** also goes to the website first; its fallback
+resets both website zoom and the current page's magnification. Ordinary
+scrolling still scrolls.
 
 ## Visit history and activity
 

@@ -474,6 +474,15 @@ double broder_test_web_anchor_distance(void *webValue, double x, double y) {
 - (NSWindow *)window { return self.testWindow; }
 - (NSInteger)windowNumber { return self.testWindow.windowNumber; }
 @end
+@interface BroderTestWheelEvent : NSEvent
+@property NSPoint testLocation;
+@property(weak) NSWindow *testWindow;
+@end
+@implementation BroderTestWheelEvent
+- (NSPoint)locationInWindow { return self.testLocation; }
+- (NSWindow *)window { return self.testWindow; }
+- (NSInteger)windowNumber { return self.testWindow.windowNumber; }
+@end
 void broder_test_magnify(void *referenceValue, double x, double y, double delta, NSUInteger phase) {
     NSView *reference = (__bridge NSView *)referenceValue;
     CGEventRef cg = CGEventCreate(NULL);
@@ -500,8 +509,10 @@ void *broder_test_scroll_event(void *referenceValue, double x, double y, double 
     CGEventSetFlags(cg, (CGEventFlags)modifiers);
     CGEventSetDoubleValueField(cg, kCGScrollWheelEventFixedPtDeltaAxis1, delta);
     if (precise) CGEventSetDoubleValueField(cg, kCGScrollWheelEventPointDeltaAxis1, delta);
-    NSEvent *event = [NSEvent eventWithCGEvent:cg];
+    BroderTestWheelEvent *event = [[BroderTestWheelEvent alloc] _initWithCGEvent:cg eventRef:NULL];
     CFRelease(cg);
+    event.testLocation = local;
+    event.testWindow = reference.window;
     return (__bridge_retained void *)event;
 }
 
@@ -510,6 +521,19 @@ void *broder_test_key_event(void *window, const char *characters, NSUInteger mod
     NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
         modifierFlags:modifiers timestamp:0 windowNumber:((__bridge NSWindow *)window).windowNumber
         context:nil characters:text charactersIgnoringModifiers:text isARepeat:NO keyCode:code];
+    return (__bridge_retained void *)event;
+}
+
+void *broder_test_trackpad_event(void *referenceValue, double x, double y, double delta,
+    NSUInteger modifiers, int64_t phase, int64_t momentum) {
+    BroderTestWheelEvent *source = (__bridge_transfer BroderTestWheelEvent *)broder_test_scroll_event(referenceValue, x, y, delta, true, modifiers);
+    CGEventRef cg = CGEventCreateCopy(source.CGEvent);
+    CGEventSetIntegerValueField(cg, kCGScrollWheelEventScrollPhase, phase);
+    CGEventSetIntegerValueField(cg, kCGScrollWheelEventMomentumPhase, momentum);
+    BroderTestWheelEvent *event = [[BroderTestWheelEvent alloc] _initWithCGEvent:cg eventRef:NULL];
+    CFRelease(cg);
+    event.testLocation = source.testLocation;
+    event.testWindow = source.testWindow;
     return (__bridge_retained void *)event;
 }
 

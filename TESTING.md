@@ -139,7 +139,20 @@ event resend to a hidden window depends on AppKit's window routing. This checks
 the beep-producing fallback path, without recording system audio.
 
 Zoom tests send process-local wheel events through the browser window, including
-detented mouse input and bursts of precise trackpad deltas. Real WebKit snapshots
+detented mouse input and bursts of precise trackpad deltas. The page receives
+Command-wheel and zoom keys first; tests cover page cancellation and native
+fallback, including wheel listeners registered on window and document.
+`canvas-wheel.html` models Figma's fixed canvas, passive wheel observers,
+non-passive document wheel cancellation, and Safari DOM gesture handlers.
+It covers detented wheels, phased trackpad scrolling, and native magnification
+sequences (including Command-wheel remapped by Mac Mouse Fix). The regression
+requires trusted start/change/end gestures, changed canvas zoom, unchanged
+browser magnification, viewport scale, and saved website zoom, in regular and
+private windows. It fails if magnification bypasses DOM gesture handling.
+It also verifies cancellation and a complete pinch arriving while native wheel
+zoom is still committing.
+Run it with `-Dtest-filter='canvas wheel'`.
+Real WebKit snapshots
 locate a colored page marker to verify that zooming in and out keeps the pointer's
 anchor within two points, including on a scrolled page. Checks cover zoom limits,
 toolbar/palette exclusion, ordinary scrolling, saved keyboard zoom, and ⌘0.
