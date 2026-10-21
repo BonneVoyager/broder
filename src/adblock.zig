@@ -4,6 +4,9 @@ const sql = @import("database.zig");
 const model = @import("store.zig");
 const a = @import("address.zig");
 const Id = o.Id;
+var owned_rule_key: u8 = 0;
+extern "c" fn objc_getAssociatedObject(Id, *const anyopaque) Id;
+extern "c" fn objc_setAssociatedObject(Id, *const anyopaque, Id, usize) void;
 const Callback = *const fn (?*anyopaque, Id, Id) callconv(.c) void;
 extern "c" fn broder_fetch(Id, ?*anyopaque, Callback) void;
 extern "c" fn broder_compile_rules(Id, Id, ?*anyopaque, Callback) void;
@@ -35,8 +38,13 @@ pub const Blocker = struct {
         return std.mem.eql(u8, o.text(self.db.setting("adblock.enabled") catch null), "1");
     }
     pub fn apply(self: *Blocker, controller: Id) void {
-        o.send(controller, "removeAllContentRuleLists", void, .{});
-        if (self.enabled() and self.list != null) o.send(controller, "addContentRuleList:", void, .{self.list});
+        const previous = objc_getAssociatedObject(controller, &owned_rule_key);
+        const next = if (self.enabled()) self.list else null;
+        if (previous == next) return;
+        // A website controller may also contain extension-owned rule lists.
+        if (previous != null) o.send(controller, "removeContentRuleList:", void, .{previous});
+        if (next != null) o.send(controller, "addContentRuleList:", void, .{next});
+        objc_setAssociatedObject(controller, &owned_rule_key, next, 1);
     }
     pub fn setEnabled(self: *Blocker, on: bool) !void {
         try self.db.setSetting("adblock.enabled", if (on) "1" else "0");

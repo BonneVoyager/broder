@@ -30,9 +30,10 @@ export class Element extends EventTarget {
 export class Document extends EventTarget {
   constructor(html) {
     super(); this.ids = new Map(); this.activeElement = null; this.visibilityState = 'visible';
-    for (const match of html.matchAll(/<([a-z]+)\b[^>]*\bid="([^"]+)"[^>]*>/g)) {
+    for (const match of html.matchAll(/<([a-z][a-z0-9]*)\b[^>]*\bid="([^"]+)"[^>]*>/g)) {
       const element = new Element(match[1], this);
       element.id = match[2]; element.hidden = /\bhidden\b/.test(match[0]);
+      for (const attribute of match[0].matchAll(/([a-z][a-z0-9-]*)="([^"]*)"/g)) element.setAttribute(attribute[1], attribute[2]);
       this.ids.set(match[2], element);
     }
   }

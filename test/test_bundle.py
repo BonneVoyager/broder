@@ -15,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGER = Path(sys.argv.pop(1)).resolve()
 INTERNAL_ASSETS = (
     'settings/index.html', 'settings/page.js', 'history/index.html',
-    'history/page.js', 'shared/client.js', 'shared/style.css',
+    'history/page.js', 'extensions/index.html', 'extensions/page.js',
+    'shared/client.js', 'shared/style.css',
 )
 
 

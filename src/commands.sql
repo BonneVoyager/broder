@@ -5,6 +5,7 @@ INSERT INTO commands(id, title, shortcut, symbol) VALUES
   ('history', 'Show History', '⌘Y', 'clock'),
   ('downloads', 'Show Downloads', '⌥⌘L', 'arrow.down.circle'),
   ('settings', 'Settings', '⌘,', 'gearshape'),
+  ('extensions', 'Extensions', '', 'puzzlepiece.extension'),
   ('reload', 'Reload Page', '⌘R', 'arrow.clockwise'),
   ('back', 'Go Back', '⌘[', 'chevron.left'),
   ('forward', 'Go Forward', '⌘]', 'chevron.right'),

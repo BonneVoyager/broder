@@ -41,9 +41,10 @@ pub fn chooseDirectory(web: o.Id, token: o.Id, initial: o.Id, completion: Direct
 fn asset(key: o.Id) callconv(.c) o.Id {
     const value = o.text(key);
     const entries = .{
-        .{ "settings/index.html", assets.settings_html }, .{ "settings/page.js", assets.settings_js },
-        .{ "history/index.html", assets.history_html },   .{ "history/page.js", assets.history_js },
-        .{ "shared/client.js", assets.client_js },        .{ "shared/style.css", assets.style_css },
+        .{ "settings/index.html", assets.settings_html },     .{ "settings/page.js", assets.settings_js },
+        .{ "history/index.html", assets.history_html },       .{ "history/page.js", assets.history_js },
+        .{ "extensions/index.html", assets.extensions_html }, .{ "extensions/page.js", assets.extensions_js },
+        .{ "shared/client.js", assets.client_js },            .{ "shared/style.css", assets.style_css },
     };
     inline for (entries) |entry| {
         if (@import("std").mem.eql(u8, value, entry[0])) return o.send(o.cls("NSData"), "dataWithBytes:length:", o.Id, .{ entry[1].ptr, entry[1].len });

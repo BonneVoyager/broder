@@ -55,7 +55,7 @@ static void *fixture(void *value) {
     NSString *key = (__bridge NSString *)value;
     NSString *source;
     if ([key hasSuffix:@"index.html"]) source = @"<!doctype html><html><head><meta charset='utf-8'><link rel='stylesheet' href='shared/style.css'></head><body><script>window.inlineExecuted=true;</script><script type='module' src='page.js'></script></body></html>";
-    else if ([key hasSuffix:@"page.js"]) source = @"import { marker } from './shared/client.js'; globalThis.moduleLoaded=marker; globalThis.changes=0; globalThis.__broderChanged=c=>{globalThis.change=c.kind;globalThis.changes++}; globalThis.initial=await window.webkit.messageHandlers.broder.postMessage({version:1,id:'initial',document:globalThis.__broderDocument,method:location.host==='settings'?'settings.get':'history.query',params:{}});";
+    else if ([key hasSuffix:@"page.js"]) source = @"import { marker } from './shared/client.js'; globalThis.moduleLoaded=marker; globalThis.changes=0; globalThis.__broderChanged=c=>{globalThis.change=c.kind;globalThis.changes++}; globalThis.initial=await window.webkit.messageHandlers.broder.postMessage({version:1,id:'initial',document:globalThis.__broderDocument,method:location.host==='settings'?'settings.get':location.host==='extensions'?'extensions.get':'history.query',params:{}});";
     else if ([key isEqual:@"shared/client.js"]) source = @"export const marker=42;";
     else source = @"body { color: rgb(12, 34, 56) }";
     return (__bridge void *)[source dataUsingEncoding:NSUTF8StringEncoding];
@@ -154,8 +154,12 @@ bool broder_test_internal_host(void) {
         REQUIRE([js(web,@"let r=await webkit.messageHandlers.broder.postMessage({version:1,id:'history-command',document:__broderDocument,method:'commands.execute',params:{command:'system.openPrivacy'}}); return r.error.code==='unknown_method';") boolValue], "History cannot execute Settings commands");
         REQUIRE(dispatches == beforeHistoryWrites, "History writes never reach native dispatch");
         NSUInteger beforeOther = dispatches;
-        other = CFBridgingRelease(broder_internal_create(NSMakeRect(0,0,300,200), NULL, (__bridge void *)@"broder://settings/", dispatch, fixture));
+        other = CFBridgingRelease(broder_internal_create(NSMakeRect(0,0,300,200), NULL, (__bridge void *)@"broder://extensions/", dispatch, fixture));
         REQUIRE(waitFor(^BOOL { return dispatches > beforeOther; }, 15), "second independent host loaded");
+        REQUIRE([js(other,@"let r=await webkit.messageHandlers.broder.postMessage({version:1,id:'extension-list',document:__broderDocument,method:'extensions.get',params:{}});return r.result?.ok===true;") boolValue], "Extensions method allowed on its own page");
+        REQUIRE([js(other,@"let r=await webkit.messageHandlers.broder.postMessage({version:1,id:'no-paste',document:__broderDocument,method:'extensions.prepare',params:{source:'https://example.com'}});return r.error.code==='unknown_method';") boolValue], "Extensions cannot submit arbitrary installation URLs");
+        REQUIRE([js(other,@"let r=await webkit.messageHandlers.broder.postMessage({version:1,id:'no-settings',document:__broderDocument,method:'settings.patch',params:{'zoom.default':2}});return r.error.code==='unknown_method';") boolValue], "Extensions page cannot mutate settings");
+        REQUIRE([js(web,@"let r=await webkit.messageHandlers.broder.postMessage({version:1,id:'no-install',document:__broderDocument,method:'extensions.install',params:{token:'arbitrary'}});return r.error.code==='unknown_method';") boolValue], "History cannot install extensions");
         REQUIRE(![js(other,@"return __broderDocument;") isEqual:js(web,@"return __broderDocument;")], "document nonces differ across hosts");
         REQUIRE(other.configuration.websiteDataStore != web.configuration.websiteDataStore && other.configuration.userContentController != web.configuration.userContentController, "independent host stores and handlers");
         holdRequests = YES;

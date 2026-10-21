@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Extensions — Broder</title>
+  <link rel="stylesheet" href="/shared/style.css">
+  <script type="module" src="/page.js"></script>
+</head>
+<body class="extensions-page">
+<main>
+  <header><h1>Extensions</h1><p id="scope" class="scope">Add features to your browser.</p></header>
+  <p class="secondary">Broder runs extensions through WebKit. Some Chrome extension features may not work.</p>
+  <p id="error" class="error notice" role="alert"></p>
+  <p id="status" class="secondary notice" role="status" aria-live="polite" aria-atomic="true">Loading extensions…</p>
+  <button id="retry" type="button" hidden>Try Again</button>
+  <section id="store" class="section" aria-labelledby="store-heading" hidden>
+    <h2 id="store-heading">Find Extensions</h2>
+    <p class="secondary">Open an extension in the Chrome Web Store, then choose Add to Broder in the browser toolbar. You can review its permissions before installing.</p>
+    <button id="browse-store" type="button">Browse Chrome Web Store</button>
+  </section>
+  <section id="review" class="section extension-review" aria-labelledby="review-heading" hidden>
+    <h2 id="review-heading" tabindex="-1">Review Extension</h2>
+    <div class="extension-heading"><img id="review-icon" class="extension-icon" alt="" hidden><div><h3 id="review-name"></h3><p id="review-version" class="hint"></p></div></div>
+    <p id="review-description" class="secondary"></p>
+    <h3 class="extension-subheading">Requested permissions</h3><ul id="review-permissions" class="extension-details"></ul>
+    <h3 class="extension-subheading">Website access</h3><ul id="review-origins" class="extension-details"></ul>
+    <div id="review-warnings-group" hidden><h3 class="extension-subheading">Compatibility notes</h3><ul id="review-warnings" class="extension-details"></ul></div>
+    <p class="hint">Install only extensions you trust. Broder grants supported permissions only. Website access is limited to regular HTTP(S) pages; private windows, internal pages and local files are excluded.</p>
+    <div class="actions"><button id="install" type="button">Install</button><button id="cancel" type="button">Cancel</button></div>
+  </section>
+  <section id="installed-section" aria-labelledby="installed-heading" hidden>
+    <h2 id="installed-heading" tabindex="-1">Installed Extensions</h2>
+    <p id="empty" class="secondary" hidden>No extensions installed.</p>
+    <div id="installed"></div>
+  </section>
+  <section id="logs" class="section" aria-labelledby="logs-heading" hidden>
+    <h2 id="logs-heading">Extension Logs</h2>
+    <p class="secondary">Installation and runtime diagnostics are saved to disk.</p>
+    <p id="log-path" class="extension-log-path hint"></p>
+    <button id="reveal-log" type="button" aria-label="Show extension manager log in Finder">Show in Finder</button>
+  </section>
+</main>
+</body>
+</html>

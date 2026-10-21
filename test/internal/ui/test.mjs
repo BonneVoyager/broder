@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createContext, SourceTextModule } from 'node:vm';
 import { Document } from './dom.mjs';
-import { settingsFixture, historyItem } from './fixtures.mjs';
+import { settingsFixture, historyItem, extensionFixture, extensionsFixture } from './fixtures.mjs';
 
 const root = new URL('../../../', import.meta.url);
 const asset = file => readFile(new URL(`resources/internal/${file}`, root), 'utf8');
@@ -275,4 +275,305 @@ test('native patch validation errors restore the saved control value and keep th
   assert.equal(control.value, '1');
   assert.equal(env.context.scrollY, 300);
   assert.equal(env.get('error').textContent, 'Zoom must be between 50% and 300%.');
+});
+
+test('extensions require explicit permission-review consent and open the store without accepting source input', async () => {
+  const data = extensionsFixture();
+  data.pending = { ...extensionFixture(), token: 'review-token' };
+  const messages = [];
+  const env = await environment('extensions', message => {
+    messages.push(message);
+    if (message.method === 'extensions.install') { data.items = [extensionFixture()]; data.pending = null; }
+    return reply(message, message.method === 'extensions.get' ? data : {});
+  });
+  assert.equal(env.get('review').hidden, false);
+  assert.equal(env.get('review-name').textContent, 'Reading Helper');
+  assert.deepEqual(env.get('review-permissions').children.map(child => child.textContent), ['storage', 'activeTab']);
+  assert.equal(messages.some(message => message.method === 'extensions.install' || message.method === 'extensions.setEnabled'), false);
+  env.get('install').click(); await tick();
+  const install = messages.find(message => message.method === 'extensions.install');
+  assert.deepEqual(JSON.parse(JSON.stringify(install.params)), { token: 'review-token' });
+  assert.equal(env.get('review').hidden, true);
+  assert.equal(env.get('installed').children.length, 1);
+  env.get('browse-store').click(); await tick();
+  assert.ok(messages.some(message => message.method === 'extensions.openStore'));
+  assert.equal(messages.some(message => message.method === 'extensions.prepare'), false);
+  assert.equal(env.get('source'), undefined);
+  env.events.dispatchEvent(new Event('pagehide')); await tick();
+});
+
+test('extensions render hostile package metadata literally and never load remote or SVG icons', async () => {
+  const data = extensionsFixture();
+  const item = extensionFixture();
+  item.name = '<img src=x onerror=alert(1)>';
+  item.description = '<script>alert(1)</script>';
+  item.icon = 'https://tracking.example/icon.png';
+  item.warnings = ['<svg onload=alert(1)>'];
+  data.items = [item];
+  data.pending = { ...item, token: 'hostile-review', icon: 'data:image/svg+xml;base64,PHN2Zz4=' };
+  const env = await environment('extensions', message => reply(message, message.method === 'extensions.get' ? data : {}));
+  assert.equal(env.get('review-name').textContent, item.name);
+  assert.equal(env.get('review-name').children.length, 0);
+  assert.equal(env.get('review-icon').hidden, true);
+  const card = env.get('installed').children[0];
+  assert.equal(card.children[0].children[0].hidden, true);
+  assert.equal(card.children[1].textContent, item.description);
+  assert.equal(card.children[1].children.length, 0);
+  assert.equal(card.children[2].children[0].textContent, item.warnings[0]);
+  env.events.dispatchEvent(new Event('pagehide')); await tick();
+});
+
+test('extensions cancel a review only explicitly without activating it', async () => {
+  const data = extensionsFixture();
+  data.pending = { ...extensionFixture(), token: 'cancel-me' };
+  const messages = [];
+  const env = await environment('extensions', message => {
+    messages.push(message);
+    if (message.method === 'extensions.cancel') data.pending = null;
+    return reply(message, message.method === 'extensions.get' ? data : {});
+  });
+  env.get('cancel').click(); await tick();
+  assert.equal(env.get('review').hidden, true);
+  assert.equal(env.get('status').textContent, 'Installation cancelled.');
+  data.pending = { ...extensionFixture(), token: 'close-me' };
+  env.context.__broderChanged({ kind: 'extensions' }); await tick();
+  env.events.dispatchEvent(new Event('pagehide')); await tick();
+  assert.deepEqual(messages.filter(message => message.method === 'extensions.cancel').map(message => message.params.token), ['cancel-me']);
+  assert.equal(messages.some(message => message.method === 'extensions.install'), false);
+});
+
+test('extensions show native install failures and keep the review available for cancellation', async () => {
+  const data = extensionsFixture();
+  data.pending = { ...extensionFixture(), token: 'failed-install' };
+  const env = await environment('extensions', message => message.method === 'extensions.install'
+    ? { id: message.id, error: { code: 'unsupported', message: 'This extension requires an unavailable API.' } }
+    : reply(message, message.method === 'extensions.get' ? data : {}));
+  env.get('install').click(); await tick();
+  assert.equal(env.get('error').textContent, 'This extension requires an unavailable API.');
+  assert.equal(env.get('review').hidden, false);
+  assert.equal(env.get('install').disabled, false);
+  assert.equal(env.get('cancel').disabled, false);
+  env.events.dispatchEvent(new Event('pagehide')); await tick();
+});
+
+test('private extension pages expose no installed metadata or activation controls', async () => {
+  const data = extensionsFixture();
+  data.private = true;
+  data.items = [extensionFixture()];
+  data.pending = { ...extensionFixture(), token: 'private-invalid' };
+  const messages = [];
+  const env = await environment('extensions', message => { messages.push(message); return reply(message, data); });
+  assert.match(env.get('scope').textContent, /disabled in private/);
+  assert.equal(env.get('store').hidden, true);
+  assert.equal(env.get('review').hidden, true);
+  assert.equal(env.get('installed').children.length, 0);
+  assert.equal(env.get('logs').hidden, true);
+  assert.equal(env.get('log-path').textContent, '');
+  assert.equal(env.get('reveal-log').disabled, true);
+  env.get('browse-store').click(); env.get('install').click(); env.get('reveal-log').click(); await tick();
+  assert.deepEqual(messages.map(message => message.method), ['extensions.get']);
+  env.events.dispatchEvent(new Event('pagehide')); await tick();
+});
+
+test('extension controls send stable IDs and keep focused cards during live refresh', async () => {
+  const data = extensionsFixture();
+  data.items = [extensionFixture()];
+  const messages = [];
+  const env = await environment('extensions', message => {
+    messages.push(message);
+    if (message.method === 'extensions.setEnabled') data.items[0].enabled = message.params.enabled;
+    if (message.method === 'extensions.remove') data.items = [];
+    return reply(message, message.method === 'extensions.get' ? data : {});
+  });
+  const card = env.get('installed').children[0];
+  const controls = card.children[5];
+  const enabled = controls.children[0].children[0];
+  const [options, remove] = controls.children[1].children;
+  options.focus(); env.context.scrollTo(0, 300);
+  env.context.__broderChanged({ kind: 'extensions' }); await tick();
+  assert.equal(env.document.activeElement, options);
+  assert.equal(env.context.scrollY, 300);
+  assert.equal(env.get('installed').children[0], card);
+  enabled.checked = false; enabled.dispatchEvent(new Event('change')); await tick();
+  assert.equal(enabled.checked, false);
+  options.click(); await tick();
+  remove.click(); await tick();
+  const actions = messages.filter(message => message.method !== 'extensions.get');
+  assert.deepEqual(actions.map(message => message.method), ['extensions.setEnabled', 'extensions.options', 'extensions.remove']);
+  for (const action of actions) assert.equal(action.params.id, extensionFixture().id);
+  assert.equal(env.get('installed').children.length, 0);
+  env.events.dispatchEvent(new Event('pagehide')); await tick();
+});
+
+test('extensions ignore superseded snapshots and expose native preparation errors', async () => {
+  const calls = [];
+  const env = await environment('extensions', message => new Promise(resolve => calls.push({ message, resolve })));
+  env.context.__broderChanged({ kind: 'extensions' });
+  calls[1].resolve({ id: calls[1].message.id, result: { ...extensionsFixture(), installError: 'The store package could not be downloaded.' } });
+  await tick();
+  calls[0].resolve({ id: calls[0].message.id, result: { ...extensionsFixture(), pending: { ...extensionFixture(), token: 'stale' } } });
+  await tick();
+  assert.equal(env.get('review').hidden, true);
+  assert.equal(env.get('error').textContent, 'The store package could not be downloaded.');
+  env.events.dispatchEvent(new Event('pagehide')); await tick();
+});
+
+test('extensions without a native bridge fail clearly and reveal no management controls', async () => {
+  const env = await environment('extensions');
+  assert.match(env.get('error').textContent, /inside Broder/);
+  assert.equal(env.get('store').hidden, true);
+  assert.equal(env.get('review').hidden, true);
+  assert.equal(env.get('installed-section').hidden, true);
+  assert.equal(env.get('retry').hidden, false);
+  env.events.dispatchEvent(new Event('pagehide')); await tick();
+});
+
+test('closing and restoring one Extensions page preserves another page shared review', async () => {
+  const data = extensionsFixture();
+  data.pending = { ...extensionFixture(), token: 'shared-review' };
+  const messages = [];
+  const handler = message => {
+    messages.push(message);
+    if (message.method === 'extensions.install') { data.items = [extensionFixture()]; data.pending = null; }
+    return reply(message, message.method === 'extensions.get' ? data : {});
+  };
+  const first = await environment('extensions', handler);
+  const second = await environment('extensions', handler);
+  first.events.dispatchEvent(new Event('pagehide')); await tick();
+  assert.equal(messages.some(message => message.method === 'extensions.cancel'), false);
+  assert.equal(second.get('review').hidden, false);
+  assert.equal(second.get('install').disabled, false);
+  data.pending = { ...data.pending, description: 'Updated review metadata.' };
+  first.events.dispatchEvent(new Event('pageshow')); await tick();
+  assert.equal(first.get('review-description').textContent, 'Updated review metadata.');
+  assert.equal(first.get('review').hidden, false);
+  first.events.dispatchEvent(new Event('pagehide')); await tick();
+  second.get('install').click(); await tick();
+  assert.equal(messages.find(message => message.method === 'extensions.install').params.token, 'shared-review');
+  assert.equal(messages.some(message => message.method === 'extensions.cancel'), false);
+  first.events.dispatchEvent(new Event('pageshow')); await tick();
+  assert.equal(first.get('review').hidden, true);
+  assert.equal(first.get('installed').children.length, 1);
+  first.events.dispatchEvent(new Event('pagehide'));
+  second.events.dispatchEvent(new Event('pagehide')); await tick();
+});
+
+test('extension logs display literal paths and reveal only native identifiers, never displayed paths', async () => {
+  const data = extensionsFixture();
+  data.logPath = '/tmp/<img src=x onerror=alert(1)>/manager.log';
+  data.items = [extensionFixture()];
+  data.items[0].logPath = '/tmp/<script>alert(1)</script>/extension.log';
+  const messages = [];
+  const env = await environment('extensions', message => {
+    messages.push(message);
+    return reply(message, message.method === 'extensions.get' ? data : {});
+  });
+  const card = env.get('installed').children[0];
+  const [, path, reveal] = card.children[7].children;
+  assert.equal(env.get('logs').hidden, false);
+  assert.equal(env.get('log-path').textContent, data.logPath);
+  assert.equal(env.get('log-path').children.length, 0);
+  assert.equal(path.textContent, data.items[0].logPath);
+  assert.equal(path.children.length, 0);
+  env.get('log-path').textContent = '/private/spoofed-manager.log';
+  env.get('reveal-log').click(); await tick();
+  path.textContent = '/private/spoofed-extension.log';
+  reveal.click(); await tick();
+  assert.deepEqual(messages.filter(message => message.method === 'extensions.revealLog')
+    .map(message => JSON.parse(JSON.stringify(message.params))), [{}, { id: data.items[0].id }]);
+  reveal.focus(); env.context.scrollTo(0, 300);
+  data.items[0].logPath = '/tmp/new-extension.log';
+  data.items[0].error = 'Worker failed: <script>alert(1)</script>';
+  env.context.__broderChanged({ kind: 'extensions' }); await tick();
+  assert.equal(path.textContent, data.items[0].logPath);
+  assert.equal(env.document.activeElement, reveal);
+  assert.equal(env.context.scrollY, 300);
+  assert.equal(card.children[3].textContent, data.items[0].error);
+  assert.equal(card.children[3].children.length, 0);
+  assert.equal(card.children[3].getAttribute('role'), 'status');
+  env.events.dispatchEvent(new Event('pagehide')); await tick();
+});
+
+test('extension logs handle unavailable paths and Finder failures without stale disabled controls', async () => {
+  const data = extensionsFixture();
+  data.logPath = null;
+  data.items = [{ ...extensionFixture(), logPath: null }];
+  const messages = [];
+  const env = await environment('extensions', message => {
+    messages.push(message);
+    return message.method === 'extensions.revealLog'
+      ? { id: message.id, error: { code: 'failed', message: 'The log file could not be shown in Finder.' } }
+      : reply(message, data);
+  });
+  const [, path, reveal] = env.get('installed').children[0].children[7].children;
+  assert.equal(env.get('log-path').textContent, 'Log file is unavailable.');
+  assert.equal(path.textContent, 'Log file is unavailable.');
+  assert.equal(env.get('reveal-log').disabled, true);
+  assert.equal(reveal.disabled, true);
+  env.get('reveal-log').click(); reveal.click(); await tick();
+  assert.deepEqual(messages.map(message => message.method), ['extensions.get']);
+  data.logPath = '/tmp/manager.log';
+  data.items[0].logPath = '/tmp/extension.log';
+  env.context.__broderChanged({ kind: 'extensions' }); await tick();
+  env.get('reveal-log').click(); await tick();
+  assert.equal(env.get('error').textContent, 'The log file could not be shown in Finder.');
+  assert.equal(env.get('error').getAttribute('role'), 'alert');
+  assert.equal(env.get('reveal-log').disabled, false);
+  assert.equal(reveal.disabled, false);
+  env.events.dispatchEvent(new Event('pagehide')); await tick();
+});
+
+test('re-enabling an extension shows restart pending, disables Options and allows cancellation', async () => {
+  const data = extensionsFixture();
+  data.items = [{ ...extensionFixture(), enabled: false, active: false }];
+  const messages = [];
+  const env = await environment('extensions', message => {
+    messages.push(message);
+    if (message.method === 'extensions.setEnabled') {
+      data.items[0].enabled = message.params.enabled;
+      data.items[0].restartRequired = message.params.enabled;
+    }
+    return reply(message, message.method === 'extensions.get' ? data : {});
+  });
+  const card = env.get('installed').children[0];
+  const [enabled, state] = card.children[5].children[0].children;
+  const [options, remove] = card.children[5].children[1].children;
+  const restart = card.children[6];
+  assert.equal(restart.hidden, true);
+  enabled.focus(); enabled.checked = true; enabled.dispatchEvent(new Event('change')); await tick();
+  assert.equal(enabled.checked, true);
+  assert.equal(state.textContent, 'Enabled after restart');
+  assert.equal(restart.hidden, false);
+  assert.match(restart.textContent, /Restart Broder to enable/);
+  assert.equal(restart.getAttribute('role'), 'status');
+  assert.equal(enabled.getAttribute('aria-describedby'), restart.id);
+  assert.equal(options.disabled, true);
+  assert.equal(remove.disabled, false);
+  assert.equal(env.document.activeElement, enabled);
+  options.click(); await tick();
+  assert.equal(messages.some(message => message.method === 'extensions.options'), false);
+  env.context.__broderChanged({ kind: 'extensions' }); await tick();
+  assert.equal(enabled.checked, true);
+  assert.equal(restart.hidden, false);
+  enabled.checked = false; enabled.dispatchEvent(new Event('change')); await tick();
+  assert.equal(state.textContent, 'Disabled');
+  assert.equal(restart.hidden, true);
+  assert.deepEqual(messages.filter(message => message.method === 'extensions.setEnabled').map(message => message.params.enabled), [true, false]);
+  env.events.dispatchEvent(new Event('pagehide')); await tick();
+});
+
+test('extension manager offers no quota bypass even when an older snapshot contains it', async () => {
+  const data = extensionsFixture();
+  data.items = [{ ...extensionFixture(), storageQuotaUnlimited: true }];
+  const messages = [];
+  const env = await environment('extensions', message => {
+    messages.push(message);
+    return reply(message, message.method === 'extensions.get' ? data : {});
+  });
+  const card = env.get('installed').children[0];
+  assert.doesNotMatch(card.textContent, /Unlimited local storage|Removes the local storage size limit/);
+  const descendants = node => [node, ...node.children.flatMap(descendants)];
+  assert.equal(descendants(card).filter(node => node.tagName === 'INPUT').length, 1); // Only enable/disable.
+  assert.equal(messages.some(message => message.method === 'extensions.setStorageQuotaUnlimited'), false);
+  env.events.dispatchEvent(new Event('pagehide')); await tick();
 });

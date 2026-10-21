@@ -16,6 +16,7 @@ const internal_bridge = @import("internal_bridge.zig");
 const settings_service = @import("settings_service.zig");
 const settings_commands = @import("settings_commands.zig");
 const history_service = @import("history_service.zig");
+const extensions_bridge = @import("extensions_bridge.zig");
 const j = @import("internal_json.zig");
 var icon_cache = favicons.Cache{ .changed = iconsChanged };
 const a = @import("address.zig");
@@ -31,6 +32,21 @@ const file_types = @import("file_types.zig");
 const passkeys = @import("passkeys.zig");
 var blocker: ?adblock.Blocker = null;
 var download_manager: ?downloads.Manager = null;
+var extension_manager: Id = null;
+const ExtensionReply = *const fn (Id, Id, Id, Id) callconv(.c) void;
+extern "c" fn broder_extensions_create(Id, Id, *const fn () callconv(.c) void, *const fn (c_int, Id, Id, Id) callconv(.c) Id) Id;
+extern "c" fn broder_extensions_destroy(Id) void;
+extern "c" fn broder_extensions_controller(Id) Id;
+extern "c" fn broder_extensions_sync(Id, Id) void;
+extern "c" fn broder_extensions_toolbar(Id, Id) Id;
+extern "c" fn broder_extensions_toolbar_width(Id, Id) f64;
+extern "c" fn broder_extensions_sidebar(Id, Id) Id;
+extern "c" fn broder_extensions_sidebar_width(Id, Id) f64;
+extern "c" fn broder_extensions_tab_menu(Id, Id) Id;
+extern "c" fn broder_extensions_allows_subframe(Id, Id, Id) bool;
+extern "c" fn objc_setAssociatedObject(Id, *const anyopaque, Id, usize) void;
+var proposed_menu_owner_key: u8 = 0;
+extern "c" fn broder_extensions_request(Id, Id, Id, Id, ExtensionReply) void;
 extern "c" fn broder_tab_drag_bind(Id, Id, Id, Id, Id) void;
 extern "c" fn broder_tab_drag_indicator(Id, f64, bool) void;
 extern "c" fn broder_permission(Id, isize) void;
@@ -89,7 +105,7 @@ const content_radius: f64 = 10;
 fn contentFrame(size: o.Size) o.Rect {
     return o.rect(content_inset, content_top, @max(0, size.width - content_inset * 2), @max(0, size.height - content_top - content_inset));
 }
-const Action = enum(isize) { new_tab, new_window, new_private_window, address, palette, close_tab, close_window, close_others, reopen, reopen_tab, reopen_window, back, forward, reload, reload_origin, stop, history, downloads, settings, find, find_next, find_previous, zoom_in, zoom_out, zoom_reset, next_tab, previous_tab, inspector, profile, quit };
+const Action = enum(isize) { new_tab, new_window, new_private_window, address, palette, close_tab, close_window, close_others, reopen, reopen_tab, reopen_window, back, forward, reload, reload_origin, stop, history, downloads, settings, extensions, find, find_next, find_previous, zoom_in, zoom_out, zoom_reset, next_tab, previous_tab, inspector, profile, quit };
 fn privateColor(lightness: f64) Id {
     return send(o.cls("NSColor"), "colorWithSRGBRed:green:blue:alpha:", Id, .{ lightness * 1.15, lightness * 0.72, lightness * 1.65, @as(f64, 1) });
 }
@@ -176,6 +192,7 @@ const Window = struct {
     mode: Mode = .regular,
     session: ?*browser_session.Session = null,
     private_badge: Id = null,
+    extension_toolbar: Id = null,
     ui_scope: ui.Scope,
     native: Id,
     root: Id,
@@ -258,6 +275,8 @@ const Window = struct {
     fn configureWeb(self: *Window, config: Id) void {
         std.debug.assert(!self.closed);
         web_host.configure(config, if (self.session) |session| session.website_data else null, if (blocker) |*b| b else null);
+        // Explicitly clear inherited controllers in private popup configurations.
+        send(config, "setWebExtensionController:", void, .{if (self.mode == .regular and extension_manager != null) broder_extensions_controller(extension_manager) else @as(Id, null)});
     }
     fn createWebView(self: *Window, tab: *Tab, config: Id) void {
         std.debug.assert(tab.web == null and tab.kind == .web);
@@ -380,6 +399,7 @@ const Window = struct {
                 if (t.kind == .downloads) try self.renderNative(t.kind) else if (self.showingStartPage()) self.renderEmpty();
             }
         }
+        syncExtensions();
         self.layout();
         if (self.showingStartPage()) {
             if (self.input == null) try self.presentPalette(false);
@@ -448,6 +468,7 @@ const Window = struct {
                 tab.cell = tab_cell.Cell.init(&self.ui_scope, v(self.strip_tabs), self, tabCallback, tabCloseCallback, tab.kind.symbol());
                 tab.cell.?.opening = self.rendered_tab_count != 0;
                 const menu = o.new("NSMenu");
+                send(menu, "setDelegate:", void, .{delegate});
                 _ = menuItem(menu, "Close Tab", "closeTabItem:", "", 0, @intCast(i));
                 _ = menuItem(menu, "Close Other Tabs", "closeOthersItem:", "", 0, @intCast(i));
                 _ = menuItem(menu, "Move to New Window", "moveTabItem:", "", 0, @intCast(i));
@@ -544,9 +565,23 @@ const Window = struct {
             native_ui.frame(self.private_badge, o.rect(label_x, (40 - label_size.height) / 2, label_size.width, label_size.height));
             strip_right = label_x - margin;
         }
+        if (self.extension_toolbar != null and extension_manager != null) {
+            const width = @min(@max(0, strip_right - 200), broder_extensions_toolbar_width(extension_manager, self.native));
+            native_ui.frame(self.extension_toolbar, o.rect(strip_right - width, 0, width, 40));
+            strip_right -= width;
+        }
         native_ui.frame(self.strip, o.rect(82, 0, @max(0, strip_right - 82), 40));
         self.layoutTabs();
-        native_ui.frame(self.content, contentFrame(size));
+        var page_frame = contentFrame(size);
+        if (self.mode == .regular and extension_manager != null) {
+            if (broder_extensions_sidebar(extension_manager, self.native)) |sidebar| {
+                const width = @min(broder_extensions_sidebar_width(extension_manager, self.native), @max(0, page_frame.size.width - 240));
+                if (send(sidebar, "superview", Id, .{}) != self.root) native_ui.add(self.root, sidebar);
+                native_ui.frame(sidebar, o.rect(page_frame.origin.x + page_frame.size.width - width, page_frame.origin.y, width, page_frame.size.height));
+                page_frame.size.width = @max(0, page_frame.size.width - width - content_inset);
+            }
+        }
+        native_ui.frame(self.content, page_frame);
         const start_page = self.showingStartPage();
         const background = if (start_page) native_ui.color("clearColor") else self.contentBackground();
         native_ui.background(self.content, background, if (start_page) 0 else content_radius);
@@ -787,7 +822,11 @@ const Window = struct {
         if (r.address) |address| {
             const url = a.url(o.text(address));
             if (internal_pages.classify(a.absolute(url))) |page| {
-                try perform(self, if (page == .settings) .settings else .history);
+                try perform(self, switch (page) {
+                    .settings => .settings,
+                    .history => .history,
+                    .extensions => .extensions,
+                });
                 return;
             }
             if (modifiers & command != 0) {
@@ -810,7 +849,7 @@ const Window = struct {
             const action = o.retain(r.action);
             defer o.release(action);
             if (!self.palette_embedded) self.dismissPalette();
-            inline for (.{ .{ "newTab", Action.new_tab }, .{ "newWindow", Action.new_window }, .{ "newPrivateWindow", Action.new_private_window }, .{ "history", Action.history }, .{ "downloads", Action.downloads }, .{ "settings", Action.settings }, .{ "reload", Action.reload }, .{ "back", Action.back }, .{ "forward", Action.forward }, .{ "reopen", Action.reopen }, .{ "reopenTab", Action.reopen_tab }, .{ "reopenWindow", Action.reopen_window }, .{ "find", Action.find }, .{ "inspector", Action.inspector }, .{ "quit", Action.quit } }) |entry| {
+            inline for (.{ .{ "newTab", Action.new_tab }, .{ "newWindow", Action.new_window }, .{ "newPrivateWindow", Action.new_private_window }, .{ "history", Action.history }, .{ "downloads", Action.downloads }, .{ "settings", Action.settings }, .{ "extensions", Action.extensions }, .{ "reload", Action.reload }, .{ "back", Action.back }, .{ "forward", Action.forward }, .{ "reopen", Action.reopen }, .{ "reopenTab", Action.reopen_tab }, .{ "reopenWindow", Action.reopen_window }, .{ "find", Action.find }, .{ "inspector", Action.inspector }, .{ "quit", Action.quit } }) |entry| {
                 if (eqText(action, entry[0])) {
                     try perform(self, entry[1]);
                     return;
@@ -977,10 +1016,113 @@ const Window = struct {
         if (self.file_panel) |panel| broder_open_panel_cancel(panel.session);
     }
 };
+fn stopExtensions() void {
+    const manager = extension_manager;
+    extension_manager = null;
+    if (manager != null) broder_extensions_destroy(manager);
+}
+fn extensionReply(token: Id, result: Id, code: Id, message: Id) callconv(.c) void {
+    defer o.release(token);
+    if (!internal_bridge.valid(token)) return;
+    if (code != null) internal_bridge.reject(token, o.text(code), o.text(message)) else internal_bridge.reply(token, result);
+}
+fn extensionsChanged() callconv(.c) void {
+    notifyInternal(.extensions, null);
+    for (windows.items) |w| if (!w.closed) w.layout();
+}
+fn extensionVisible(tab: *Tab) bool {
+    if (tab.kind != .web) return false;
+    const text = o.text(tab.url);
+    if (text.len == 0 or std.mem.eql(u8, text, "about:blank") or std.mem.startsWith(u8, text, "about:blank#")) return true;
+    const scheme = o.text(send(a.url(text), "scheme", Id, .{}));
+    return std.ascii.eqlIgnoreCase(scheme, "http") or std.ascii.eqlIgnoreCase(scheme, "https");
+}
+fn syncExtensions() void {
+    if (extension_manager == null) return;
+    const window_snapshot = j.array();
+    const key = send(application, "keyWindow", Id, .{});
+    for (windows.items) |w| {
+        if (w.closed or w.mode == .private) continue;
+        const item = j.object();
+        j.set(item, "id", w.store.window);
+        j.set(item, "native", w.native);
+        j.set(item, "focused", j.boolean(w.native == key));
+        j.set(item, "selected", if (w.selected()) |tab| if (extensionVisible(tab)) tab.id else null else null);
+        const tabs = j.array();
+        for (w.tabs.items) |tab| {
+            if (!extensionVisible(tab)) continue;
+            const entry = j.object();
+            j.set(entry, "id", tab.id);
+            j.set(entry, "web", tab.web);
+            j.set(entry, "url", tab.url);
+            j.set(entry, "title", tab.title);
+            j.add(tabs, entry);
+        }
+        j.set(item, "tabs", tabs);
+        j.add(window_snapshot, item);
+    }
+    broder_extensions_sync(extension_manager, window_snapshot);
+}
+fn extensionNavigate(op: c_int, native: Id, tab_id: Id, url: Id) callconv(.c) Id {
+    return performExtensionNavigation(op, native, tab_id, url) catch |err| {
+        report(err);
+        return null;
+    };
+}
+fn performExtensionNavigation(op: c_int, native: Id, tab_id: Id, url: Id) !Id {
+    const owner = forNative(native);
+    if (owner) |w| if (w.closed or w.mode != .regular) return error.NotAvailable;
+    if (op == 5) {
+        const w = owner orelse return error.NotAvailable;
+        try perform(w, .extensions);
+        return w.web();
+    }
+    if (op == 0 or op == 1 or op == 4 or op == 6) {
+        // Never confer internal-page, filesystem or external-application access.
+        const scheme = o.text(send(url, "scheme", Id, .{}));
+        const absolute = a.absolute(url);
+        const blank = std.mem.eql(u8, absolute, "about:blank") or std.mem.startsWith(u8, absolute, "about:blank#");
+        if (!std.ascii.eqlIgnoreCase(scheme, "https") and !std.ascii.eqlIgnoreCase(scheme, "http") and !blank) return error.InvalidParameters;
+    }
+    if (op == 4) {
+        const w = try makeWindow(null, url);
+        syncExtensions();
+        return w.native;
+    }
+    const w = owner orelse return error.NotAvailable;
+    if (op == 1 or op == 6) {
+        const id = try w.store.add(.web, url, op == 1);
+        try w.sync();
+        for (w.tabs.items) |tab| if (eq(tab.id, id)) return tab.web;
+        return error.NotAvailable;
+    }
+    const tab = for (w.tabs.items) |candidate| {
+        if (eq(candidate.id, tab_id) and extensionVisible(candidate)) break candidate;
+    } else return error.NotAvailable;
+    switch (op) {
+        0 => try load(w, tab, url),
+        2 => {
+            try w.store.select(tab.id);
+            try w.sync();
+        },
+        3 => {
+            if (w.tabs.items.len == 1) send(w.native, "performClose:", void, .{@as(Id, null)}) else {
+                try w.store.close(tab.id);
+                try w.sync();
+            }
+            syncExtensions();
+            return native;
+        },
+        else => return error.InvalidParameters,
+    }
+    syncExtensions();
+    return tab.web orelse tab.id;
+}
 fn pageForKind(kind: model.Kind) ?internal_pages.Page {
     return switch (kind) {
         .settings => .settings,
         .history => .history,
+        .extensions => .extensions,
         else => null,
     };
 }
@@ -1045,6 +1187,31 @@ fn dispatchInternal(web: Id, method: []const u8, params: Id, token: Id) !void {
     const found = forWeb(web) orelse return error.NotAvailable;
     const w = found.window;
     const page = pageForKind(found.tab.kind) orelse return error.NotAvailable;
+    if (page == .extensions) {
+        const request = try extensions_bridge.parse(method, params);
+        if (w.mode == .private) {
+            if (request != .get) return error.NotAvailable;
+            const result = j.object();
+            j.set(result, "private", j.boolean(true));
+            j.set(result, "items", j.array());
+            j.set(result, "busy", j.boolean(false));
+            j.set(result, "pending", j.nullValue());
+            j.set(result, "installError", str(""));
+            j.set(result, "logPath", j.nullValue());
+            internal_bridge.reply(token, result);
+            return;
+        }
+        if (request == .openStore) {
+            _ = try w.store.add(.web, a.url("https://chromewebstore.google.com/"), true);
+            try w.sync();
+            internal_bridge.reply(token, j.object());
+            return;
+        }
+        if (extension_manager == null) return error.NotAvailable;
+        _ = o.retain(token);
+        broder_extensions_request(extension_manager, str(method), params, token, extensionReply);
+        return;
+    }
     if (page == .history) {
         if (std.mem.eql(u8, method, "history.query")) {
             internal_bridge.reply(token, try history_service.query(w.store.db, params, w.mode == .private));
@@ -1294,6 +1461,10 @@ fn makeWindowModeAt(existing: Id, url: Id, create_initial: bool, mode: Window.Mo
     };
     if (is_private) {
         w.private_badge = ui.native.id(ui.label(v(root), .{ .text = "Private", .font_size = 12, .alignment = .center }));
+    } else if (extension_manager != null) {
+        w.extension_toolbar = broder_extensions_toolbar(extension_manager, native);
+        native_ui.add(root, w.extension_toolbar);
+        o.release(w.extension_toolbar); // root view owns its lifetime
     }
     try windows.ensureUnusedCapacity(alloc, 1);
     if (try w.store.count() == 0 and create_initial) {
@@ -1371,10 +1542,11 @@ fn perform(w: *Window, action: Action) !void {
             }
         },
         .stop => send(w.web(), "stopLoading", void, .{}),
-        .history, .downloads, .settings => {
+        .history, .downloads, .settings, .extensions => {
             _ = try w.store.native(switch (action) {
                 .history => .history,
                 .downloads => .downloads,
+                .extensions => .extensions,
                 else => .settings,
             });
             w.dismissPalette();
@@ -1439,6 +1611,30 @@ fn menuItem(menu: Id, title: []const u8, action: ?[*:0]const u8, key: []const u8
     return item;
 }
 
+fn extensionTabMenu(_: Id, _: o.Sel, menu: Id) callconv(.c) void {
+    var index = send(menu, "numberOfItems", usize, .{});
+    while (index > 0) {
+        index -= 1;
+        const item = send(menu, "itemAtIndex:", Id, .{index});
+        if (eqText(send(item, "identifier", Id, .{}), "BroderExtensionMenu")) send(menu, "removeItemAtIndex:", void, .{index});
+    }
+    if (extension_manager == null) return;
+    for (windows.items) |w| {
+        if (w.closed or w.mode != .regular) continue;
+        for (w.tabs.items) |tab| {
+            const cell = tab.cell orelse continue;
+            if (send(ui.native.id(cell.button), "menu", Id, .{}) != menu or !extensionVisible(tab)) continue;
+            const extensions = broder_extensions_tab_menu(extension_manager, tab.id) orelse return;
+            defer o.release(extensions);
+            if (send(extensions, "numberOfItems", usize, .{}) == 0) return;
+            const item = menuItem(menu, "Extensions", null, "", 0, 0);
+            send(item, "setIdentifier:", void, .{str("BroderExtensionMenu")});
+            send(item, "setSubmenu:", void, .{extensions});
+            return;
+        }
+    }
+}
+
 fn contextHit(element: Id) Id {
     if (!send(element, "respondsToSelector:", bool, .{o.sel("hitTestResult")})) return null;
     return send(element, "hitTestResult", Id, .{});
@@ -1498,6 +1694,23 @@ fn contextMenu(_: Id, _: o.Sel, web: Id, proposed: Id, element: Id, _: Id, compl
         const window = menuItem(menu, "Open Link in New Window", "openLinkWindow:", "", 0, 0);
         send(window, "setRepresentedObject:", void, .{context});
         addMediaURLItem(menu, hit);
+        // WebKit owns extension actions and their hit-test context. Preserve
+        // its proposed items (including extension submenus) on links as well.
+        if (send(proposed, "numberOfItems", usize, .{}) > 0) {
+            // Some native menu targets are weak; keep their original menu alive
+            // while copied items are displayed in Broder's link menu.
+            objc_setAssociatedObject(menu, &proposed_menu_owner_key, proposed, 1);
+            send(menu, "addItem:", void, .{send(o.cls("NSMenuItem"), "separatorItem", Id, .{})});
+            const items = send(send(proposed, "itemArray", Id, .{}), "copy", Id, .{});
+            defer o.release(items);
+            for (0..send(items, "count", usize, .{})) |i| {
+                const item = send(items, "objectAtIndex:", Id, .{i});
+                if (isNavigationItem(item) or eqText(send(item, "identifier", Id, .{}), "WKMenuItemIdentifierOpenLinkInNewWindow")) continue;
+                const item_copy = send(item, "copy", Id, .{});
+                send(menu, "addItem:", void, .{item_copy});
+                o.release(item_copy);
+            }
+        }
         broder_context_menu_done(completion, menu);
         return;
     }
@@ -1590,7 +1803,7 @@ fn installMenu() void {
     const main = o.new("NSMenu");
     defer o.release(main);
     const groups = .{
-        .{ "Broder", .{ .{ "Settings…", ",", command, Action.settings }, .{ "Quit Broder", "q", command, Action.quit } } },
+        .{ "Broder", .{ .{ "Settings…", ",", command, Action.settings }, .{ "Extensions…", "", @as(usize, 0), Action.extensions }, .{ "Quit Broder", "q", command, Action.quit } } },
         .{ "File", .{ .{ "New Tab", "t", command, Action.new_tab }, .{ "New Window", "n", command, Action.new_window }, .{ "New Private Window", "n", command | shift, Action.new_private_window }, .{ "Close Tab", "w", command, Action.close_tab }, .{ "Close Window", "w", command | shift, Action.close_window }, .{ "Close Other Tabs", "w", command | option, Action.close_others }, .{ "Reopen Last Closed", "t", command | shift, Action.reopen }, .{ "Reopen Closed Tab", "", @as(usize, 0), Action.reopen_tab }, .{ "Reopen Closed Window", "", @as(usize, 0), Action.reopen_window } } },
         .{ "View", .{ .{ "Command Palette", "k", command, Action.palette }, .{ "Open Location…", "l", command, Action.address }, .{ "Reload", "r", command, Action.reload }, .{ "Reload from Origin", "r", command | option, Action.reload_origin }, .{ "Stop Loading", ".", command, Action.stop }, .{ "Actual Size", "0", command, Action.zoom_reset }, .{ "Zoom In", "+", command, Action.zoom_in }, .{ "Zoom Out", "-", command, Action.zoom_out } } },
         .{ "History", .{ .{ "Back", "[", command, Action.back }, .{ "Forward", "]", command, Action.forward }, .{ "History", "y", command, Action.history }, .{ "Downloads", "l", command | option, Action.downloads } } },
@@ -2532,6 +2745,10 @@ fn webChanged(_: ?*anyopaque, web: Id, changes: c_uint) callconv(.c) void {
     // Loading also changes on cancellation and failed provisional navigation.
     if (changes & (1 | 4) != 0) found.window.updateTabMetadata(found.tab);
     if (changes & 2 != 0 and !webFullscreen(web)) found.window.attach() catch |e| report(e);
+    if (found.tab.kind == .web) {
+        syncExtensions();
+        found.window.layout();
+    }
 }
 fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
@@ -2541,6 +2758,13 @@ fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(.c) 
     const url = send(send(action, "request", Id, .{}), "URL", Id, .{});
     if (eqText(send(url, "scheme", Id, .{}), "broder")) {
         broder_policy(handler, 0);
+        return;
+    }
+    if (eqText(send(url, "scheme", Id, .{}), "webkit-extension")) {
+        const frame = send(action, "targetFrame", Id, .{});
+        const allowed = found.window.mode == .regular and extension_manager != null and frame != null and
+            !send(frame, "isMainFrame", bool, .{}) and broder_extensions_allows_subframe(extension_manager, web, url);
+        broder_policy(handler, if (allowed) 3 else 0);
         return;
     }
     const flags = send(action, "modifierFlags", usize, .{});
@@ -2733,7 +2957,11 @@ fn stopActivity() void {
     o.release(activity_session);
     activity_session = null;
 }
+fn extensionFocusChanged(_: Id, _: o.Sel, _: Id) callconv(.c) void {
+    syncExtensions();
+}
 fn activated(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
+    syncExtensions();
     const w = forNative(send(notification, "object", Id, .{})) orelse return;
     w.attach() catch |e| report(e);
 }
@@ -2763,6 +2991,7 @@ fn closeWindow(w: *Window) void {
     w.palette_rows = null;
     for (w.tabs.items) |tab| endTabActivity(w, tab, if (terminating) .quit else .close);
     w.closed = true;
+    syncExtensions();
     for (w.tabs.items) |tab| tab.deinit();
     w.tabs.clearRetainingCapacity();
     if (!terminating) {
@@ -2782,6 +3011,7 @@ fn shouldTerminate(_: Id, _: o.Sel, _: Id) callconv(.c) usize {
     if (activity_tracker) |*tracker| tracker.pause(.quit, activityClock()) catch |e| report(e);
     stopActivity();
     terminating = true;
+    stopExtensions();
     return 1;
 }
 fn reopened(_: Id, _: o.Sel, _: Id, _: bool) callconv(.c) bool {
@@ -2831,6 +3061,9 @@ fn start() !void {
     const path = send(directory, "stringByAppendingPathComponent:", Id, .{str("Broder.sqlite")});
     const z = std.mem.span(send(path, "UTF8String", [*:0]const u8, .{}));
     database = try sql.Database.open(z);
+    const profile_url = send(o.cls("NSURL"), "fileURLWithPath:isDirectory:", Id, .{ directory, true });
+    extension_manager = broder_extensions_create(profile_url, send(o.cls("WKWebsiteDataStore"), "defaultDataStore", Id, .{}), extensionsChanged, extensionNavigate);
+    if (extension_manager == null) return error.ExtensionRuntimeUnavailable;
     startActivity();
     installMenu();
     const db = database.?;
@@ -2886,6 +3119,8 @@ pub fn register() void {
     o.objc_registerClassPair(web);
     const d = o.objc_allocateClassPair(o.cls("NSObject"), "BroderDelegate", 0);
     o.method(d, "windowDidBecomeKey:", &activated, "v@:@");
+    o.method(d, "windowDidResignKey:", &extensionFocusChanged, "v@:@");
+    o.method(d, "menuNeedsUpdate:", &extensionTabMenu, "v@:@");
     o.method(d, "webView:didCommitNavigation:", &didCommit, "v@:@@");
     o.method(d, "webView:didFailProvisionalNavigation:withError:", &didFailNavigation, "v@:@@@");
     o.method(d, "webView:didFailNavigation:withError:", &didFailNavigation, "v@:@@@");
@@ -2940,6 +3175,7 @@ fn prepareTestApplication() !void {
 }
 fn finishTestApplication() void {
     stopActivity();
+    stopExtensions();
     send(o.cls("NSObject"), "cancelPreviousPerformRequestsWithTarget:", void, .{delegate});
     icon_cache.deinit();
     terminating = true;
@@ -5164,9 +5400,16 @@ fn testWebMenus(w: *Window) !void {
     try std.testing.expect(send(inspect, "action", o.Sel, .{}) == o.sel("inspectElement:"));
     try std.testing.expect(send(inspect, "representedObject", Id, .{}) == clicked_node);
 
+    const duplicate_window = menuItem(proposed, "Neues Fenster", null, "", 0, 0);
+    send(duplicate_window, "setIdentifier:", void, .{str("WKMenuItemIdentifierOpenLinkInNewWindow")});
     const link = broder_test_context_menu(web, proposed, a.url("about:blank#clicked-link"), false);
     defer o.release(link);
-    try std.testing.expectEqual(@as(usize, 2), send(link, "numberOfItems", usize, .{}));
+    try std.testing.expect(send(link, "numberOfItems", usize, .{}) >= 5);
+    const link_inspect = send(link, "itemWithTitle:", Id, .{str("Inspect Element")});
+    try std.testing.expect(link_inspect != null and send(link_inspect, "target", Id, .{}) == web);
+    try std.testing.expect(send(link_inspect, "representedObject", Id, .{}) == clicked_node);
+    try std.testing.expect(send(link, "itemWithTitle:", Id, .{str("Neues Fenster")}) == null);
+    send(proposed, "removeItem:", void, .{duplicate_window});
     try std.testing.expectEqualStrings("Open Link in New Tab", o.text(send(send(link, "itemAtIndex:", Id, .{@as(usize, 0)}), "title", Id, .{})));
     try std.testing.expectEqualStrings("Open Link in New Window", o.text(send(send(link, "itemAtIndex:", Id, .{@as(usize, 1)}), "title", Id, .{})));
     try std.testing.expect(!send(link, "allowsContextMenuPlugIns", bool, .{}));
@@ -7186,4 +7429,105 @@ test "internal pages preserve session scope tab identity restore and website iso
     try std.testing.expectEqual(@as(i64, 8), try database.?.scalar("PRAGMA user_version", &.{}));
     _ = website;
     try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "internal pages extensions runtime stays outside private sessions and privileged pages" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    const files = try TestFiles.init();
+    defer files.deinit();
+    defer finishTestApplication();
+    const data_store = send(o.cls("WKWebsiteDataStore"), "nonPersistentDataStore", Id, .{});
+    extension_manager = broder_extensions_create(files.directory, data_store, extensionsChanged, extensionNavigate);
+    try std.testing.expect(extension_manager != null);
+    const regular = try makeWindow(null, a.url("about:blank"));
+    const website = regular.web();
+    const website_id = regular.selected().?.id;
+    try testWaitScript(website, "document.readyState === 'complete'");
+    try std.testing.expect(send(send(website, "configuration", Id, .{}), "webExtensionController", Id, .{}) == broder_extensions_controller(extension_manager));
+    try std.testing.expect(regular.extension_toolbar != null);
+    const private = try makeWindowMode(null, a.url("about:blank"), true, .private, null);
+    try std.testing.expect(private.extension_toolbar == null);
+    try std.testing.expect(send(send(private.web(), "configuration", Id, .{}), "webExtensionController", Id, .{}) == null);
+    // Reused configurations must not carry a regular extension controller into private popups.
+    const config = o.new("WKWebViewConfiguration");
+    defer o.release(config);
+    send(config, "setWebExtensionController:", void, .{broder_extensions_controller(extension_manager)});
+    private.configureWeb(config);
+    try std.testing.expect(send(config, "webExtensionController", Id, .{}) == null);
+    try perform(regular, .extensions);
+    const management = regular.web();
+    try std.testing.expect(send(send(management, "configuration", Id, .{}), "webExtensionController", Id, .{}) == null);
+    const extension_snapshot = try testInternalRequest(management, "extensions.get", "{}");
+    defer o.release(extension_snapshot);
+    try std.testing.expect(!try j.boolValue(j.get(extension_snapshot, "private")));
+    try std.testing.expectEqual(@as(usize, 0), send(j.get(extension_snapshot, "items"), "count", usize, .{}));
+    try perform(private, .extensions);
+    const private_snapshot = try testInternalRequest(private.web(), "extensions.get", "{}");
+    defer o.release(private_snapshot);
+    try std.testing.expect(try j.boolValue(j.get(private_snapshot, "private")));
+    try std.testing.expectEqual(@as(usize, 0), send(j.get(private_snapshot, "items"), "count", usize, .{}));
+    try std.testing.expectError(error.InvalidParameters, performExtensionNavigation(0, regular.native, website_id, a.url("broder://settings/")));
+    try std.testing.expectError(error.InvalidParameters, performExtensionNavigation(1, regular.native, null, a.url("file:///etc/hosts")));
+    try std.testing.expectError(error.NotAvailable, performExtensionNavigation(1, private.native, null, a.url("https://example.test/")));
+    try std.testing.expectError(error.NotAvailable, performExtensionNavigation(2, regular.native, regular.selected().?.id, null));
+    // Native blank tabs have stable IDs before they allocate a WebView.
+    const blank_id = o.retain(try regular.store.add(.web, null, false));
+    defer o.release(blank_id);
+    try regular.sync();
+    try std.testing.expect(try performExtensionNavigation(2, regular.native, blank_id, null) != null);
+    try std.testing.expect(regular.selected().?.web == null);
+    try std.testing.expect(try performExtensionNavigation(0, regular.native, blank_id, a.url("about:blank")) != null);
+    try std.testing.expect(regular.selected().?.web != null);
+    const background = try performExtensionNavigation(6, regular.native, null, a.url("about:blank#background"));
+    try std.testing.expect(background != null);
+    try std.testing.expect(eq(regular.selected().?.id, blank_id));
+    try std.testing.expect(send(send(background, "configuration", Id, .{}), "webExtensionController", Id, .{}) == broder_extensions_controller(extension_manager));
+    const FramePolicy = struct {
+        extern "c" fn broder_test_frame_policy(Id, Id, bool) isize;
+    };
+    const extension_resource = a.url("webkit-extension://abcdefghijklmnopabcdefghijklmnop/popup.html");
+    try std.testing.expectEqual(@as(isize, 0), FramePolicy.broder_test_frame_policy(background, extension_resource, true));
+    try std.testing.expectEqual(@as(isize, 0), FramePolicy.broder_test_frame_policy(background, extension_resource, false));
+    try std.testing.expect(try performExtensionNavigation(3, regular.native, blank_id, null) != null);
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "internal pages native blocker updates preserve extension owned content rules" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const own_db = try sql.Database.openEphemeral();
+    defer own_db.deinit();
+    const foreign_db = try sql.Database.openEphemeral();
+    defer foreign_db.deinit();
+    var own = adblock.Blocker{ .db = own_db };
+    defer own.deinit();
+    var foreign = adblock.Blocker{ .db = foreign_db };
+    defer foreign.deinit();
+    const own_rules = str("[{\"trigger\":{\"url-filter\":\".*\"},\"action\":{\"type\":\"css-display-none\",\"selector\":\".own\"}}]");
+    const foreign_rules = str("[{\"trigger\":{\"url-filter\":\".*\"},\"action\":{\"type\":\"css-display-none\",\"selector\":\".foreign\"}}]");
+    try own.install(send(own_rules, "dataUsingEncoding:", Id, .{@as(usize, 4)}));
+    try foreign.install(send(foreign_rules, "dataUsingEncoding:", Id, .{@as(usize, 4)}));
+    const deadline = model.now() + 10;
+    while ((own.updating or foreign.updating) and model.now() < deadline) pump();
+    try std.testing.expect(own.list != null and foreign.list != null);
+    const Cleanup = struct {
+        extern "c" fn broder_remove_rules(Id) void;
+    };
+    defer Cleanup.broder_remove_rules(own_db.setting("adblock.identifier") catch null);
+    defer Cleanup.broder_remove_rules(foreign_db.setting("adblock.identifier") catch null);
+    const w = try makeWindow(null, a.url("about:blank"));
+    const web = w.web();
+    const controller = send(send(web, "configuration", Id, .{}), "userContentController", Id, .{});
+    send(controller, "addContentRuleList:", void, .{foreign.list});
+    own.apply(controller);
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<html><body><div class='own'>Own</div><div class='foreign'>Foreign</div></body></html>"), a.url("https://rules.fixture.test/first") });
+    try testWaitScript(web, "!!document.querySelector('.own') && getComputedStyle(document.querySelector('.own')).display === 'none' && getComputedStyle(document.querySelector('.foreign')).display === 'none'");
+    try own.setEnabled(false);
+    own.apply(controller);
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<html><body><div class='own'>Own</div><div class='foreign'>Foreign</div><div id='second'></div></body></html>"), a.url("https://rules.fixture.test/second") });
+    try testWaitScript(web, "!!document.getElementById('second') && getComputedStyle(document.querySelector('.own')).display !== 'none' && getComputedStyle(document.querySelector('.foreign')).display === 'none'");
 }

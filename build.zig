@@ -89,9 +89,16 @@ pub fn build(b: *std.Build) void {
     b.step("test-ui", "Run internal-page UI and bridge-client tests").dependOn(&ui_checks.step);
     const extension_checks = b.addSystemCommand(&.{ "python3", "test/extensions/run.py" });
     extension_checks.setCwd(b.path("."));
-    b.step("test-extensions", "Run development WebExtension compatibility probes").dependOn(&extension_checks.step);
+    const extension_step = b.step("test-extensions", "Run WebExtension package, runtime, and compatibility checks");
+    extension_step.dependOn(&extension_checks.step);
+    for ([_][]const u8{ "test/extensions/package_tests.py", "test/extensions/run-runtime.py" }) |runner| {
+        const checks = b.addSystemCommand(&.{ "python3", runner });
+        checks.setCwd(b.path("."));
+        extension_step.dependOn(&checks.step);
+        test_step.dependOn(&checks.step);
+    }
     const lanes = .{
-        .{ "test-services", "Run internal page service and route tests", &.{ "internal history", "settings mutations", "internal routes" } },
+        .{ "test-services", "Run internal page service and route tests", &.{ "internal history", "settings mutations", "internal routes", "extension requests" } },
         .{ "test-internal", "Run actual WebKit internal page integration tests", &.{ "internal host", "internal pages" } },
     };
     inline for (lanes) |lane| {
@@ -142,6 +149,9 @@ fn nativeModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     m.linkSystemLibrary("objc", .{});
     m.linkSystemLibrary("sqlite3", .{});
     m.addAnonymousImport("internal_assets", .{ .root_source_file = b.path("resources/internal/assets.zig") });
+    m.addCSourceFile(.{ .file = b.path("src/extensions_runtime.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+    m.addCSourceFile(.{ .file = b.path("src/extension_diagnostics.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+    m.addCSourceFile(.{ .file = b.path("src/extension_package.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/internal_pages_native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/blocks.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/geolocation.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
@@ -180,7 +190,7 @@ fn addBundle(b: *std.Build, app: *std.Build.Step.Compile) Bundle {
     _ = files.addCopyFile(b.path("resources/Info.plist"), "Contents/Info.plist");
     _ = files.addCopyFile(b.path("resources/AppIcon.icns"), "Contents/Resources/AppIcon.icns");
     _ = files.addCopyFile(b.path("src/unicode/LICENSE.txt"), "Contents/Resources/Unicode-LICENSE.txt");
-    for ([_][]const u8{ "settings/index.html", "settings/page.js", "history/index.html", "history/page.js", "shared/client.js", "shared/style.css" }) |asset| {
+    for ([_][]const u8{ "settings/index.html", "settings/page.js", "history/index.html", "history/page.js", "extensions/index.html", "extensions/page.js", "shared/client.js", "shared/style.css" }) |asset| {
         _ = files.addCopyFile(b.path(b.fmt("resources/internal/{s}", .{asset})), b.fmt("Contents/Resources/internal/{s}", .{asset}));
     }
     _ = files.add("Contents/PkgInfo", "APPL????");

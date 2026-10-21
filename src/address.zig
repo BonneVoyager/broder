@@ -36,7 +36,7 @@ pub fn interpret(input: []const u8) ?Destination {
 }
 
 fn navigation(text: []const u8, trimmed: Id, whitespace: Id) Id {
-    inline for (.{ "settings", "history" }) |page| {
+    inline for (.{ "settings", "history", "extensions" }) |page| {
         if (std.mem.eql(u8, text, "broder://" ++ page) or std.mem.eql(u8, text, "broder://" ++ page ++ "/")) return url("broder://" ++ page ++ "/");
     }
     if (std.ascii.eqlIgnoreCase(text, "about:blank")) return url("about:blank");
@@ -259,6 +259,7 @@ test "trusted address input canonicalizes only known internal pages" {
     defer o.release(pool);
     try std.testing.expectEqualStrings("broder://settings/", absolute(resolve("broder://settings")));
     try std.testing.expectEqualStrings("broder://history/", absolute(resolve("broder://history/")));
+    try std.testing.expectEqualStrings("broder://extensions/", absolute(resolve("broder://extensions")));
     for ([_][]const u8{ "broder://settings/evil", "broder://user@settings/", "broder://settings.evil/", "broder://settings/?profile=regular" }) |input|
         try std.testing.expectEqual(.search, interpret(input).?.kind);
 }

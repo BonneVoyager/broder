@@ -61,3 +61,17 @@ time { font-size: 12px; color: var(--secondary); white-space: nowrap; padding-to
   .history-item { flex-direction: column; gap: 5px; }
 }
 @media (prefers-reduced-motion: no-preference) { button { transition: border-color .1s; } }
+.extensions-page { overflow-anchor: none; }
+.extensions-page #status { display: block; min-height: 1.5em; }
+.extension-heading { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.extension-heading > div { min-width: 0; }
+.extension-icon { width: 40px; height: 40px; object-fit: contain; flex-shrink: 0; }
+.extension-card > p, .extension-review > p { overflow-wrap: anywhere; }
+.extension-subheading { margin-top: 18px; }
+.extension-details { padding-left: 21px; overflow-wrap: anywhere; }
+.extension-card details { margin: 12px 0; }
+.extension-card summary { cursor: pointer; }
+.extension-review { border-color: var(--accent); }
+.extension-review .actions { margin-top: 16px; flex-wrap: wrap; }
+.extension-logs { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 14px; }
+.extension-log-path { overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }

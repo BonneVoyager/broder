@@ -33,7 +33,8 @@ presentation, so tests can verify foreground routing without skipping that path.
 ## Internal pages and service checks
 
 The aggregate `zig build test` runs native tests, frontend UI tests, UI API compile
-checks and installer regressions. Focused lanes use the same native registry with
+checks, installer regressions, extension package checks and the production
+extension runtime fixture. Focused lanes use the same native registry with
 selected test-name filters, or run the frontend suite directly:
 
 ```sh
@@ -43,13 +44,17 @@ zig build test-ui --summary all
 zig build test-extensions -Doptimize=debug --summary all
 ```
 
-`test-services` selects history, settings mutation and internal-route tests.
-`test-internal` selects host and application internal-page tests. `test-ui` runs
-only the Node frontend suite. `test-extensions` is an explicit compatibility
-prototype, excluded from the aggregate test command.
+`test-services` selects history, settings mutation, internal-route and extension
+request tests. `test-internal` selects host and application internal-page tests.
+`test-ui` runs only the Node frontend suite. `test-extensions` runs
+`test/extensions/package_tests.py`, `test/extensions/run-runtime.py` and the
+original exploratory `test/extensions/run.py`. Only that exploratory runner is
+excluded from the aggregate command; its unresolved CSS probe is documented in
+the compatibility report.
 
 For a narrower native check, use `-Dtest-filter`. The aggregate command still
-runs frontend, API and installer checks alongside the matching native tests:
+runs frontend, API, installer and extension package/runtime checks alongside
+the matching native tests:
 
 ```sh
 zig build test -Doptimize=debug -Dtest-filter='internal history' --summary all
@@ -72,20 +77,142 @@ settings updates, history pagination and stale search replies. Node.js 22 or new
 is sufficient; no npm install is needed.
 
 The browser uses embedded assets with no development server. Signed bundles also
-contain the six HTML/CSS/JavaScript assets in `Contents/Resources/internal`, sealed
+contain the eight HTML/CSS/JavaScript assets in `Contents/Resources/internal`, sealed
 before publication. Installer tests exercise asset-only updates and reject a
 changed asset in an already signed artifact. These checks test the packaging tool;
 they do not by themselves prove build-cache invalidation or real desktop usability.
 
-For a visible app smoke test, check keyboard navigation and VoiceOver on both
-pages; changing settings across related windows; private labels and profile-folder
-restrictions; long history searches and Load More; native-folder-picker
-cancellation; tab moves, close/reopen and restart restoration. Hidden tests do not
-verify VoiceOver or system-dialog interaction.
+For a visible app smoke test, check keyboard navigation and VoiceOver on all
+internal pages; changing settings across related windows; private labels and
+profile-folder restrictions; long history searches and Load More; native-folder-
+picker cancellation; tab moves, close/reopen and restart restoration. For
+extensions, check the Chrome Web Store → native Add to Broder → permissions review
+flow, toolbar popup placement/focus, website context-menu actions, options,
+management and log-file Finder actions, and absence of
+extension actions on private/internal/local-file pages. Hidden tests do not
+verify VoiceOver, visible popup placement or system-dialog interaction.
 
-Extension fixtures are development tests, separate from production extension
-support. Their measured results and limitations are recorded in
-[docs/extensions-compatibility.md](docs/extensions-compatibility.md).
+Extension package tests exercise signed CRX3 parsing, publisher/identity checks,
+archive validation and permission filtering using generated fixtures. The
+production runtime fixture installs original local test assets in a temporary
+profile and checks consent tokens, content/background messaging, toolbar actions,
+options, reviewed context-menu permissions and create/update/click/remove behavior,
+isolation, disable/enable and registry reload. Diagnostic checks cover redaction,
+rotation, file permissions, unsafe file rejection, error notifications and restart
+persistence. Frontend checks cover literal log paths, ID-only Finder requests,
+unavailable paths, private hiding and pending re-enable/cancellation states. The
+re-enable checkbox reflects the persisted request while Options remains disabled
+until restart activates the context. Persistent lifecycle tests preserve an
+install counter and sentinel through normal fresh-controller startup. If startup
+reaches four seconds, the runtime refuses existing-context restoration, preserves
+the pending enabled state and reports a restart/retry error. This prevents loading
+outside the engine's five-second restoration window.
+It does not download a third-party package
+during the aggregate test.
+
+Opt-in live-store smokes download the current Dark Reader or Are.na package into
+a temporary isolated profile, verify it and install after the test's explicit
+consent step. Dark Reader checks styles and popup execution; Are.na checks its
+context menu, toolbar action and embedded overlay iframe shell without signing in:
+
+```sh
+python3 test/extensions/run-runtime.py --store
+python3 test/extensions/run-runtime.py --arena
+```
+
+These network-dependent smokes are excluded from the aggregate and `test-extensions`
+commands. Exact tested versions, results and limits are recorded in
+[docs/extensions-compatibility.md](docs/extensions-compatibility.md). The separate
+visible Are.na check saved one Example Domain block in an authenticated session.
+A visible link-context-menu check captured the IANA target and source without
+saving again, and the card's Finder action selected the correct extension log.
+The hidden runner does not establish authenticated saving, visible focus or
+accessibility. A separate visible fixture-popup check reached keyboard focus with
+Alt-Tab and activated its counter twice with Space: 0 → 1 → 2, with the popup
+still open. Escape closed it and reopening preserved 2. Disable/re-enable showed
+the restart notice; restarting the isolated test app preserved 2 again. The app
+was then closed. Mouse automation delivered its event to the owner browser window
+and triggered outside-click handling, so physical popup mouse interaction remains
+unverified. On macOS
+27.0.1 the runtime tests assert that compiled-out sidebar APIs remain unavailable
+with a compatibility warning. The guarded future-engine sidebar branch has not
+been exercised on that system.
+
+For runtime diagnostics, use **Show in Finder** on `broder://extensions/` or inspect
+`<profile>/Extensions/Logs/runtime.jsonl` and `<extension-id>.jsonl`. Each rotates
+at 2 MiB with one `.1` predecessor; the directory uses mode `0700`, files `0600`.
+Logs capture lifecycle and WebKit context errors, not all console/network traffic.
+Common secrets and URL query/fragment payloads are scrubbed; do not treat this as
+a guarantee that arbitrary extension error text contains no sensitive data.
+Use inspectable extension contexts in Web Inspector for deeper investigation.
+
+## Extension computer-use regression checklist
+
+Every bug found through computer use must get a regression at the lowest layer
+that reproduces the failure, plus a visible check for any behavior that layer
+cannot establish. Assert the observable result and the isolation boundary, not
+just that a callback ran. Keep the reproduction, automated test location and
+remaining desktop check together here. A DOM `.click()` is not evidence of native
+mouse routing; a hidden extension shell is not evidence of authentication or saving.
+
+### Setup and result recording
+
+1. Build the current revision and run `zig build test -Doptimize=debug --summary all`.
+   Record the revision, dirty-tree status, macOS/WebKit/SDK versions, build mode
+   and test output. Use the normal native target.
+2. Run a separately named and signed test app with its own bundle identifier,
+   `BRODER_PROFILE_DIRECTORY`, persistent WebKit data and controller identity.
+   A different profile directory alone does not isolate WebKit's default data
+   store. Keep the same test identities through restart checks. Do not restart
+   the user's working browser or copy its cookies, storage or account data.
+3. Use an ordinary HTTP(S) page with a known title and link destination. Record
+   both values before testing. Use an original popup counter fixture with a
+   visible counter backed by `storage.local`; Are.na has no `default_popup` and
+   cannot substitute for this fixture. Record each extension's ID, version and
+   package hash. A new store version needs a new result.
+4. Authenticate only with credentials authorized for the test service. Keep them
+   out of commands, fixtures, screenshots, transcripts and logs. Use a designated
+   existing test channel and record any block created for later cleanup.
+5. For each case below, record **PASS**, **FAIL**, **BLOCKED** or **NOT RUN**, the
+   observed result, and sanitized evidence. Poll for the stated result with a
+   bounded timeout; do not use fixed sleeps or repeat a mutation blindly. After
+   unexpected behavior, capture the current UI and relevant log before retrying.
+   A corrected retry does not erase the original failure.
+
+### Cases and acceptance criteria
+
+| ID | Reproduction | Required result | Automated coverage and remaining desktop check |
+| --- | --- | --- | --- |
+| EXT-01: startup and action | Install Are.na from its Chrome Web Store listing through Add to Broder and the permissions review. Open the known website and invoke its toolbar icon. Repeat after switching from Extensions to the website, and with the browser initially inactive. | Background initialization completes without the `contextMenus.removeAll` error. The action targets the selected regular tab and renders the Are.na panel, rather than an empty frame or `Tab URL not found`. | `test/extensions/runtime.m` covers context-menu APIs, popup-free actions, owner-tab focus and authorized extension subframes; `run-runtime.py --arena` covers the live signed package and overlay shell. Visible placement and usable panel controls still require this check. |
+| EXT-02: authenticated save | Sign in through Are.na's panel, select the designated channel and submit the known page once. Wait for completion before any retry. | Done is shown, exactly one block is created, and its link/title/source match the submitted page. Record the block URL without recording credentials. | The hidden Are.na smoke deliberately does not sign in or save. This is a live-service desktop check; a shell load cannot mark it passed. |
+| EXT-03: link context menu | Close the current panel. Right-click the known link, select Add to Are.na and activate it. Inspect the resulting capture, including Edit, then cancel without saving. | The command appears once alongside Broder's native link commands. Its callback runs once; the capture uses the clicked link destination and the containing page as source. Opening/rebuilding the menu again does not lose native targets or duplicate entries. | `runtime.m` covers menu create/update/click/remove and callback identity; the native web-menu test covers preserved native items/targets. Actual WebKit hit-test payloads and copied-menu dispatch are checked here. |
+| EXT-04: popup input and dismissal | Open the counter fixture on a regular tab. Click Increment twice with a physical mouse. Separately focus the control with Option-Tab and activate it twice with Space. Close with Escape, reopen, click outside, reopen, and switch to another app. Repeat from an initially inactive browser. | Each activation increments exactly once and leaves the popup open. Closing/reopening preserves the last value. Escape, an outside click and app deactivation dismiss it. Focus returning from the owner to the popup does not prematurely close it. Record mouse and keyboard results separately. | `runtime.m` and `fixture/runtime-popup-regressions.js` cover the DOM/storage/worker round trip, focus handoff, delayed focus loss, stale close notifications and observer cleanup. Native mouse delivery, placement and keyboard focus remain desktop checks. If automation sends the event to the owner window, record mouse as BLOCKED, not PASS or proof of a product defect. |
+| EXT-05: disable, pending enable and restart | Record the popup counter. Disable the extension, then re-enable it. Cancel that pending enable once by turning it off, then enable again and restart only the test app. | Disable removes its action and closes extension views. Re-enable shows Enabled after restart, no action or running context, and disabled Options. Cancellation persists as disabled. After restart the action works and the counter is unchanged; no fresh-install welcome/reset occurs. | Persistent lifecycle checks in `runtime.m` assert the original install count and sentinel survive, including a deliberately expired startup window that must leave zero loaded contexts and request another restart. UI tests assert pending/cancellation behavior. Verify visible state and the actual restart here. |
+| EXT-06: diagnostic files and Finder | On `broder://extensions`, compare manager and per-extension paths. Reveal each in Finder. Trigger a controlled missing-worker error in a disposable fixture, refresh the page and inspect its log. Restart and inspect again. | Finder selects the exact displayed file in the test profile. The error survives restart with extension identity and timestamp. Common credential forms are redacted. A missing/unwritable log shows an unavailable state or actionable error, not a false success. | Runtime diagnostics tests cover real WebKit errors, persistence, rotation, permissions and unsafe files. UI tests cover literal paths, ID-only reveal requests, unavailable paths and errors. Finder selection itself requires this desktop check. Logs are lifecycle/context-error diagnostics, not a complete console trace. |
+| EXT-07: private and internal boundaries | With a regular extension panel/popup open, switch to Settings or History, then open a private window and its Extensions page. Return to a regular website. | The native popup/sidebar closes on internal/private selection. Internal pages cannot invoke extension actions; private windows have no extension icons, running extension content or diagnostic paths/reveal controls. Returning to regular browsing restores usable actions without exposing private tabs. | `runtime.m` checks private/internal/file adapters, grant revocation, iframe denial and separate extension storage; internal-host/UI tests check bridge authorization and private log hiding. Verify visible window transitions here. Are.na's injected website overlay is distinct from a native popup. |
+| EXT-08: sidebar capability | Install a disposable fixture requesting a sidebar and invoke its sidebar action on the tested engine. | On an engine without the API, show a compatibility warning, deny the capability and leave no empty pane. On a capable engine, separately verify open/close, content interaction, reserved layout space, tab/window changes and private/internal teardown. | `runtime.m` branches on actual capability. Passing the unavailable branch does not validate the supported branch. An Are.na overlay does not prove `sidePanel` support. |
+| EXT-09: false storage quota | Run `python3 test/extensions/run-runtime.py --storage-quota` using the original disposable fixture. It writes small Unicode values and replaces them with shorter values, compares selected/all-key UTF-8 sizes, tests exact and excessive quota boundaries, then restarts with a legacy quota flag. | Small replacements must succeed without an unlimited grant; totals must agree; excessive writes must fail without partial changes. The old manager toggle is absent, its request is rejected, and restart removes its legacy flag/grant while preserving the install counter and sentinel. | `fixture/storage-quota-regressions.js` is a strict engine conformance regression and currently fails against system WebKit. Default `runtime.m` covers removal and migration without masking that engine failure. UI tests check that even an old snapshot cannot restore the bypass control. Report these separately; removing the workaround does not fix the original bug. |
+| EXT-10: Unicode store listing | In the isolated app, search the Chrome Web Store for mymind and open extension `nmgcefdhjpjefhgcpocffdlibknajbmj`. Its listing slug contains a percent-encoded em dash (`mymind-%E2%80%94-an-extension-for`). Repeat with a direct listing URL, then return to search. | Search has no Add to Broder button. Once the listing finishes loading, the native button appears and opens the mymind permissions review. Cancel leaves the extension uninstalled. Returning to search hides the button and restores toolbar width. Google's own disabled Add to Chrome button is separate. | `package_tests.py::PackageTests.test_unicode_listing_names_preserve_strict_origin_and_path_boundaries` accepts raw/encoded Unicode on current and legacy store hosts while rejecting encoded separators, malformed escapes and control characters. `runtime.m` verifies search → actual mymind listing → search toolbar visibility, enablement and width. The live package smoke verifies publisher proof and metadata without executing extension code. Actual search navigation, button click and cancellation remain desktop checks. |
+| EXT-11: shared glass toolbar capsule | In an isolated native window, show two extension actions and the management control in light and dark appearances. Compare the capsule's top and bottom edges with a 30-point tab. From an inactive window, physically click one extension, then the other; open and dismiss the management menu. Resize narrow and wide, and open a store listing. | All controls share exactly one glass capsule, 30 points high at y=5 in the 40-point strip, with 20-point icons centered inside borderless buttons. There are no individual glass circles. Each click dispatches exactly once to the chosen extension. Narrowing hides overflow actions and shrinks the capsule around the menu; widening restores them. With insufficient room even for the menu, hide the capsule. A disabled extension must not disable the menu. Add to Broder and the menu share the same capsule without overlapping. | `runtime.m` verifies the shared parent, exact tab-height geometry, independent native hit targets in an attached view hierarchy, disabled-action isolation, store controls and narrow/empty/wide resizing. The follow-up passed all 110 runtime checks. A separate native preview using the production toolbar passed visual checks for a single capsule aligned with sample tabs in both appearances, a physical mymind fixture click from an inactive window (counter 1), an Are.na fixture click (counter 2), and menu open/dismiss. Those original fixture actions do not run third-party extensions or establish popup content behavior; EXT-04 covers popups separately. |
+
+| EXT-12: mymind cookies and isolation | In a separately signed app with fresh WebKit/profile data, load mymind 3.3.0 (or record the replacement version/hash) with its reviewed `cookies` and `https://access.mymind.com/*` permissions. Stay signed out. Open Example Domain and physically click Save to my mind. Inspect `broder://extensions`, then open a private window and the same website. | The action shows mymind’s sign-in notice; there is no undefined `browser.cookies.get` exception. A signed-out `401` is expected. The manager no longer lists cookies as unavailable. Internal pages disable the action; private windows have no extension action. Never copy user cookies to the test profile. | **PASS** on 2026-10-21: native click reached the sign-in notice, logs had no missing API exception, manager/internal-page/private-window checks passed. Authentication and account saving are **NOT RUN**. `runtime.m::TestCookies` and `fixture/cookie-regressions.js` cover worker and extension-page cookie reads, Secure/HttpOnly values, CRUD, host filtering, unreviewed permission denial, and private-store isolation with synthetic cookies. Default runtime: 119 checks passed. `run-runtime.py --cookie-events` is a separate strict engine check: 23 checks, one failure because WebKit omits changeInfo; it must remain nonzero on that engine. |
+
+### Completion and cleanup
+
+Save a result row for each case with its build/extension versions and input method.
+Link any new failure to its regression test before marking it fixed. Run the
+affected automated lane after the fix, then repeat the original visible
+reproduction; run the aggregate suite before delivery. Keep blocked cases and
+untested engine branches explicit in the handoff instead of reporting that all
+extension behavior works.
+
+Close the isolated test app and only the Finder windows created by the test.
+Remove its test-owned app/profile/WebKit stores, clear temporary credential
+variables, and leave the user's credential file and working browser untouched.
+Report created remote test blocks; do not silently delete account content.
+Retain only sanitized test evidence. The latest scoped outcomes, including the
+popup mouse-routing limitation, are recorded in
+[the compatibility report](docs/extensions-compatibility.md#visible-popup-input-check).
 
 ## Clicks and keyboard input
 
@@ -380,7 +507,8 @@ have been removed with the implementation. The current suite does not establish
 full parity with the former Swift application. See [README.md](README.md) for
 feature limits and [MODERNIZATION.md](MODERNIZATION.md) for planned work.
 The test runner reports the current native test count; frontend tests, API compile
-checks and five signed installer regressions run alongside it.
+checks, five signed installer regressions and extension package/runtime checks
+run alongside it.
 
 Relevant Apple APIs: [activation policy](https://developer.apple.com/documentation/appkit/nsapplication/activationpolicy-swift.enum/prohibited),
 [local event queue](https://developer.apple.com/documentation/appkit/nsapplication/postevent(_:atstart:)),
@@ -396,7 +524,7 @@ windows/tabs, history, filters, permissions, and settings.
 
 Installer tests build tiny signed C fixtures in temporary directories. They
 exercise the actual Zig packaging tool and check bundle identity, URL schemes,
-icon bytes, all six internal assets, macOS 27 bundle metadata, cached-file hashes,
+icon bytes, all eight internal assets, macOS 27 bundle metadata, cached-file hashes,
 asset-only signature updates, tampered-asset rejection, and replacement of a
 running executable without overwriting its mapped pages. They never install to
 the normal application path.

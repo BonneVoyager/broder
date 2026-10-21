@@ -9,12 +9,14 @@ pub const Kind = enum {
     history,
     downloads,
     settings,
+    extensions,
     pub fn title(self: Kind) []const u8 {
         return switch (self) {
             .web => "New Tab",
             .history => "History",
             .downloads => "Downloads",
             .settings => "Settings",
+            .extensions => "Extensions",
         };
     }
     pub fn symbol(self: Kind) []const u8 {
@@ -23,6 +25,7 @@ pub const Kind = enum {
             .history => "clock",
             .downloads => "arrow.down.circle",
             .settings => "gearshape",
+            .extensions => "puzzlepiece.extension",
         };
     }
 };
@@ -312,7 +315,7 @@ pub const Store = struct {
         return self.db.query(@embedFile("search.sql"), &.{ obj(self.window), t(query), obj(try self.selected()) });
     }
     pub fn attached(self: Store, at: f64) !sql.Query {
-        return self.db.query("SELECT tabs.id,CASE WHEN tabs.id=windows.selected_tab_id THEN NULL ELSE tab_focus.last_active_at+60 END FROM tabs JOIN windows ON tabs.window_id=windows.id LEFT JOIN tab_focus ON tab_focus.tab_id=tabs.id WHERE tabs.window_id=? AND tabs.kind IN ('web','settings','history') AND (tabs.id=windows.selected_tab_id OR tab_focus.last_active_at+60>?) ORDER BY (tabs.id=windows.selected_tab_id) DESC,tab_focus.sequence DESC LIMIT 10", &.{ obj(self.window), .{ .real = at } });
+        return self.db.query("SELECT tabs.id,CASE WHEN tabs.id=windows.selected_tab_id THEN NULL ELSE tab_focus.last_active_at+60 END FROM tabs JOIN windows ON tabs.window_id=windows.id LEFT JOIN tab_focus ON tab_focus.tab_id=tabs.id WHERE tabs.window_id=? AND tabs.kind IN ('web','settings','history','extensions') AND (tabs.id=windows.selected_tab_id OR tab_focus.last_active_at+60>?) ORDER BY (tabs.id=windows.selected_tab_id) DESC,tab_focus.sequence DESC LIMIT 10", &.{ obj(self.window), .{ .real = at } });
     }
 };
 pub fn record(db: Database, url: o.Id, title: []const u8, at: f64, aliases: []const o.Id) !?i64 {

@@ -22,7 +22,7 @@ zig build bundle                       # build cached signed app; do not install
 zig build exe                          # just zig-out/bin/broder
 zig build check                        # semantic checks without code generation
 zig build run                          # install and open Broder.app
-zig build test --summary all            # hidden native + frontend/API/installer tests
+zig build test --summary all            # hidden native, frontend, package/runtime tests
 ```
 
 All steps default to production optimization (`fast`). Debug information is
@@ -81,15 +81,15 @@ build graph stays entirely in `build.zig`.
 outside the build; neither `sips` nor `iconutil` runs during compilation or
 packaging. Other build steps/packages can consume the `Broder.app` named path.
 
-Settings and History assets are declared build inputs, embedded in the executable
+Settings, History and Extensions assets are declared build inputs, embedded in the executable
 for deterministic loading, and copied into `Contents/Resources/internal` before
 signing. Both `zig build exe` and the signed app load them offline without a local
 server or a dependency on the working directory.
 
 ## Internal pages
 
-Settings and History open as bundled webpages at **`broder://settings/`** and
-**`broder://history/`**. Open them through the menus, command palette or their
+Settings, History and Extensions open as bundled webpages at
+**`broder://settings/`**, **`broder://history/`** and **`broder://extensions/`**. Open them through the menus, command palette or their
 canonical addresses. The native shell retains windows, tabs, navigation, menus
 and OS dialogs; Downloads still uses its native page.
 
@@ -112,11 +112,46 @@ small native request/reply bridge. Websites cannot use that bridge or open a
 privileged internal page. Bundled scripts render stored titles and addresses as
 text; no frontend framework or remote assets are required.
 
-Chromium-style extension support is being explored through WebKit's public
-`WKWebExtension` APIs. The current extension fixture is test-only: there is no
-production extension installer or Chrome compatibility promise. See the
-[compatibility report](docs/extensions-compatibility.md) and
-[modernization plan](MODERNIZATION.md) for limits and follow-up work.
+## Extensions
+
+Browse the Chrome Web Store in a regular tab, open an extension listing, then
+choose **Add to Broder** in the browser toolbar. Broder downloads and verifies the
+signed package, stages it without executing extension code, and opens
+**`broder://extensions/`** for a permissions review. Choose **Install** to activate
+it, or **Cancel** to discard it. The store page never receives Broder's privileged
+internal bridge.
+
+Installed extension action icons appear on the right side of the native toolbar.
+Use the Extensions page to enable, disable or remove extensions and open their
+options. Reviewed `contextMenus`/`menus` permissions allow extension entries in
+website context menus. Website access is limited to regular HTTP(S) pages;
+private windows, internal pages and local files are excluded. Extensions run through WebKit's
+public `WKWebExtension` APIs, so Chrome compatibility is partial. Automatic
+updates, native messaging and optional permission grants are not supported.
+
+Re-enabling an installed extension takes effect after restarting Broder. The
+checkbox stays on with an **Enabled after restart** label; turn it off to cancel.
+Options stay unavailable while activation is pending. Deferring activation avoids
+the immediate WebKit reload path that repeats an install event and can cause
+extensions such as Are.na to clear saved authentication. If startup is too slow
+for safe restoration, Broder leaves the extension inactive, preserves its data
+and asks you to restart again. Initial installation still activates after consent.
+
+The Extensions page also shows persistent diagnostic log paths and **Show in
+Finder** actions. Logs live under the active profile's `Extensions/Logs/` directory:
+`runtime.jsonl` contains manager activity and `<extension-id>.jsonl` contains an
+extension's events. These capture lifecycle events and WebKit-reported errors,
+not every console message or network request. Extension contexts are inspectable
+with Web Inspector for deeper debugging.
+
+Dark Reader **4.9.133** passed an isolated installation, content-style and popup
+smoke test. Are.na **2.14.3** passed a visible authenticated save of Example Domain
+through its embedded overlay. These results do not promise every feature or
+website works. `sidePanel`/`sidebarAction` is unavailable in the tested macOS 27.0.1
+WebKit build; Are.na's overlay does not use either API. The
+[compatibility report](docs/extensions-compatibility.md) records the exact package,
+measured behavior and unresolved probes. See the
+[modernization plan](MODERNIZATION.md) for architecture and remaining work.
 
 ## Profile and implementation
 
@@ -337,7 +372,7 @@ zig build test -Dsnapshot=/tmp/broder.png --summary all
 zig build test-ui                      # frontend behavior with mocked native replies
 zig build test-services -Doptimize=debug
 zig build test-internal -Doptimize=debug
-zig build test-extensions               # explicit WebKit compatibility prototype
+zig build test-extensions               # package, production runtime and exploratory checks
 zig build test -Doptimize=safe --summary all
 zig build test -Doptimize=debug -Dtest-filter=FIDO --summary all
 zig build test -Doptimize=fast -Dstrip=true --summary all

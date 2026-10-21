@@ -317,8 +317,24 @@ void broder_test_clipboard_install(bool enabled) {
 @property(nonatomic, strong) NSURLRequest *request;
 @property(nonatomic) NSEventModifierFlags modifierFlags;
 @property(nonatomic) WKNavigationType navigationType;
+@property(nonatomic, strong) id targetFrame;
+@property(nonatomic) BOOL shouldPerformDownload;
 @end
 @implementation BroderTestNavigationAction @end
+@interface BroderTestFrame : NSObject
+@property(nonatomic) BOOL isMainFrame;
+@end
+@implementation BroderTestFrame @end
+NSInteger broder_test_frame_policy(void *webValue, void *url, BOOL mainFrame) {
+    WKWebView *web = (__bridge WKWebView *)webValue;
+    BroderTestNavigationAction *action = [BroderTestNavigationAction new];
+    action.request = [NSURLRequest requestWithURL:(__bridge NSURL *)url];
+    action.navigationType = WKNavigationTypeOther;
+    BroderTestFrame *frame = [BroderTestFrame new]; frame.isMainFrame = mainFrame; action.targetFrame = frame;
+    __block NSInteger result = -1;
+    [web.navigationDelegate webView:web decidePolicyForNavigationAction:(id)action decisionHandler:^(WKNavigationActionPolicy policy) { result = policy; }];
+    return result;
+}
 bool broder_test_link_policy(void *webValue, void *url, NSUInteger modifiers) {
     WKWebView *web = (__bridge WKWebView *)webValue;
     BroderTestNavigationAction *action = [BroderTestNavigationAction new];

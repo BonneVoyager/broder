@@ -21,3 +21,15 @@ export function settingsFixture() {
 export function historyItem(id = '9223372036854775806') {
   return { id, title: '<img src=x onerror="alert(1)"> & café 日本語', url: 'https://example.com/?q=<script>alert(1)</script>', visitedAt: 1792548000 };
 }
+export function extensionFixture() {
+  return {
+    id: 'abcdefghijklmnopabcdefghijklmnop', name: 'Reading Helper', version: '1.0',
+    description: 'Tools for reading pages.', enabled: true, active: true, restartRequired: false, icon: null,
+    permissions: ['storage', 'activeTab'], origins: ['https://example.com/*'],
+    warnings: ['Some WebKit APIs differ from Chrome.'], error: '',
+    logPath: '/Users/example/Library/Logs/Broder/Extensions/abcdefghijklmnopabcdefghijklmnop.log',
+  };
+}
+export function extensionsFixture() {
+  return { items: [], pending: null, busy: false, private: false, installError: '', logPath: '/Users/example/Library/Logs/Broder/extensions.log' };
+}
