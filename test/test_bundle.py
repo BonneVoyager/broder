@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the build's Zig packager without installing the user's app."""
+import hashlib
 import os
 import plistlib
 import shutil
@@ -12,6 +13,15 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGER = Path(sys.argv.pop(1)).resolve()
+INTERNAL_ASSETS = (
+    'settings/index.html', 'settings/page.js', 'history/index.html',
+    'history/page.js', 'shared/client.js', 'shared/style.css',
+)
+
+
+def bundle_hashes(directory):
+    return {str(path.relative_to(directory)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(directory.rglob('*')) if path.is_file()}
 
 
 class BundleTests(unittest.TestCase):
@@ -53,7 +63,7 @@ int main(void) {
         subprocess.run(["/usr/bin/clang", f"-DVERSION={version}", str(source),
             "-o", str(self.bin_directory / "broder")], check=True, capture_output=True)
 
-    def install(self, *, fail_verification=False):
+    def install(self, *, fail_verification=False, asset_overrides=None):
         environment = dict(self.environment)
         if fail_verification:
             environment["BRODER_TEST_CODESIGN_FAILURE"] = "1"
@@ -70,17 +80,22 @@ int main(void) {
             target = unsigned / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
+        for asset in INTERNAL_ASSETS:
+            target = unsigned / 'Contents/Resources/internal' / asset
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((asset_overrides or {}).get(asset,
+                (ROOT / 'resources/internal' / asset).read_bytes()))
         (unsigned / 'Contents/PkgInfo').write_bytes(b'APPL????')
         signed_result = subprocess.run([str(PACKAGER), 'sign', str(unsigned),
             str(ROOT / 'resources/Broder.entitlements'), '-', str(signed), str(self.tools_directory / 'codesign')], cwd=ROOT,
             env=environment, text=True, capture_output=True, timeout=60)
         if signed_result.returncode:
             return signed_result
-        before = (signed / 'Contents/MacOS/Broder').read_bytes()
+        before = bundle_hashes(signed)
         result = subprocess.run([str(PACKAGER), 'publish', str(signed), str(self.bundle), str(self.tools_directory / 'codesign')],
             cwd=ROOT, env=environment, text=True, capture_output=True, timeout=60)
-        self.assertEqual((signed / 'Contents/MacOS/Broder').read_bytes(), before,
-            'Publishing must leave the cached signed artifact intact')
+        self.assertEqual(bundle_hashes(signed), before,
+            'Publishing must leave every cached signed file intact')
         return result
 
     def test_rebuild_preserves_the_running_signed_executable(self):
@@ -142,11 +157,61 @@ int main(void) {
         self.assertEqual(info['CFBundleIdentifier'], 'org.libred.broder')
         self.assertEqual(info['CFBundleName'], 'Broder')
         self.assertEqual(info['CFBundleExecutable'], 'Broder')
+        self.assertEqual(info['LSMinimumSystemVersion'], '27.0')
         self.assertEqual(info['CFBundleURLTypes'][0]['CFBundleURLSchemes'], ['http', 'https'])
         self.assertEqual((self.bundle / 'Contents/Resources/AppIcon.icns').read_bytes(),
             (ROOT / 'resources/AppIcon.icns').read_bytes())
         self.assertTrue((self.bundle / 'Contents/Resources/Unicode-LICENSE.txt').is_file())
+        assets = self.bundle / 'Contents/Resources/internal'
+        self.assertEqual(set(bundle_hashes(assets)), set(INTERNAL_ASSETS))
+        for asset in INTERNAL_ASSETS:
+            self.assertEqual((assets / asset).read_bytes(),
+                (ROOT / 'resources/internal' / asset).read_bytes())
+        self.assertEqual(bundle_hashes(self.bundle), bundle_hashes(self.directory / 'signed.app'))
         self.assertEqual(list(self.bundle.rglob('*.png')), [])
+        self.assertEqual(list(self.bundle.parent.glob('.broder-bundle-*')), [])
+
+
+    def test_asset_only_update_is_signed_and_preserves_previous_cached_artifact(self):
+        self.compile(1)
+        first = self.install()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        old_cache = self.directory / 'previous-cached.app'
+        shutil.copytree(self.directory / 'signed.app', old_cache)
+        original_hashes = bundle_hashes(old_cache)
+        original_executable = (self.bin_directory / 'broder').read_bytes()
+        asset = 'shared/style.css'
+        updated = (ROOT / 'resources/internal' / asset).read_bytes() + b'\n/* asset-only fixture update */\n'
+        second = self.install(asset_overrides={asset: updated})
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual((self.bin_directory / 'broder').read_bytes(), original_executable,
+            'The executable input is unchanged in this asset-only update')
+        self.assertEqual((self.bundle / 'Contents/Resources/internal' / asset).read_bytes(), updated)
+        seal = 'Contents/_CodeSignature/CodeResources'
+        self.assertNotEqual(bundle_hashes(self.bundle)[seal], original_hashes[seal],
+            'The signature must seal the new resource contents')
+        self.assertEqual(bundle_hashes(old_cache), original_hashes,
+            'Publishing updated assets must preserve the previous cached artifact')
+        verified = subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(old_cache)],
+            text=True, capture_output=True, timeout=30)
+        self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+
+    def test_tampered_internal_asset_is_rejected_before_publication(self):
+        self.compile(1)
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        installed_hashes = bundle_hashes(self.bundle)
+        signed = self.directory / 'signed.app'
+        asset = signed / 'Contents/Resources/internal/shared/client.js'
+        asset.write_bytes(asset.read_bytes() + b'\n/* unsigned modification */\n')
+        tampered_hashes = bundle_hashes(signed)
+        result = subprocess.run([str(PACKAGER), 'publish', str(signed), str(self.bundle),
+            '/usr/bin/codesign'], cwd=ROOT, env=self.environment,
+            text=True, capture_output=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0,
+            'Publishing must reject a changed internal asset even when the executable is intact')
+        self.assertEqual(bundle_hashes(self.bundle), installed_hashes)
+        self.assertEqual(bundle_hashes(signed), tampered_hashes)
         self.assertEqual(list(self.bundle.parent.glob('.broder-bundle-*')), [])
 
 

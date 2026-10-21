@@ -55,10 +55,8 @@ void broder_test_permission_call(void *webValue, void *urlValue, void *nameValue
         [web.UIDelegate webView:web requestMediaCapturePermissionForOrigin:(id)origin
             initiatedByFrame:nil type:(WKMediaCaptureType)type decisionHandler:completion];
     } else {
-        SEL selector = NSSelectorFromString(type == 3
-            ? @"_webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:"
-            : @"webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:");
-        ((void (*)(id, SEL, id, id, id, id))objc_msgSend)(web.UIDelegate, selector, web, origin, nil, completion);
+        [web.UIDelegate webView:web requestGeolocationPermissionForOrigin:(id)origin
+            initiatedByFrame:nil decisionHandler:completion];
     }
 }
 

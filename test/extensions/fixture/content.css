@@ -1,0 +1,2 @@
+html { --broder-extension-fixture: injected; }
+body { border-top: 3px solid rgb(17, 34, 51) !important; }

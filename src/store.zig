@@ -312,7 +312,7 @@ pub const Store = struct {
         return self.db.query(@embedFile("search.sql"), &.{ obj(self.window), t(query), obj(try self.selected()) });
     }
     pub fn attached(self: Store, at: f64) !sql.Query {
-        return self.db.query("SELECT tabs.id,CASE WHEN tabs.id=windows.selected_tab_id THEN NULL ELSE tab_focus.last_active_at+60 END FROM tabs JOIN windows ON tabs.window_id=windows.id LEFT JOIN tab_focus ON tab_focus.tab_id=tabs.id WHERE tabs.window_id=? AND tabs.kind='web' AND (tabs.id=windows.selected_tab_id OR tab_focus.last_active_at+60>?) ORDER BY (tabs.id=windows.selected_tab_id) DESC,tab_focus.sequence DESC LIMIT 10", &.{ obj(self.window), .{ .real = at } });
+        return self.db.query("SELECT tabs.id,CASE WHEN tabs.id=windows.selected_tab_id THEN NULL ELSE tab_focus.last_active_at+60 END FROM tabs JOIN windows ON tabs.window_id=windows.id LEFT JOIN tab_focus ON tab_focus.tab_id=tabs.id WHERE tabs.window_id=? AND tabs.kind IN ('web','settings','history') AND (tabs.id=windows.selected_tab_id OR tab_focus.last_active_at+60>?) ORDER BY (tabs.id=windows.selected_tab_id) DESC,tab_focus.sequence DESC LIMIT 10", &.{ obj(self.window), .{ .real = at } });
     }
 };
 pub fn record(db: Database, url: o.Id, title: []const u8, at: f64, aliases: []const o.Id) !?i64 {
@@ -364,8 +364,10 @@ pub fn zoom(db: Database, url: o.Id) !f64 {
     const site = a.origin(url);
     const q = try db.query("SELECT level FROM site_zoom WHERE origin=?", &.{obj(site)});
     defer q.deinit();
-    if (try q.next()) return clampZoom(q.real(0));
-    return clampZoom(std.fmt.parseFloat(f64, o.text(try db.setting("zoom.default"))) catch 1);
+    const value = if (try q.next()) q.real(0) else std.fmt.parseFloat(f64, o.text(try db.setting("zoom.default"))) catch 1;
+    // Typed settings patches preserve numeric precision; only zoom shortcuts
+    // round to whole percentages through clampZoom/setZoom.
+    return if (std.math.isFinite(value)) @min(3, @max(0.5, value)) else 1;
 }
 pub fn setZoom(db: Database, url: o.Id, value: f64) !void {
     const site = a.origin(url) orelse return;
@@ -653,6 +655,15 @@ test "history ordering literal search aliases deletion and zoom persistence" {
     try setZoom(db, url, 8);
     try std.testing.expectEqual(@as(f64, 3), try zoom(db, url));
     try std.testing.expectEqual(@as(f64, 1), clampZoom(std.math.nan(f64)));
+    // Settings JSON values must round-trip without the shortcut's rounding.
+    try db.setSetting("zoom.default", "1.125");
+    try db.execute("UPDATE site_zoom SET level=1.375 WHERE origin='https://example.com'", &.{});
+    try std.testing.expectEqual(@as(f64, 1.125), try zoom(db, null));
+    try std.testing.expectEqual(@as(f64, 1.375), try zoom(db, url));
+    try db.setSetting("zoom.default", "NaN");
+    try std.testing.expectEqual(@as(f64, 1), try zoom(db, null));
+    try db.setSetting("zoom.default", "9");
+    try std.testing.expectEqual(@as(f64, 3), try zoom(db, null));
 }
 
 test "Zig SQLite matching sees writes immediately and preserves literal Unicode substrings" {

@@ -36,6 +36,9 @@ pub fn interpret(input: []const u8) ?Destination {
 }
 
 fn navigation(text: []const u8, trimmed: Id, whitespace: Id) Id {
+    inline for (.{ "settings", "history" }) |page| {
+        if (std.mem.eql(u8, text, "broder://" ++ page) or std.mem.eql(u8, text, "broder://" ++ page ++ "/")) return url("broder://" ++ page ++ "/");
+    }
     if (std.ascii.eqlIgnoreCase(text, "about:blank")) return url("about:blank");
     if (std.mem.startsWith(u8, text, "/") or std.mem.startsWith(u8, text, "~/")) {
         return o.send(o.cls("NSURL"), "fileURLWithPath:", Id, .{o.send(trimmed, "stringByExpandingTildeInPath", Id, .{})});
@@ -249,4 +252,13 @@ test "origins normalize ports case and IPv6; insecure origins stay denied" {
     try std.testing.expect(secure(url("http://sub.localhost")));
     try std.testing.expect(!secure(url("http://example.com")));
     try std.testing.expect(origin(url("file:///tmp/a")) == null);
+}
+
+test "trusted address input canonicalizes only known internal pages" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try std.testing.expectEqualStrings("broder://settings/", absolute(resolve("broder://settings")));
+    try std.testing.expectEqualStrings("broder://history/", absolute(resolve("broder://history/")));
+    for ([_][]const u8{ "broder://settings/evil", "broder://user@settings/", "broder://settings.evil/", "broder://settings/?profile=regular" }) |input|
+        try std.testing.expectEqual(.search, interpret(input).?.kind);
 }

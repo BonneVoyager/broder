@@ -1,4 +1,19 @@
+// Objective-C translation units reference these exported callbacks regardless of
+// the selected test filter. Import their containers outside filtered test bodies
+// so Zig's lazy analysis always emits the native ABI entry points.
+comptime {
+    _ = @import("app.zig");
+    _ = @import("tab_drag.zig");
+    _ = @import("webauthn.zig");
+    _ = @import("passkeys.zig");
+}
+
 test {
+    _ = @import("internal_pages.zig");
+    _ = @import("internal_bridge.zig");
+    _ = @import("settings_service.zig");
+    _ = @import("settings_commands.zig");
+    _ = @import("history_service.zig");
     _ = @import("objc.zig");
     _ = @import("ui_tests.zig");
     _ = @import("tab_hover_tests.zig");

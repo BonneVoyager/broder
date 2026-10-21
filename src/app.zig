@@ -9,6 +9,14 @@ const tab_cell = @import("tab_cell.zig");
 const tab_strip = @import("tab_strip.zig");
 const tab_motion = @import("tab_animation.zig");
 const favicons = @import("favicons.zig");
+const browser_session = @import("browser_session.zig");
+const web_host = @import("web_host.zig");
+const internal_pages = @import("internal_pages.zig");
+const internal_bridge = @import("internal_bridge.zig");
+const settings_service = @import("settings_service.zig");
+const settings_commands = @import("settings_commands.zig");
+const history_service = @import("history_service.zig");
+const j = @import("internal_json.zig");
 var icon_cache = favicons.Cache{ .changed = iconsChanged };
 const a = @import("address.zig");
 const model = @import("store.zig");
@@ -26,7 +34,6 @@ var download_manager: ?downloads.Manager = null;
 extern "c" fn broder_tab_drag_bind(Id, Id, Id, Id, Id) void;
 extern "c" fn broder_tab_drag_indicator(Id, f64, bool) void;
 extern "c" fn broder_permission(Id, isize) void;
-extern "c" fn broder_geolocation_configure(Id) void;
 extern "c" fn broder_web_zoom_event(Id, Id) void;
 extern "c" fn broder_web_zoom_cancel(Id) void;
 extern "c" fn broder_web_zoom_discard(Id) void;
@@ -112,7 +119,7 @@ const Tab = struct {
         o.release(self.favicon);
         o.release(self.icon_candidates);
         if (self.web != null) {
-            passkeys.unregister(self.web);
+            if (pageForKind(self.kind) != null) internal_bridge.dispose(self.web) else passkeys.unregister(self.web);
             web_inspector.close(self.web);
             send(self.web, "stopLoading", void, .{});
             send(self.web, "setNavigationDelegate:", void, .{@as(Id, null)});
@@ -163,26 +170,11 @@ fn v(object: Id) ui.View {
     return ui.native.view(object);
 }
 
-const SettingsControls = struct {
-    group: ui.View,
-    checkbox: ui.Checkbox,
-    update: ui.Button,
-    status: ui.Label,
-    summary: ui.Label,
-    hint: ui.Label,
-};
 const Window = struct {
     const DownloadProgress = struct { id: Id, progress: ui.Progress, label: ui.Label };
     const Mode = enum { regular, private };
     mode: Mode = .regular,
-    // Window objects remain registered until application shutdown. The owner may
-    // have a closed UI while descendants still use its storage; no parent walk.
-    storage_owner: ?*Window = null,
-    storage_users: usize = 0,
-    website_data: Id = null,
-    owned_downloads: ?downloads.Manager = null,
-    owned_download_host: Id = null,
-    owned_icons: favicons.Cache = .{ .changed = iconsChanged },
+    session: ?*browser_session.Session = null,
     private_badge: Id = null,
     ui_scope: ui.Scope,
     native: Id,
@@ -202,7 +194,6 @@ const Window = struct {
     content: Id,
     native_page: Id = null,
     native_scroll: ?ui.Scroll = null,
-    settings_controls: ?SettingsControls = null,
     store: model.Store,
     tabs: std.ArrayList(*Tab) = .empty,
     overlay: Id = null,
@@ -223,8 +214,6 @@ const Window = struct {
     dialog: ?Dialog = null,
     file_panel: ?FilePanel = null,
     dialog_input: Id = null,
-    history_input: Id = null,
-    history_list: Id = null,
     rendered_tab: Id = null,
     closed: bool = false,
     attachment_timer: Id = null,
@@ -244,31 +233,18 @@ const Window = struct {
         return child;
     }
     fn releaseStorage(self: *Window) void {
-        const owner = self.storage_owner orelse return;
-        self.storage_owner = null;
-        std.debug.assert(owner.storage_users > 0);
-        owner.storage_users -= 1;
-        if (owner.storage_users != 0) return;
-        owner.owned_icons.deinit();
-        owner.owned_downloads.?.deinit();
-        owner.owned_downloads = null;
-        o.release(owner.owned_download_host);
-        owner.owned_download_host = null;
-        o.release(owner.website_data);
-        owner.website_data = null;
-        owner.store.db.deinit();
+        const session = self.session orelse return;
+        self.session = null;
+        session.release();
     }
     fn downloadManager(self: *Window) ?*downloads.Manager {
         if (self.closed) return null;
-        if (self.mode == .private) {
-            const owner = self.storage_owner orelse return null;
-            return if (owner.owned_downloads) |*manager| manager else null;
-        }
+        if (self.session) |session| return &session.download_manager;
         return if (download_manager) |*manager| manager else null;
     }
     fn iconCache(self: *Window) *favicons.Cache {
         std.debug.assert(!self.closed);
-        return if (self.mode == .private) &self.storage_owner.?.owned_icons else &icon_cache;
+        return if (self.session) |session| &session.icons else &icon_cache;
     }
     fn navigationIcon(self: *Window, tab: *Tab, url: Id) void {
         const cached = self.iconCache().forPage(url);
@@ -280,26 +256,13 @@ const Window = struct {
         tab.favicon = image;
     }
     fn configureWeb(self: *Window, config: Id) void {
-        broder_geolocation_configure(config);
-        send(config, "_setMediaCaptureEnabled:", void, .{true});
         std.debug.assert(!self.closed);
-        if (self.mode == .private) send(config, "setWebsiteDataStore:", void, .{self.storage_owner.?.website_data});
-        send(send(config, "preferences", Id, .{}), "setElementFullscreenEnabled:", void, .{true});
-        _ = web_inspector.configure(send(config, "preferences", Id, .{}));
-        if (blocker) |*b| b.apply(send(config, "userContentController", Id, .{}));
+        web_host.configure(config, if (self.session) |session| session.website_data else null, if (blocker) |*b| b else null);
     }
     fn createWebView(self: *Window, tab: *Tab, config: Id) void {
-        std.debug.assert(tab.web == null);
+        std.debug.assert(tab.web == null and tab.kind == .web);
         self.configureWeb(config);
-        tab.web = send(send(o.cls("BroderWebView"), "alloc", Id, .{}), "initWithFrame:configuration:", Id, .{ native_ui.bounds(self.content), config });
-        _ = passkeys.register(tab.web);
-        _ = web_inspector.configureWindow(tab.web, delegate);
-        send(tab.web, "setNavigationDelegate:", void, .{delegate});
-        send(tab.web, "setUIDelegate:", void, .{delegate});
-        send(tab.web, "setAllowsBackForwardNavigationGestures:", void, .{true});
-        send(tab.web, "setAllowsMagnification:", void, .{true});
-        send(tab.web, "setInspectable:", void, .{self.mode == .regular});
-        send(tab.web, "setCustomUserAgent:", void, .{userAgent()});
+        tab.web = web_host.create(native_ui.bounds(self.content), config, delegate, self.mode == .private, userAgent());
         tab.observe();
     }
     fn ensureWebView(self: *Window, tab: *Tab) void {
@@ -360,7 +323,13 @@ const Window = struct {
                 const tab = try alloc.create(Tab);
                 tab.* = .{ .id = o.retain(str(rows.text(0))), .kind = kind, .url = o.retain(str(rows.text(2))), .title = o.retain(str(rows.text(3))) };
                 errdefer tab.deinit();
-                if (tab.kind == .web and o.text(tab.url).len > 0) try load(self, tab, a.url(o.text(tab.url)));
+                if (pageForKind(tab.kind)) |page| {
+                    o.release(tab.url);
+                    tab.url = o.retain(str(internal_pages.url(page)));
+                    tab.web = internal_bridge.create(native_ui.bounds(self.content), "BroderWebView", page, internalDispatch);
+                    if (tab.web == null) return error.InternalPageUnavailable;
+                    tab.observe();
+                } else if (tab.kind == .web and o.text(tab.url).len > 0) try load(self, tab, a.url(o.text(tab.url)));
                 try updated.append(alloc, tab);
             }
         }
@@ -403,13 +372,12 @@ const Window = struct {
                 native_ui.remove(self.native_page);
                 self.native_page = null;
                 self.native_scroll = null;
-                self.settings_controls = null;
                 self.clearDownloadProgress();
             }
             o.release(self.rendered_tab);
             self.rendered_tab = o.retain(id);
             if (tab) |t| {
-                if (t.kind != .web) try self.renderNative(t.kind) else if (self.showingStartPage()) self.renderEmpty();
+                if (t.kind == .downloads) try self.renderNative(t.kind) else if (self.showingStartPage()) self.renderEmpty();
             }
         }
         self.layout();
@@ -505,7 +473,7 @@ const Window = struct {
             cell.setLoading(tab.web != null and send(tab.web, "isLoading", bool, .{}));
             cell.setPlayingAudio(send(tab.web, "respondsToSelector:", bool, .{o.sel("_isPlayingAudio")}) and send(tab.web, "_isPlayingAudio", bool, .{}));
             cell.update(index, title, tab == current, tab.favicon, tab.kind.symbol());
-            const preview_content = if (tab.kind == .web and o.text(tab.url).len > 0) tab.web else if (tab == current) self.content else null;
+            const preview_content = if (tab.web != null) tab.web else if (tab == current) self.content else null;
             broder_tab_drag_bind(ui.native.id(cell.button), self.strip_doc, tab.id, preview_content, tab.title);
             if (self.mode == .private) {
                 cell.setStyle(.classic);
@@ -818,6 +786,10 @@ const Window = struct {
         }
         if (r.address) |address| {
             const url = a.url(o.text(address));
+            if (internal_pages.classify(a.absolute(url))) |page| {
+                try perform(self, if (page == .settings) .settings else .history);
+                return;
+            }
             if (modifiers & command != 0) {
                 if (modifiers & option != 0) {
                     _ = try self.childWindowFrom(url, true, r.source_visit orelse if (self.selected()) |tab| tab.visit else null);
@@ -883,7 +855,6 @@ const Window = struct {
     fn renderNative(self: *Window, kind: model.Kind) !void {
         self.clearDownloadProgress();
         self.native_scroll = null;
-        self.settings_controls = null;
         const page = native_ui.view("BroderView", native_ui.bounds(self.content));
         native_ui.background(page, self.contentBackground(), 0);
         native_ui.add(self.content, page);
@@ -893,14 +864,7 @@ const Window = struct {
         const left = (native_ui.bounds(page).size.width - width) / 2;
         _ = ui.image(v(page), .{ .symbol = kind.symbol(), .frame = o.rect(left + 24, 25, 24, 24) });
         _ = ui.label(v(page), .{ .text = kind.title(), .frame = o.rect(left + 60, 22, width - 84, 32), .font_size = 22, .color = .primary });
-        if (kind == .history) {
-            self.history_input = ui.native.id(self.ui_scope.textField(v(page), .{ .placeholder = "Search history", .frame = o.rect(left + 16, 74, width - 32, 26), .on_change = ui.onChange(ui.TextField, self, textChanged), .on_command = ui.onCommand(self, textCommand) }));
-            const doc = native_ui.view("BroderView", o.rect(0, 0, width, 0));
-            self.history_list = doc;
-            self.native_scroll = ui.scroll(v(page), v(doc), .{ .frame = o.rect(left, 114, width, @max(80, native_ui.bounds(page).size.height - 162)) });
-            o.release(doc);
-            try self.renderHistory("");
-        } else if (kind == .downloads) {
+        if (kind == .downloads) {
             const directory = if (self.downloadManager()) |m| o.text(send(m.directory(), "path", Id, .{})) else "~/Downloads";
             _ = ui.label(v(page), .{ .text = directory, .frame = o.rect(left + 24, 74, width - 320, 24), .font_size = 13, .color = .secondary });
             _ = self.ui_scope.button(v(page), .{ .title = "Show Folder", .frame = o.rect(left + width - 280, 70, 110, 28), .tag = 0, .on_click = ui.onClick(self, downloadFolder) });
@@ -943,7 +907,7 @@ const Window = struct {
                 y = 330;
             }
             native_ui.frame(doc, o.rect(0, 0, width, y));
-        } else if (kind == .settings) try self.renderSettings(page, left, width);
+        }
     }
     fn clearDownloadProgress(self: *Window) void {
         for (self.download_progress.items) |row| o.release(row.id);
@@ -959,187 +923,6 @@ const Window = struct {
             row.label.setText(o.text(downloadBytes(rows.integer(1), rows.integer(2))));
         };
     }
-    fn renderHistory(self: *Window, query: []const u8) !void {
-        native_ui.clear(self.history_list);
-        const width = native_ui.bounds(self.history_list).size.width;
-        const rows = try model.history(self.store.db, query, 100, 0);
-        defer rows.deinit();
-        var y: f64 = 0;
-        while (try rows.next()) {
-            const b = ui.native.id(self.ui_scope.button(v(self.history_list), .{ .title = "", .frame = o.rect(0, y, width, 80), .tag = @as(isize, @intCast(rows.integer(0))), .on_click = ui.onClick(self, historyEntry) }));
-            _ = ui.label(v(b), .{ .text = rows.text(2), .frame = o.rect(16, 12, width - 32, 20), .font_size = 14, .color = .primary });
-            _ = ui.label(v(b), .{ .text = rows.text(1), .frame = o.rect(16, 37, width - 32, 18), .font_size = 12, .color = .secondary });
-            const date = send(o.cls("NSDate"), "dateWithTimeIntervalSince1970:", Id, .{rows.real(3)});
-            const formatted = send(o.cls("NSDateFormatter"), "localizedStringFromDate:dateStyle:timeStyle:", Id, .{ date, @as(usize, 2), @as(usize, 1) });
-            _ = ui.label(v(b), .{ .text = o.text(formatted), .frame = o.rect(16, 57, width - 32, 16), .font_size = 10, .color = .secondary });
-            y += 81;
-        }
-        if (y == 0) {
-            _ = ui.image(v(self.history_list), .{ .symbol = "clock", .frame = o.rect(width / 2 - 24, 120, 48, 48) });
-            _ = ui.label(v(self.history_list), .{ .text = if (query.len == 0) "No History Yet" else "No Results", .frame = o.rect(width / 2 - 200, 190, 400, 32), .font_size = 22, .color = .primary, .alignment = .center });
-            _ = ui.label(v(self.history_list), .{ .text = if (query.len == 0) "Pages you visit will appear here." else "Try a different title or address.", .frame = o.rect(width / 2 - 220, 230, 440, 24), .font_size = 13, .color = .secondary, .alignment = .center });
-            y = 350;
-        }
-        native_ui.frame(self.history_list, o.rect(0, 0, width, y));
-    }
-    fn renderSettings(self: *Window, page: Id, left: f64, width: f64) !void {
-        const doc = native_ui.view("BroderView", o.rect(0, 0, width, 1200));
-        self.native_scroll = ui.scroll(v(page), v(doc), .{ .frame = o.rect(left, 74, width, @max(0, native_ui.bounds(page).size.height - 74)) });
-        o.release(doc);
-        var y: f64 = 12;
-        const browser = settingsGroup(doc, "Default Browser", width, y, 102);
-        y += 126;
-        const is_default = broder_is_default_browser();
-        const pending = broder_default_browser_pending();
-        _ = ui.label(v(browser), .{ .text = if (default_browser_error != null) o.text(default_browser_error) else if (pending) "Waiting for macOS to confirm…" else if (is_default) "Broder opens web links by default." else "Make Broder the app that opens web links.", .frame = o.rect(12, 38, width - 280, 44), .font_size = 13, .color = if (default_browser_error != null) @as(ui.TextColor, .error_text) else .secondary });
-        const browser_button = self.ui_scope.button(v(browser), .{ .title = if (is_default) "Default Browser" else "Set as Default Browser", .frame = o.rect(width - 260, 42, 184, 28), .on_click = ui.onClick(self, setDefaultBrowser) });
-        browser_button.setEnabled(!is_default and !pending);
-        const passkey_group = settingsGroup(doc, "Passkeys", width, y, 130);
-        y += 154;
-        _ = ui.label(v(passkey_group), .{ .text = if (passkeys.available()) "Use phone passkeys by scanning a QR code when a website asks you to sign in." else "Phone passkeys are unavailable on this macOS version.", .frame = o.rect(12, 36, width - 96, 32), .font_size = 13, .color = .primary });
-        _ = ui.label(v(passkey_group), .{ .text = "Keep Bluetooth on and your phone nearby. Your phone stores the passkeys; Broder does not save them or pair with your phone.", .frame = o.rect(12, @as(f64, 70), width - 96, 44), .font_size = 13, .color = .secondary });
-        const count = try self.store.db.scalar("SELECT count(*) FROM site_zoom", &.{});
-        const zoom_box = settingsGroup(doc, "Zoom", width, y, 112 + @as(f64, @floatFromInt(count)) * 38);
-        y += 136 + @as(f64, @floatFromInt(count)) * 38;
-        _ = ui.label(v(zoom_box), .{ .text = "Default zoom", .frame = o.rect(12, 38, 200, 24), .font_size = 13, .color = .primary });
-        self.zoomPicker(zoom_box, "", o.rect(width - 180, 34, 100, 28), try model.zoom(self.store.db, null));
-        _ = ui.label(v(zoom_box), .{ .text = "Sites get ⌘ + scroll and ⌘+/⌘− first. Unhandled input zooms here; ⌘0 resets both zoom levels.", .frame = o.rect(12, 76, width - 96, 24), .font_size = 13, .color = .secondary });
-        const zoom_rows = try self.store.db.query("SELECT origin,level FROM site_zoom ORDER BY origin", &.{});
-        defer zoom_rows.deinit();
-        var row_y: f64 = 112;
-        while (try zoom_rows.next()) {
-            _ = ui.label(v(zoom_box), .{ .text = zoom_rows.text(0), .frame = o.rect(12, row_y + 4, width - 330, 24), .font_size = 13, .color = .primary });
-            self.zoomPicker(zoom_box, zoom_rows.text(0), o.rect(width - 250, row_y, 100, 28), zoom_rows.real(1));
-            _ = self.ui_scope.button(v(zoom_box), .{ .title = "Reset", .frame = o.rect(width - 140, row_y, 64, 28), .tag = 0, .on_click = ui.onClick(self, resetZoom), .identifier = zoom_rows.text(0) });
-            row_y += 38;
-        }
-        const links = settingsGroup(doc, "Links to Apps", width, y, 102);
-        y += 126;
-        _ = ui.label(v(links), .{ .text = "Ask before opening links in registered apps. Links opened in a new tab stay in Broder.", .frame = o.rect(12, 40, width - 96, 44), .font_size = 13, .color = .secondary });
-        const filter = settingsGroup(doc, "Ad Blocking", width, y, 134);
-        self.settings_controls = .{
-            .group = v(filter),
-            .checkbox = self.ui_scope.checkbox(v(filter), .{ .title = "Enable EasyList", .frame = o.rect(12, 36, 190, 28), .on_change = ui.onChange(ui.Checkbox, self, toggleFilters) }),
-            .update = self.ui_scope.button(v(filter), .{ .frame = o.rect(width - 236, 36, 160, 28), .on_click = ui.onClick(self, installFilters) }),
-            .status = ui.label(v(filter), .{ .frame = o.rect(12, 74, width - 96, 22), .font_size = 12, .color = .secondary }),
-            .summary = ui.label(v(filter), .{ .frame = o.rect(12, 74, width - 96, 22), .font_size = 12, .color = .secondary }),
-            .hint = ui.label(v(filter), .{ .text = "Install and update manually here. Changes apply when pages are reloaded.", .frame = o.rect(12, 78, width - 96, 24), .font_size = 13, .color = .secondary }),
-        };
-        try self.updateBlockerControls();
-        y += v(filter).frame().size.height + 24;
-        const sites = try self.store.db.scalar("SELECT count(*) FROM permission_sites", &.{});
-        const permission_height = 244 + @as(f64, @floatFromInt(sites)) * 150;
-        const permissions = settingsGroup(doc, "Website Permissions", width, y, permission_height);
-        y += permission_height + 24;
-        _ = ui.label(v(permissions), .{ .text = "Default permissions for websites", .frame = o.rect(12, 36, width - 96, 24), .font_size = 13, .color = .primary });
-        inline for (.{ policies.Kind.location, policies.Kind.microphone, policies.Kind.camera }, 0..) |kind, i| {
-            self.permissionPicker(permissions, kind, null, width, 68 + @as(f64, @floatFromInt(i)) * 36);
-        }
-        _ = ui.label(v(permissions), .{ .text = "macOS may also ask for access. Manage system permissions in Privacy & Security.", .frame = o.rect(12, 178, width - 96, 24), .font_size = 13, .color = .secondary });
-        _ = self.ui_scope.button(v(permissions), .{ .title = "Open Privacy & Security", .frame = o.rect(12, 210, 210, 28), .tag = 0, .on_click = ui.onClick(self, privacySettings) });
-        const origins = try self.store.db.query("SELECT origin FROM permission_sites ORDER BY origin", &.{});
-        defer origins.deinit();
-        row_y = 254;
-        while (try origins.next()) {
-            _ = ui.label(v(permissions), .{ .text = origins.text(0), .frame = o.rect(12, row_y, width - 180, 24), .font_size = 13, .color = .primary });
-            _ = self.ui_scope.button(v(permissions), .{ .title = "Reset", .frame = o.rect(width - 140, row_y, 64, 28), .tag = 0, .on_click = ui.onClick(self, resetPermission), .identifier = origins.text(0) });
-            inline for (.{ policies.Kind.location, policies.Kind.microphone, policies.Kind.camera }, 0..) |kind, i| {
-                self.permissionPicker(permissions, kind, origins.text(0), width, row_y + 30 + @as(f64, @floatFromInt(i)) * 36);
-            }
-            row_y += 150;
-        }
-        const download_box = settingsGroup(doc, "Downloads", width, y, 106);
-        y += 130;
-        _ = ui.label(v(download_box), .{ .text = "Save files to", .frame = o.rect(12, 38, 200, 24), .font_size = 13, .color = .primary });
-        const directory = if (self.downloadManager()) |m| o.text(send(m.directory(), "path", Id, .{})) else "~/Downloads";
-        _ = ui.label(v(download_box), .{ .text = directory, .frame = o.rect(12, @as(f64, 70), width - 250, 24), .font_size = 13, .color = .secondary });
-        _ = self.ui_scope.button(v(download_box), .{ .title = "Choose Folder…", .frame = o.rect(width - 220, 42, 144, 28), .tag = 0, .on_click = ui.onClick(self, chooseDownloadFolder) });
-        const data = settingsGroup(doc, "Browser Data", width, y, 88);
-        y += 112;
-        _ = ui.label(v(data), .{ .text = if (self.mode == .private) "Private permissions and download records are temporary." else "History, permissions, and download records are saved on this Mac.", .frame = o.rect(12, 40, width - 300, 34), .font_size = 13, .color = .secondary });
-        _ = self.ui_scope.button(v(data), .{ .title = "Show Profile Folder", .frame = o.rect(width - 240, 40, 164, 28), .tag = 0, .on_click = ui.onClick(self, showProfile) });
-        native_ui.frame(doc, o.rect(0, 0, width, y));
-    }
-    fn updateBlockerControls(self: *Window) !void {
-        const controls = self.settings_controls orelse return;
-        const installed = try self.store.db.setting("adblock.identifier") != null;
-        controls.checkbox.setEnabled(installed);
-        controls.checkbox.setChecked(if (blocker) |*b| b.enabled() else false);
-        controls.update.setTitle(if (installed) "Update EasyList" else "Install EasyList");
-        controls.update.setEnabled(if (blocker) |b| !b.updating else false);
-        const status = if (blocker) |b| if (b.updating) b.status() else o.text(b.failure) else "";
-        const summary = if (blocker) |b| o.text(try b.summary()) else "";
-        controls.status.setText(status);
-        controls.status.setColor(if (blocker != null and !blocker.?.updating and status.len > 0) .error_text else .secondary);
-        controls.status.view().setHidden(status.len == 0);
-        controls.summary.setText(summary);
-        controls.summary.view().setHidden(summary.len == 0);
-        var y: f64 = 74;
-        if (status.len > 0) y += 26;
-        var summary_frame = controls.summary.view().frame();
-        summary_frame.origin.y = y;
-        controls.summary.view().setFrame(summary_frame);
-        if (summary.len > 0) y += 26;
-        var hint = controls.hint.view().frame();
-        hint.origin.y = y + 4;
-        controls.hint.view().setFrame(hint);
-        var group = controls.group.frame();
-        const height = y + 60;
-        const delta = height - group.size.height;
-        if (delta == 0) return;
-        const document = send(ui.native.id(controls.group), "superview", Id, .{});
-        const children = send(document, "subviews", Id, .{});
-        for (0..send(children, "count", usize, .{})) |i| {
-            const child = v(send(children, "objectAtIndex:", Id, .{i}));
-            var frame = child.frame();
-            if (frame.origin.y > group.origin.y) {
-                frame.origin.y += delta;
-                child.setFrame(frame);
-            }
-        }
-        group.size.height = height;
-        controls.group.setFrame(group);
-        var frame = v(document).frame();
-        frame.size.height += delta;
-        v(document).setFrame(frame);
-    }
-    fn permissionPicker(self: *Window, parent: Id, kind: policies.Kind, origin: ?[]const u8, width: f64, y: f64) void {
-        const title = switch (kind) {
-            .location => "Location",
-            .microphone => "Microphone",
-            .camera => "Camera",
-        };
-        _ = ui.label(v(parent), .{ .text = title, .frame = o.rect(12, y + 4, width - 280, 24), .font_size = 13, .color = .primary });
-        const popup = self.ui_scope.picker(v(parent), .{
-            .frame = o.rect(width - 220, y, 144, 28),
-            .tag = @as(isize, @intCast(@backingInt(kind))),
-            .identifier = origin orelse "",
-            .accessibility_label = title,
-            .on_change = ui.onChange(ui.Picker, self, permissionSetting),
-        });
-        inline for (.{ "Ask", "Allow", "Block" }, 0..) |name, i| popup.add(name, @intCast(i));
-        _ = popup.select(@intCast(@backingInt(policies.get(self.store.db, kind, origin) catch .ask)));
-    }
-    fn zoomPicker(self: *Window, parent: Id, origin: []const u8, rect: o.Rect, level: f64) void {
-        const popup = self.ui_scope.picker(v(parent), .{
-            .frame = rect,
-            .identifier = origin,
-            .on_change = ui.onChange(ui.Picker, self, zoomSetting),
-        });
-        const current: usize = @intFromFloat(@round(level * 100));
-        var included = false;
-        for ([_]usize{ 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300 }) |percent| {
-            var buf: [16]u8 = undefined;
-            popup.add(std.fmt.bufPrint(&buf, "{d}%", .{percent}) catch unreachable, @intCast(percent));
-            if (percent == current) included = true;
-        }
-        if (!included) {
-            var buf: [16]u8 = undefined;
-            popup.add(std.fmt.bufPrint(&buf, "{d}%", .{current}) catch unreachable, @intCast(current));
-        }
-        _ = popup.select(@intCast(current));
-    }
-
     fn showDialog(self: *Window, tab: *Tab, message: Id, default_text: Id, block: Id, origin: Id, kind: @FieldType(Dialog, "kind")) void {
         self.cancelFilePanel();
         if (self.dialog != null) self.finishDialog(false);
@@ -1194,15 +977,142 @@ const Window = struct {
         if (self.file_panel) |panel| broder_open_panel_cancel(panel.session);
     }
 };
-fn settingsGroup(parent: Id, title: []const u8, width: f64, y: f64, height: f64) Id {
-    const box = native_ui.view("BroderView", o.rect(24, y, width - 48, height));
-    native_ui.background(box, native_ui.alpha(native_ui.color("labelColor"), 0.025), 8);
-    native_ui.border(box, 0.12);
-    _ = ui.label(v(box), .{ .text = title, .frame = o.rect(12, 10, width - 72, 20), .font_size = 13, .color = .primary });
-    native_ui.add(parent, box);
-    o.release(box);
-    return box;
+fn pageForKind(kind: model.Kind) ?internal_pages.Page {
+    return switch (kind) {
+        .settings => .settings,
+        .history => .history,
+        else => null,
+    };
 }
+/// Only committed changes are published, and profile changes never cross sessions.
+fn notifyInternal(page: internal_pages.Page, db: ?sql.Database) void {
+    for (windows.items) |w| {
+        if (w.closed) continue;
+        if (db) |scope| if (w.store.db.handle != scope.handle) continue;
+        for (w.tabs.items) |tab| if (pageForKind(tab.kind) == page and tab.web != null) internal_bridge.notify(tab.web, page);
+    }
+}
+fn settingsSnapshot(w: *Window) !Id {
+    return settings_service.snapshot(w.store.db, .{
+        .private = w.mode == .private,
+        .is_default = broder_is_default_browser(),
+        .default_pending = broder_default_browser_pending(),
+        .default_error = default_browser_error,
+        .passkeys_available = passkeys.available(),
+        .adblock_installed = if (blocker) |*b| try b.db.setting("adblock.identifier") != null else false,
+        .adblock_enabled = if (blocker) |*b| b.enabled() else false,
+        .adblock_updating = if (blocker) |b| b.updating else false,
+        .adblock_status = if (blocker) |b| if (b.updating) b.status() else o.text(b.failure) else "",
+        .adblock_summary = if (blocker) |b| try b.summary() else null,
+        .download_directory = if (w.downloadManager()) |m| send(m.directory(), "path", Id, .{}) else send(str("~/Downloads"), "stringByExpandingTildeInPath", Id, .{}),
+    });
+}
+fn applySettingsChanges(db: sql.Database, changes: settings_service.Changes) void {
+    for (windows.items) |w| {
+        if (w.closed or w.store.db.handle != db.handle) continue;
+        for (w.tabs.items) |tab| {
+            if (tab.kind != .web or tab.web == null) continue;
+            if (changes.zoom) send(tab.web, "setPageZoom:", void, .{model.zoom(db, a.url(o.text(tab.url))) catch 1});
+            if (changes.camera) send(tab.web, "setCameraCaptureState:completionHandler:", void, .{ @as(usize, 0), @as(Id, null) });
+            if (changes.microphone) send(tab.web, "setMicrophoneCaptureState:completionHandler:", void, .{ @as(usize, 0), @as(Id, null) });
+        }
+    }
+    if (changes.adblock) blockerChanged();
+    if (changes.zoom or changes.camera or changes.microphone or changes.permissions or changes.location or changes.downloads) notifyInternal(.settings, db);
+}
+fn patchSettings(w: *Window, params: Id) !void {
+    var patch = try settings_service.parsePatch(alloc, params);
+    defer patch.deinit();
+    const changes = try settings_service.apply(w.store.db, database orelse return error.NotAvailable, patch);
+    // No WebKit effects or invalidations until all database writes commit.
+    applySettingsChanges(w.store.db, changes);
+}
+fn internalDispatch(web: Id, method: Id, params: Id, token: Id) callconv(.c) void {
+    dispatchInternal(web, o.text(method), params, token) catch |err| {
+        internal_bridge.reject(token, @errorName(err), switch (err) {
+            error.InvalidParameters, error.InvalidParams, error.InvalidCursor, error.InvalidVisitID => "The request is invalid.",
+            error.NotAvailable => "This action is unavailable in this browsing session.",
+            error.MixedScopes => "Patch application-wide and private-session settings separately.",
+            error.UnknownCommand => "This command is not supported.",
+            error.MissingVisit => "This history entry no longer exists.",
+            else => "The action could not be completed.",
+        });
+        report(err);
+    };
+}
+fn dispatchInternal(web: Id, method: []const u8, params: Id, token: Id) !void {
+    if (!internal_bridge.valid(token)) return;
+    const found = forWeb(web) orelse return error.NotAvailable;
+    const w = found.window;
+    const page = pageForKind(found.tab.kind) orelse return error.NotAvailable;
+    if (page == .history) {
+        if (std.mem.eql(u8, method, "history.query")) {
+            internal_bridge.reply(token, try history_service.query(w.store.db, params, w.mode == .private));
+            return;
+        }
+        if (std.mem.eql(u8, method, "history.open")) {
+            try j.keys(params, &.{"id"});
+            const visit = try history_service.resolve(w.store.db, j.get(params, "id")) orelse return error.MissingVisit;
+            _ = try w.addLinkTabFrom(found.tab.id, visit.url, true, visit.id);
+            try w.sync();
+            internal_bridge.reply(token, j.object());
+            return;
+        }
+        return error.UnknownMethod;
+    }
+    if (std.mem.eql(u8, method, "settings.get")) {
+        try j.keys(params, &.{});
+        internal_bridge.reply(token, try settingsSnapshot(w));
+        return;
+    }
+    if (std.mem.eql(u8, method, "settings.patch")) {
+        try patchSettings(w, params);
+    } else if (std.mem.eql(u8, method, "commands.execute")) {
+        switch (try settings_commands.parse(params)) {
+            .@"adblock.update" => {
+                if (blocker) |*b| b.update() else return error.NotAvailable;
+            },
+            .@"downloads.chooseDirectory" => {
+                const manager = w.downloadManager() orelse return error.NotAvailable;
+                internal_bridge.chooseDirectory(web, token, manager.directory(), downloadDirectoryChosen);
+                return;
+            },
+            .@"browser.setDefault" => {
+                o.release(default_browser_error);
+                default_browser_error = null;
+                broder_set_default_browser(defaultBrowserChanged);
+                notifyInternal(.settings, null);
+            },
+            .@"system.openPrivacy" => {
+                if (!send(send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{}), "openURL:", bool, .{a.url("x-apple.systempreferences:com.apple.preference.security")})) return error.NotAvailable;
+            },
+            .@"profile.reveal" => {
+                if (w.mode == .private) return error.NotAvailable;
+                try openProfile();
+            },
+        }
+    } else return error.UnknownMethod;
+    internal_bridge.reply(token, j.object());
+}
+fn downloadDirectoryChosen(web: Id, token: Id, url: Id) callconv(.c) void {
+    if (!internal_bridge.valid(token)) return;
+    const found = forWeb(web) orelse {
+        internal_bridge.reject(token, "cancelled", "The page was closed.");
+        return;
+    };
+    if (url != null) {
+        const patch = j.object();
+        j.set(patch, "downloads.directory", send(url, "path", Id, .{}));
+        patchSettings(found.window, patch) catch {
+            internal_bridge.reject(token, "storage", "The folder could not be saved.");
+            return;
+        };
+    }
+    const result = j.object();
+    j.set(result, "cancelled", j.boolean(url == null));
+    internal_bridge.reply(token, result);
+}
+
 fn eq(x: Id, y: Id) bool {
     return x == y or (x != null and y != null and send(x, "isEqual:", bool, .{y}));
 }
@@ -1278,7 +1188,6 @@ fn load(w: *Window, tab: *Tab, url: Id) !void {
         native_ui.remove(w.native_page);
         w.native_page = null;
         w.native_scroll = null;
-        w.settings_controls = null;
         w.clearDownloadProgress();
     }
     if (tab == w.selected()) {
@@ -1318,9 +1227,14 @@ fn makeWindowModeAt(existing: Id, url: Id, create_initial: bool, mode: Window.Mo
     if (parent) |p| if (p.closed or p.mode != mode) return error.InvalidParentWindow;
     var registered = false;
     const is_private = mode == .private;
-    const owner = if (is_private) (if (parent) |p| p.storage_owner else null) else null;
-    const db = if (owner) |p| p.store.db else if (is_private) try sql.Database.openEphemeral() else database orelse return error.NoDatabase;
-    errdefer if (!registered and is_private and owner == null) db.deinit();
+    const session: ?*browser_session.Session = if (is_private)
+        (if (parent) |p| p.session.?.retain() else try browser_session.Session.create(delegate, downloadsChanged, downloadsProgressChanged, iconsChanged))
+    else
+        null;
+    errdefer if (!registered) {
+        if (session) |shared| shared.release();
+    };
+    const db = if (session) |shared| shared.db else database orelse return error.NoDatabase;
     const w = try alloc.create(Window);
     errdefer if (!registered) alloc.destroy(w);
     const native = send(send(o.cls("BroderWindow"), "alloc", Id, .{}), "initWithContentRect:styleMask:backing:defer:", Id, .{ o.rect(0, 0, 1180, 800), @as(usize, 1 | 2 | 4 | 8 | 32768), @as(usize, 2), false });
@@ -1372,21 +1286,12 @@ fn makeWindowModeAt(existing: Id, url: Id, create_initial: bool, mode: Window.Mo
     send(content_layer, "setMasksToBounds:", void, .{true});
     native_ui.add(root, content);
     o.release(content);
-    w.* = .{ .mode = mode, .ui_scope = ui.Scope.init(), .native = native, .root = root, .backdrop = backdrop, .window_glass = window_glass, .strip = strip, .strip_doc = doc, .strip_tabs = tabs, .content = content, .store = try model.Store.init(db, existing) };
+    w.* = .{ .mode = mode, .session = session, .ui_scope = ui.Scope.init(), .native = native, .root = root, .backdrop = backdrop, .window_glass = window_glass, .strip = strip, .strip_doc = doc, .strip_tabs = tabs, .content = content, .store = try model.Store.init(db, existing) };
     errdefer if (!registered) {
         w.ui_scope.deinit();
-        o.release(w.website_data);
-        if (w.owned_downloads) |*manager| manager.deinit();
         if (existing == null) db.execute("DELETE FROM windows WHERE id=?", &.{value(w.store.window)}) catch {};
         w.store.deinit();
     };
-    if (is_private) {
-        w.storage_owner = owner orelse w;
-        if (owner == null) {
-            w.website_data = o.retain(send(o.cls("WKWebsiteDataStore"), "nonPersistentDataStore", Id, .{}));
-            w.owned_downloads = .{ .db = db, .delegate = delegate, .changed = downloadsChanged, .progress_changed = downloadsProgressChanged };
-        }
-    }
     if (is_private) {
         w.private_badge = ui.native.id(ui.label(v(root), .{ .text = "Private", .font_size = 12, .alignment = .center }));
     }
@@ -1401,7 +1306,6 @@ fn makeWindowModeAt(existing: Id, url: Id, create_initial: bool, mode: Window.Mo
     } else if (try db.string("SELECT frame FROM windows WHERE id=?", &.{value(w.store.window)})) |saved| {
         send(native, "setFrame:display:", void, .{ NSRectFromString(saved), true });
     } else send(native, "center", void, .{});
-    if (w.storage_owner) |storage| storage.storage_users += 1;
     windows.appendAssumeCapacity(w);
     registered = true;
     // Registered windows retain stable identity until application shutdown.
@@ -1459,11 +1363,12 @@ fn perform(w: *Window, action: Action) !void {
         .forward => {
             _ = send(w.web(), "goForward", Id, .{});
         },
-        .reload => {
-            _ = send(w.web(), "reload", Id, .{});
-        },
-        .reload_origin => {
-            _ = send(w.web(), "reloadFromOrigin", Id, .{});
+        .reload, .reload_origin => {
+            if (w.selected()) |tab| {
+                if (pageForKind(tab.kind)) |page| internal_bridge.load(tab.web, page) else {
+                    _ = if (action == .reload) send(tab.web, "reload", Id, .{}) else send(tab.web, "reloadFromOrigin", Id, .{});
+                }
+            }
         },
         .stop => send(w.web(), "stopLoading", void, .{}),
         .history, .downloads, .settings => {
@@ -1480,14 +1385,19 @@ fn perform(w: *Window, action: Action) !void {
         .find_previous => w.find(true),
         .zoom_in, .zoom_out, .zoom_reset => {
             if (w.selected()) |tab| {
+                if (pageForKind(tab.kind) != null) {
+                    send(tab.web, "setPageZoom:", void, .{model.clampZoom(if (action == .zoom_reset) 1 else send(tab.web, "pageZoom", f64, .{}) + @as(f64, if (action == .zoom_in) 0.1 else -0.1))});
+                    return;
+                }
                 if (action == .zoom_reset) {
                     broder_web_zoom_reset(tab.web);
                 }
                 const level = send(tab.web, "pageZoom", f64, .{});
                 try model.setZoom(w.store.db, a.url(o.text(tab.url)), if (action == .zoom_reset) 1 else level + @as(f64, if (action == .zoom_in) 0.1 else -0.1));
+                notifyInternal(.settings, w.store.db);
                 for (windows.items) |other| {
                     if (other.closed or other.store.db.handle != w.store.db.handle) continue;
-                    for (other.tabs.items) |t| if (t.web != null) {
+                    for (other.tabs.items) |t| if (t.kind == .web and t.web != null) {
                         send(t.web, "setPageZoom:", void, .{try model.zoom(w.store.db, a.url(o.text(t.url)))});
                     };
                 }
@@ -1504,9 +1414,11 @@ fn perform(w: *Window, action: Action) !void {
             };
         },
         .inspector => {
-            _ = web_inspector.show(w.web(), delegate);
+            if (w.selected()) |tab| if (tab.kind == .web) {
+                _ = web_inspector.show(tab.web, delegate);
+            };
         },
-        .profile => openProfile(),
+        .profile => try openProfile(),
         .quit => send(application, "terminate:", void, .{@as(Id, null)}),
     }
 }
@@ -1658,7 +1570,8 @@ fn validateMenuItem(_: Id, _: o.Sel, item: Id) callconv(.c) bool {
     }
     if (action == o.sel("action:") and send(item, "tag", isize, .{}) == @backingInt(Action.inspector)) {
         const w = active() orelse return false;
-        return web_inspector.available(w.web());
+        const tab = w.selected() orelse return false;
+        return tab.kind == .web and web_inspector.available(tab.web);
     }
     return true;
 }
@@ -2141,7 +2054,7 @@ fn findDone(context: ?*anyopaque, found: bool) callconv(.c) void {
 }
 fn textChanged(w: *Window, field: ui.TextField) void {
     const id = ui.native.id(field);
-    if (id == w.input) w.search() catch |e| report(e) else if (id == w.find_input) w.find(false) else if (id == w.history_input) w.renderHistory(field.text()) catch |e| report(e);
+    if (id == w.input) w.search() catch |e| report(e) else if (id == w.find_input) w.find(false);
 }
 fn textCommand(w: *Window, field: ui.TextField, key: ui.Command) bool {
     const id = ui.native.id(field);
@@ -2183,19 +2096,6 @@ fn textCommand(w: *Window, field: ui.TextField, key: ui.Command) bool {
     }
 }
 
-fn historyEntry(w: *Window, sender: ui.Button) void {
-    const source = w.selected() orelse return;
-    const id = @as(i64, sender.tag());
-    const address = w.store.db.string("SELECT url FROM visits WHERE id=?", &.{.{ .integer = id }}) catch |e| {
-        report(e);
-        return;
-    };
-    _ = w.addLinkTabFrom(source.id, a.url(o.text(address)), true, id) catch |e| {
-        report(e);
-        return;
-    };
-    w.sync() catch |e| report(e);
-}
 fn didStart(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
     passkeys.cancel(web);
     if (forWeb(web)) |found| {
@@ -2242,7 +2142,7 @@ fn responsePolicy(_: Id, _: o.Sel, web: Id, response: Id, handler: Id) callconv(
 }
 fn managerForDownload(download: Id) ?*downloads.Manager {
     for (windows.items) |w| {
-        if (w.owned_downloads) |*manager| if (manager.contains(download)) return manager;
+        if (!w.closed) if (w.session) |session| if (session.download_manager.contains(download)) return &session.download_manager;
     }
     if (download_manager) |*manager| if (manager.contains(download)) return manager;
     return null;
@@ -2305,16 +2205,21 @@ fn cancelDownload(w: *Window, sender: ui.Button) void {
 }
 fn retryDownload(w: *Window, sender: ui.Button) void {
     const manager = w.downloadManager() orelse return;
-    const host = if (w.storage_owner) |owner| blk: {
-        if (owner.owned_download_host == null) {
+    const host = if (w.session) |owner| blk: {
+        if (owner.download_host == null) {
             const config = o.new("WKWebViewConfiguration");
             defer o.release(config);
             w.configureWeb(config);
-            owner.owned_download_host = send(send(o.cls("WKWebView"), "alloc", Id, .{}), "initWithFrame:configuration:", Id, .{ o.rect(0, 0, 1, 1), config });
+            owner.download_host = send(send(o.cls("WKWebView"), "alloc", Id, .{}), "initWithFrame:configuration:", Id, .{ o.rect(0, 0, 1, 1), config });
         }
-        break :blk owner.owned_download_host;
+        break :blk owner.download_host;
     } else blk: {
-        if (download_host == null) download_host = o.new("WKWebView");
+        if (download_host == null) {
+            const config = o.new("WKWebViewConfiguration");
+            defer o.release(config);
+            w.configureWeb(config);
+            download_host = send(send(o.cls("WKWebView"), "alloc", Id, .{}), "initWithFrame:configuration:", Id, .{ o.rect(0, 0, 1, 1), config });
+        }
         break :blk download_host;
     };
     manager.retry(sender.identifier(), host) catch |e| report(e);
@@ -2363,16 +2268,14 @@ fn downloadsChanged() void {
 fn blockerChanged() void {
     if (blocker) |*b| for (windows.items) |w| {
         if (w.closed) continue;
-        for (w.tabs.items) |tab| if (tab.web != null) {
+        for (w.tabs.items) |tab| if (tab.kind == .web and tab.web != null) {
             b.apply(send(send(tab.web, "configuration", Id, .{}), "userContentController", Id, .{}));
         };
     };
-    for (windows.items) |w| {
-        if (!w.closed and w.settings_controls != null) w.updateBlockerControls() catch |e| report(e);
-    }
+    notifyInternal(.settings, null);
 }
-// Both geolocation selectors use WKPermissionDecision, as does media capture.
-// The SPI is needed on macOS 15/26; macOS 27 also exposes the public selector.
+// macOS 27 provides the public geolocation permission delegate. The location
+// provider bridge remains separate and is still required for WebKit delivery.
 fn locationRequest(_: Id, _: o.Sel, web: Id, origin: Id, frame: Id, handler: Id) callconv(.c) void {
     const requester = if (frame != null) send(frame, "securityOrigin", Id, .{}) else origin;
     requestPermission(web, requester, &.{.location}, "Allow this website to use your location? You can change this in Settings.", handler);
@@ -2415,7 +2318,11 @@ fn requestPermission(web: Id, origin: Id, kinds: []const policies.Kind, message:
         return;
     };
     const url = policies.originURL(origin);
-    const decision = policies.requestDecision(found.window.store.db, kinds, url) catch .block;
+    const decision = policies.requestDecision(found.window.store.db, kinds, url) catch {
+        broder_permission(handler, 2);
+        return;
+    };
+    notifyInternal(.settings, found.window.store.db);
     if (decision != .ask) {
         broder_permission(handler, permissionValue(decision));
         return;
@@ -2428,10 +2335,18 @@ fn requestPermission(web: Id, origin: Id, kinds: []const policies.Kind, message:
     found.window.dialog.?.permission_kinds = kinds;
 }
 fn savePermission(w: *Window, d: Dialog, decision: policies.Decision) void {
+    var changed = false;
     for (d.permission_kinds) |kind| {
         const old = policies.get(w.store.db, kind, o.text(d.origin)) catch .block;
-        if (old == .ask) policies.set(w.store.db, kind, o.text(d.origin), decision) catch |e| report(e);
+        if (old == .ask) {
+            policies.set(w.store.db, kind, o.text(d.origin), decision) catch |e| {
+                report(e);
+                continue;
+            };
+            changed = true;
+        }
     }
+    if (changed) notifyInternal(.settings, w.store.db);
 }
 fn permissionBlock(w: *Window, _: ui.Button) void {
     if (w.dialog) |d| {
@@ -2439,87 +2354,21 @@ fn permissionBlock(w: *Window, _: ui.Button) void {
         w.finishDialog(false);
     }
 }
-fn permissionSetting(w: *Window, sender: ui.Picker) void {
-    const kind: policies.Kind = @fromBackingInt(@intCast(@as(usize, @intCast(sender.tag()))));
-    const origin = sender.identifier();
-    const decision: policies.Decision = @fromBackingInt(@intCast(@as(usize, @intCast(sender.selection() orelse return))));
-    policies.set(w.store.db, kind, if (origin.len == 0) null else origin, decision) catch |e| report(e);
-    for (windows.items) |other| {
-        if (other.closed or other.store.db.handle != w.store.db.handle) continue;
-        for (other.tabs.items) |tab| {
-            if (tab.web == null) continue;
-            if (kind == .camera) send(tab.web, "setCameraCaptureState:completionHandler:", void, .{ @as(usize, 0), @as(Id, null) });
-            if (kind == .microphone) send(tab.web, "setMicrophoneCaptureState:completionHandler:", void, .{ @as(usize, 0), @as(Id, null) });
-        }
-    }
-}
-fn zoomSetting(w: *Window, sender: ui.Picker) void {
-    const percent = sender.selection() orelse return;
-    const origin = str(sender.identifier());
-    const level = @as(f64, @floatFromInt(percent)) / 100;
-    if (o.text(origin).len == 0) {
-        var buf: [32]u8 = undefined;
-        w.store.db.setSetting("zoom.default", std.fmt.bufPrint(&buf, "{d}", .{level}) catch return) catch |e| report(e);
-    } else model.setZoom(w.store.db, a.url(o.text(origin)), level) catch |e| report(e);
-    for (windows.items) |other| {
-        if (other.closed or other.store.db.handle != w.store.db.handle) continue;
-        for (other.tabs.items) |tab| {
-            if (tab.web != null) send(tab.web, "setPageZoom:", void, .{model.zoom(w.store.db, a.url(o.text(tab.url))) catch 1});
-        }
-    }
-}
-fn resetPermission(w: *Window, sender: ui.Button) void {
-    policies.remove(w.store.db, sender.identifier()) catch |e| report(e);
-    refreshNative(.settings);
-}
-fn resetZoom(w: *Window, sender: ui.Button) void {
-    w.store.db.execute("DELETE FROM site_zoom WHERE origin=?", &.{value(str(sender.identifier()))}) catch |e| report(e);
-    refreshNative(.settings);
-}
-fn installFilters(_: *Window, _: ui.Button) void {
-    if (blocker) |*b| b.update();
-}
-fn toggleFilters(_: *Window, sender: ui.Checkbox) void {
-    if (blocker) |*b| b.setEnabled(sender.checked()) catch |e| report(e);
-}
-fn chooseDownloadFolder(w: *Window, _: ui.Button) void {
-    const manager = w.downloadManager() orelse return;
-    const panel = send(o.cls("NSOpenPanel"), "openPanel", Id, .{});
-    send(panel, "setCanChooseDirectories:", void, .{true});
-    send(panel, "setCanChooseFiles:", void, .{false});
-    send(panel, "setCanCreateDirectories:", void, .{true});
-    send(panel, "setDirectoryURL:", void, .{manager.directory()});
-    if (send(panel, "runModal", isize, .{}) == 1) {
-        manager.db.setSetting("downloads.directory", a.absolute(send(panel, "URL", Id, .{}))) catch |e| report(e);
-        refreshNative(.settings);
-    }
-}
-fn privacySettings(_: *Window, _: ui.Button) void {
-    _ = send(send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{}), "openURL:", bool, .{a.url("x-apple.systempreferences:com.apple.preference.security")});
-}
-fn setDefaultBrowser(_: *Window, _: ui.Button) void {
-    o.release(default_browser_error);
-    default_browser_error = null;
-    broder_set_default_browser(defaultBrowserChanged);
-    refreshNative(.settings);
-}
 fn defaultBrowserChanged(error_message: Id) callconv(.c) void {
     o.release(default_browser_error);
     default_browser_error = o.retain(error_message);
-    refreshNative(.settings);
+    notifyInternal(.settings, null);
 }
-fn showProfile(_: *Window, _: ui.Button) void {
-    openProfile();
-}
-fn openProfile() void {
+fn openProfile() !void {
     const path = profileDirectory();
-    _ = send(send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{}), "openURL:", bool, .{send(o.cls("NSURL"), "fileURLWithPath:", Id, .{path})});
+    if (!send(send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{}), "openURL:", bool, .{send(o.cls("NSURL"), "fileURLWithPath:", Id, .{path})})) return error.NotAvailable;
 }
 fn commitVisit(w: *Window, tab: *Tab) !void {
     const url = send(tab.web, "URL", Id, .{});
     const title = send(tab.web, "title", Id, .{});
     const visit = try model.recordVisit(w.store.db, url, o.text(title), model.now(), &.{}, tab.id, tab.navigation_source);
     tab.visit = visit;
+    if (visit != null) notifyInternal(.history, w.store.db);
     tab.navigation_pending = false;
     tab.navigation_recorded = true;
     reconcileActivity(.navigation, false);
@@ -2646,6 +2495,7 @@ fn updateMetadata(w: *Window, tab: *Tab) !void {
         if (url_changed) try db.execute("UPDATE visits SET url=? WHERE id=? AND url IS NOT ?", &.{ value(text), .{ .integer = id }, value(text) });
     };
     try db.exec("COMMIT");
+    if (!tab.navigation_pending and tab.visit != null) notifyInternal(.history, db);
     if (url_changed) {
         tab.icon_generation += 1;
         o.release(tab.icon_candidates);
@@ -2675,7 +2525,7 @@ fn webChanged(_: ?*anyopaque, web: Id, changes: c_uint) callconv(.c) void {
     // Resolve ownership at delivery time: a live WebView can move to a child
     // window, and a replaced/closed WebView must never update its old tab.
     const found = forWeb(web) orelse return;
-    if (changes & 1 != 0) {
+    if (found.tab.kind == .web and changes & 1 != 0) {
         updateMetadata(found.window, found.tab) catch |e| report(e);
     }
     // Audio-only notifications update the cell without writing visit metadata.
@@ -2689,6 +2539,10 @@ fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(.c) 
         return;
     };
     const url = send(send(action, "request", Id, .{}), "URL", Id, .{});
+    if (eqText(send(url, "scheme", Id, .{}), "broder")) {
+        broder_policy(handler, 0);
+        return;
+    }
     const flags = send(action, "modifierFlags", usize, .{});
     const type_ = send(action, "navigationType", isize, .{});
     if (type_ == 0 and flags & command != 0) {
@@ -2710,6 +2564,8 @@ fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(.c) 
     broder_policy(handler, if (!allowed) 0 else if (send(action, "shouldPerformDownload", bool, .{})) 2 else 3);
 }
 fn createWeb(_: Id, _: o.Sel, web: Id, configuration: Id, action: Id, _: Id) callconv(.c) Id {
+    const requested = send(send(action, "request", Id, .{}), "URL", Id, .{});
+    if (eqText(send(requested, "scheme", Id, .{}), "broder")) return null;
     const found = forWeb(web) orelse return null;
     const id = found.window.addLinkTab(found.tab.id, null, false) catch |e| {
         report(e);
@@ -3040,7 +2896,6 @@ pub fn register() void {
     o.method(d, "_webView:saveDataToFile:suggestedFilename:mimeType:originatingURL:", &saveWebData, "v@:@@@@@");
     o.method(d, "_webView:dragDestinationActionMaskForDraggingInfo:", &webDragActions, "Q@:@@");
     o.method(d, "webViewDidClose:", &webClosed, "v@:@");
-    o.method(d, "_webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:", &locationRequest, "v@:@@@@?");
     o.method(d, "webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:", &locationRequest, "v@:@@@@?");
     o.method(d, "_webView:queryPermission:forOrigin:completionHandler:", &queryPermission, "v@:@@@@?");
     o.method(d, "openLinkTab:", &openLinkTab, "v@:@");
@@ -3275,7 +3130,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try std.testing.expectEqual(@as(usize, 1), other.tabs.items.len);
     try std.testing.expect(w.selected().?.web == original);
     try perform(w, .history);
-    try std.testing.expect(w.native_page != null);
+    try std.testing.expect(w.native_page == null and w.web() != null);
     try perform(w, .settings);
     try std.testing.expect(w.selected().?.kind == .settings);
     try w.presentPalette(false);
@@ -3334,15 +3189,13 @@ test "AppKit window palette and live WebKit tab identity" {
         blocker.?.deinit();
         blocker = null;
     }
-    const controls = w.settings_controls.?;
-    const page = w.native_page;
-    const scroll = w.native_scroll.?;
-    scroll.scrollTo(.{ .y = 300 });
-    const position = scroll.position();
-    try std.testing.expect(position.y > 0);
+    const settings_web = w.web();
+    const initial_settings = try testInternalRequest(settings_web, "settings.get", "{}");
+    o.release(initial_settings);
+    try testWaitScript(settings_web, "document.getElementById('settings')?.hidden === false");
+    o.release(try testJavaScript(settings_web, "window.savedControl=document.getElementById('adblock-enabled');scrollTo(0,300);true"));
     const data = send(str("[{\"trigger\":{\"url-filter\":\"broder-fixture-ad\"},\"action\":{\"type\":\"block\"}}]"), "dataUsingEncoding:", Id, .{@as(usize, 4)});
     try blocker.?.install(data);
-    try std.testing.expectEqualStrings("Preparing filters…", o.text(send(ui.native.id(controls.status), "stringValue", Id, .{})));
     const filter_deadline = model.now() + 8;
     while (blocker.?.updating and model.now() < filter_deadline) pump();
     try std.testing.expect(!blocker.?.updating and blocker.?.failure == null);
@@ -3351,19 +3204,12 @@ test "AppKit window palette and live WebKit tab identity" {
     };
     defer Cleanup.broder_remove_rules(database.?.setting("adblock.identifier") catch null);
     try std.testing.expectEqualStrings("1", o.text(try database.?.setting("adblock.rule_count")));
-    const summary = o.text(send(ui.native.id(controls.summary), "stringValue", Id, .{}));
-    try std.testing.expect(std.mem.startsWith(u8, summary, "1 rules · Updated "));
-    try std.testing.expect(summary.len > "1 rules · Updated ".len);
-    try std.testing.expectEqual(position, scroll.position());
-    try std.testing.expect(w.native_page == page);
-    try std.testing.expectEqual(controls.checkbox, w.settings_controls.?.checkbox);
-    try testClick(ui.native.id(controls.checkbox));
+    try testWaitScript(settings_web, "document.getElementById('adblock-summary').textContent.startsWith('1 rules · Updated ')");
+    o.release(try testJavaScript(settings_web, "document.getElementById('adblock-enabled').click();true"));
+    try testWaitScript(settings_web, "document.getElementById('adblock-enabled').disabled === false && document.getElementById('adblock-enabled').checked === false");
     try std.testing.expect(!blocker.?.enabled());
-    try std.testing.expectEqual(position, scroll.position());
-    try std.testing.expect(w.native_page == page);
-    // Structural settings changes still rebuild, but restore the viewport.
-    refreshNative(.settings);
-    try std.testing.expectEqual(position, w.native_scroll.?.position());
+    try testWaitScript(settings_web, "window.savedControl === document.getElementById('adblock-enabled') && scrollY === 300");
+    try std.testing.expect(w.web() == settings_web and w.native_page == null);
     // LaunchServices can deliver URL events both before and after startup.
     const count_before = w.tabs.items.len;
     const incoming = send(o.cls("NSArray"), "arrayWithObject:", Id, .{a.url("about:blank")});
@@ -4375,6 +4221,41 @@ extern "c" fn broder_test_clipboard_install(bool) void;
 extern "c" fn broder_test_inspector_guard_ready() bool;
 extern "c" fn broder_test_inspector_presentation_attempted() bool;
 
+fn testWaitScript(web: Id, expression: []const u8) !void {
+    const deadline = model.now() + 10;
+    while (model.now() < deadline) {
+        const result = testJavaScript(web, expression) catch {
+            pump();
+            continue;
+        };
+        defer o.release(result);
+        if (send(result, "boolValue", bool, .{})) return;
+        pump();
+    }
+    std.debug.print("Internal page timed out: {s}\n", .{expression});
+    return error.InternalPageTimeout;
+}
+fn testInternalRequest(web: Id, method: []const u8, params: []const u8) !Id {
+    try testWaitScript(web, "typeof window.__broderDocument === 'string' && typeof window.__broderChanged === 'function'");
+    // Test inputs here are source-controlled JSON or decimal visit IDs.
+    var buffer: [4096]u8 = undefined;
+    const script = try std.fmt.bufPrint(&buffer, "window.testReply=null;webkit.messageHandlers.broder.postMessage({{version:1,id:'native-test',document:window.__broderDocument,method:'{s}',params:{s}}}).then(r=>window.testReply=r,e=>window.testReply={{error:{{message:String(e)}}}});true", .{ method, params });
+    o.release(try testJavaScript(web, script));
+    try testWaitScript(web, "window.testReply !== null");
+    const reply = try testJavaScript(web, "window.testReply");
+    defer o.release(reply);
+    if (j.get(reply, "error") != null) {
+        std.debug.print("Internal request {s}: {s}\n", .{ method, o.text(send(j.get(reply, "error"), "description", Id, .{})) });
+        return error.InternalRequestFailed;
+    }
+    return o.retain(j.get(reply, "result"));
+}
+fn testOpenHistory(w: *Window, visit: i64) !void {
+    try perform(w, .history);
+    var buffer: [64]u8 = undefined;
+    o.release(try testInternalRequest(w.web(), "history.open", try std.fmt.bufPrint(&buffer, "{{\"id\":\"{d}\"}}", .{visit})));
+}
+
 fn testJavaScript(web: Id, script: []const u8) !Id {
     var evaluation = Evaluation{};
     broder_evaluate(web, str(script), &evaluation, evaluated);
@@ -4915,7 +4796,7 @@ test "WebKit location and website permission checks" {
     defer _ = broder_test_location_source(false);
     // Check the actual registered delegate: a settings-only policy test missed
     // the absent location callback and left WebKit handling it independently.
-    try std.testing.expect(send(delegate, "respondsToSelector:", bool, .{o.sel("_webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:")}));
+    try std.testing.expect(send(delegate, "respondsToSelector:", bool, .{o.sel("webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:")}));
     try std.testing.expect(send(delegate, "respondsToSelector:", bool, .{o.sel("_webView:queryPermission:forOrigin:completionHandler:")}));
     for ([_]Window.Mode{ .regular, .private }) |mode| {
         const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
@@ -4939,7 +4820,7 @@ test "WebKit location and website permission checks" {
 
         // All request types use the same prompt and save policy. These native
         // completions deliberately stop before WebKit can start a camera/mic.
-        for ([_]isize{ 0, 1, 2, 3, 4 }) |request_type| {
+        for ([_]isize{ 0, 1, 2, 3 }) |request_type| {
             try policies.remove(w.store.db, origin);
             try testPermissionPrompt(w, origin, request_type, "Not Now", 2);
             try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM permission_overrides", &.{}));
@@ -5202,7 +5083,7 @@ test "context menu new windows request foreground after tracking ends" {
             defer send(destination.native, "performClose:", void, .{@as(Id, null)});
             try std.testing.expectEqual(mode, destination.mode);
             try std.testing.expect(source.selected() == source_tab);
-            if (mode == .private) try std.testing.expect(destination.storage_owner == source.storage_owner);
+            if (mode == .private) try std.testing.expect(destination.session == source.session);
             try std.testing.expectEqual(before_presentations + 1, broder_test_window_presentation_count());
             try std.testing.expect(broder_test_presented_window() == destination.native);
             if (std.mem.eql(u8, path, "/tab-loading")) {
@@ -5603,8 +5484,8 @@ fn testPrivateWindows(regular: *Window) !void {
     // A separately requested private window starts clean; related windows inherit.
     try std.testing.expect(private.store.db.handle != disk.handle);
     try std.testing.expect(private.store.db.handle != separate.store.db.handle);
-    try std.testing.expect(!send(private.storage_owner.?.website_data, "isPersistent", bool, .{}));
-    try std.testing.expect(private.storage_owner.?.website_data != separate.storage_owner.?.website_data);
+    try std.testing.expect(!send(private.session.?.website_data, "isPersistent", bool, .{}));
+    try std.testing.expect(private.session.?.website_data != separate.session.?.website_data);
     try std.testing.expect(send(websiteData(regular.web()), "isPersistent", bool, .{}));
     const files = try private.store.db.query("PRAGMA database_list", &.{});
     {
@@ -5612,12 +5493,12 @@ fn testPrivateWindows(regular: *Window) !void {
         while (try files.next()) try std.testing.expectEqualStrings("", files.text(2));
     }
     try std.testing.expectEqual(@as(i64, 2), try private.store.db.scalar("PRAGMA temp_store", &.{}));
-    try std.testing.expect(broder_test_cookie_set(private.storage_owner.?.website_data, "private-secret"));
-    try std.testing.expectEqual(@as(c_int, 1), broder_test_cookie_has(private.storage_owner.?.website_data, "private-secret"));
-    try std.testing.expectEqual(@as(c_int, 0), broder_test_cookie_has(separate.storage_owner.?.website_data, "private-secret"));
+    try std.testing.expect(broder_test_cookie_set(private.session.?.website_data, "private-secret"));
+    try std.testing.expectEqual(@as(c_int, 1), broder_test_cookie_has(private.session.?.website_data, "private-secret"));
+    try std.testing.expectEqual(@as(c_int, 0), broder_test_cookie_has(separate.session.?.website_data, "private-secret"));
     try std.testing.expectEqual(@as(c_int, 0), broder_test_cookie_has(websiteData(regular.web()), "private-secret"));
 
-    private.owned_icons.fetch = broder_test_icon_fetch;
+    private.session.?.icons.fetch = broder_test_icon_fetch;
     const source = private.selected().?;
     try std.testing.expect(source.web == null and private.palette_embedded);
     try load(private, source, a.url("about:blank"));
@@ -5634,10 +5515,10 @@ fn testPrivateWindows(regular: *Window) !void {
     const icon_deadline = model.now() + 8;
     while (source.favicon == null and model.now() < icon_deadline) pump();
     try std.testing.expect(source.favicon != null);
-    try std.testing.expect(private.owned_icons.entries.items.len > 0);
-    try std.testing.expectEqual(@as(usize, 0), separate.owned_icons.entries.items.len);
+    try std.testing.expect(private.session.?.icons.entries.items.len > 0);
+    try std.testing.expectEqual(@as(usize, 0), separate.session.?.icons.entries.items.len);
     for (icon_cache.entries.items) |entry| try std.testing.expect(!eqText(entry.key, "https://broder.test/private-only.png"));
-    separate.owned_icons.fetch = broder_test_icon_fetch;
+    separate.session.?.icons.fetch = broder_test_icon_fetch;
     try load(separate, separate.selected().?, a.url("about:blank"));
     _ = send(separate.web(), "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Separate private root</title><link rel=icon href=https://broder.test/private-only.png>"), a.url("https://private.broder.test/other") });
     const separate_deadline = model.now() + 8;
@@ -5682,7 +5563,7 @@ fn testPrivateWindows(regular: *Window) !void {
     try std.testing.expect(child.store.db.handle == private.store.db.handle);
     try std.testing.expect(websiteData(child.web()) == websiteData(source.web));
     try std.testing.expectEqual(Window.Mode.private, child.mode);
-    try std.testing.expect(child.storage_owner == private);
+    try std.testing.expect(child.session == private.session);
     try std.testing.expect(child.iconCache() == private.iconCache());
     const child_results = try separate.store.search("Private sentinel");
     {
@@ -5736,13 +5617,11 @@ fn testPrivateWindows(regular: *Window) !void {
     try std.testing.expectEqual(@as(i64, 0), try disk.scalar("SELECT count(*) FROM tabs WHERE url LIKE '%private.broder.test%'", &.{}));
     send(child.native, "performClose:", void, .{@as(Id, null)});
     try testPrivateDownload(moved, disk);
-    try std.testing.expectEqual(@as(usize, 0), private.storage_users);
-    try std.testing.expect(private.website_data == null and private.owned_downloads == null);
-    try std.testing.expectEqual(@as(usize, 0), private.owned_icons.entries.items.len);
+    try std.testing.expect(private.session == null and child.session == null and moved.session == null);
     try std.testing.expectError(error.InvalidParentWindow, makeWindowMode(null, null, true, .private, private));
     const fresh = try makeWindowMode(null, null, true, .private, null);
     defer send(fresh.native, "performClose:", void, .{@as(Id, null)});
-    try std.testing.expectEqual(@as(c_int, 0), broder_test_cookie_has(fresh.storage_owner.?.website_data, "private-secret"));
+    try std.testing.expectEqual(@as(c_int, 0), broder_test_cookie_has(fresh.session.?.website_data, "private-secret"));
     try std.testing.expectEqual(@as(i64, 0), try fresh.store.db.scalar("SELECT count(*) FROM visits", &.{}));
     try std.testing.expect(try fresh.store.reopen() == null);
     if (getenv("BRODER_SNAPSHOT")) |path| {
@@ -5801,8 +5680,8 @@ fn testPrivateDownload(w: *Window, regular: sql.Database) !void {
     const retried_deadline = model.now() + 10;
     while (!eqText(try w.store.db.string("SELECT status FROM downloads WHERE id='retry-private'", &.{}), "completed") and model.now() < retried_deadline) pump();
     try std.testing.expectEqualStrings("completed", o.text(try w.store.db.string("SELECT status FROM downloads WHERE id='retry-private'", &.{})));
-    try std.testing.expect(websiteData(w.storage_owner.?.owned_download_host) == websiteData(source_web));
-    try std.testing.expect(!send(websiteData(w.storage_owner.?.owned_download_host), "isPersistent", bool, .{}));
+    try std.testing.expect(websiteData(w.session.?.download_host) == websiteData(source_web));
+    try std.testing.expect(!send(websiteData(w.session.?.download_host), "isPersistent", bool, .{}));
     send(w.native, "performClose:", void, .{@as(Id, null)});
     // Closing private storage forgets the record but never deletes saved files.
     try std.testing.expect(send(files, "fileExistsAtPath:", bool, .{send(saved, "path", Id, .{})}));
@@ -6435,14 +6314,14 @@ fn testMultiWindowTabDragging() !void {
     const moved_origin = try testJavaScript(web, "String(performance.timeOrigin)");
     defer o.release(moved_origin);
     try std.testing.expectEqualStrings(o.text(origin), o.text(moved_origin));
-    // Built-in pages keep their normal tab image over the page and outside the
-    // window, even when a contents-preview transition is requested.
+    // Internal webpages use content previews; native Downloads keeps its tab image.
     for ([_]model.Kind{ .settings, .history, .downloads }) |kind| {
         const native = try makeWindowWithInitial(null, null, false);
         defer if (!native.closed) send(native.native, "performClose:", void, .{@as(Id, null)});
         _ = try native.store.add(kind, null, true);
         try native.sync();
         dragFixtureWindow(native, 100, 300);
+        if (native.web() != null) try testWaitScript(native.web(), "document.readyState === 'complete'");
         const native_button = ui.native.id(native.selected().?.cell.?.button);
         const scenario: [:0]const u8 = switch (kind) {
             .settings => "native-settings",
@@ -6454,7 +6333,7 @@ fn testMultiWindowTabDragging() !void {
         try dragSnapshot(scenario, "before-drag", "A built-in page uses native views.", native_button, &.{native});
         try std.testing.expect(broder_test_tab_drag_start(native_button));
         try dragSnapshot(scenario, "drag-start", "The native page starts with a normal tab ghost.", native_button, &.{native});
-        try std.testing.expect(broder_test_tab_drag_fixed_size(native_button, false));
+        try std.testing.expect(broder_test_tab_drag_fixed_size(native_button, kind != .downloads));
         // The size helper visits outside coordinates; end that session before
         // checking an inside-to-outside sequence with a fresh visibility latch.
         broder_test_tab_drag_end(native_button, false);
@@ -6552,7 +6431,8 @@ fn testMultiWindowTabDragging() !void {
     try dragSnapshot("private-transfer", "drag-end", "The empty private source closes while its live tab and shared storage survive in the destination.", null, &.{ private, related });
     try std.testing.expect(private.closed and related.selected() == private_tab);
     try std.testing.expect(private_tab.web == private_web and websiteData(private_web) == private_data);
-    try std.testing.expectEqual(@as(usize, 1), private.storage_users);
+    try std.testing.expect(private.session == null);
+    try std.testing.expectEqual(@as(usize, 1), related.session.?.users);
     try std.testing.expectEqual(@as(usize, 1), try related.store.count());
     try std.testing.expect(broder_test_desktop_isolated());
 }
@@ -7100,8 +6980,7 @@ test "AppKit visit events native activation idle navigation origins and private 
     pump();
     try std.testing.expectEqual(pushed, first.visit.?);
     // The history row's ID, rather than the currently selected page, is the origin.
-    const history_button = w.ui_scope.button(v(w.root), .{ .tag = @as(isize, @intCast(original)) });
-    historyEntry(w, history_button);
+    try testOpenHistory(w, original);
     const reopened_tab = w.selected().?;
     const reopened_visit = try waitForVisit(reopened_tab, null);
     try std.testing.expectEqual(original, try db.scalar("SELECT source_visit_id FROM visits WHERE id=?", &.{.{ .integer = reopened_visit }}));
@@ -7196,10 +7075,115 @@ test "AppKit upgrade restores saved tabs and can open legacy history" {
     const page = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("legacy.html")});
     try std.testing.expect(send(str("<!doctype html><title>Legacy history</title>"), "writeToURL:atomically:encoding:error:", bool, .{ page, true, @as(usize, 4), @as(Id, null) }));
     try db.execute("UPDATE visits SET url=? WHERE id=42", &.{value(str(a.absolute(page)))});
-    const button = restored.ui_scope.button(v(restored.root), .{ .tag = @as(isize, 42) });
-    historyEntry(restored, button);
+    try testOpenHistory(restored, 42);
     const visit = try waitForVisit(restored.selected().?, null);
     try std.testing.expectEqual(@as(i64, 42), try db.scalar("SELECT source_visit_id FROM visits WHERE id=?", &.{.{ .integer = visit }}));
     try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM visits WHERE id=42 AND tab_id IS NULL AND source_visit_id IS NULL", &.{}));
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "internal pages preserve session scope tab identity restore and website isolation" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const regular = try makeWindow(null, null);
+    const private = try makeWindowMode(null, null, true, .private, null);
+    const related = try private.childWindow(null, true);
+    const separate = try makeWindowMode(null, null, true, .private, null);
+    try perform(regular, .settings);
+    const regular_settings = regular.selected().?;
+    try perform(private, .settings);
+    const private_settings = private.selected().?;
+    try perform(related, .settings);
+    try perform(separate, .settings);
+    o.release(try testInternalRequest(regular_settings.web, "settings.patch", "{\"zoom.default\":1.25}"));
+    o.release(try testInternalRequest(private_settings.web, "settings.patch", "{\"zoom.default\":1.5}"));
+    try testWaitScript(related.web(), "document.getElementById('default-zoom')?.value === '1.5'");
+    try testWaitScript(separate.web(), "document.getElementById('default-zoom')?.value === '1'");
+    try testWaitScript(regular_settings.web, "document.getElementById('default-zoom')?.value === '1.25'");
+    try testWaitScript(private_settings.web, "document.getElementById('profile-reveal')?.disabled === true");
+    try std.testing.expectEqual(@as(f64, 1), send(private_settings.web, "pageZoom", f64, .{}));
+    try std.testing.expect(!send(websiteData(regular_settings.web), "isPersistent", bool, .{}));
+    try std.testing.expect(websiteData(private_settings.web) != private.session.?.website_data);
+    try std.testing.expect(send(send(regular_settings.web, "configuration", Id, .{}), "webExtensionController", Id, .{}) == null);
+    const website = try regular.store.add(.web, a.url("about:blank"), true);
+    try regular.sync();
+    try testWaitScript(regular.web(), "document.readyState === 'complete'");
+    const ordinary_bridge = try testJavaScript(regular.web(), "Boolean(window.webkit?.messageHandlers?.broder)");
+    defer o.release(ordinary_bridge);
+    try std.testing.expect(!send(ordinary_bridge, "boolValue", bool, .{}));
+    const ordinary_web = regular.web();
+    // Real bridge validation rejects the whole patch before DB or live-view effects.
+    o.release(try testJavaScript(regular_settings.web,
+        \\webkit.messageHandlers.broder.postMessage({version:1,id:'invalid-patch',document:__broderDocument,method:'settings.patch',params:{'zoom.default':2,'permissions.camera':'invalid'}}).then(r=>window.invalidPatchRejected=!!r.error);true
+    ));
+    try testWaitScript(regular_settings.web, "window.invalidPatchRejected === true");
+    try std.testing.expectEqual(@as(f64, 1.25), try model.zoom(regular.store.db, null));
+    try std.testing.expectEqual(@as(f64, 1.25), send(ordinary_web, "pageZoom", f64, .{}));
+    o.release(try testInternalRequest(regular_settings.web, "settings.patch", "{\"zoom.default\":1.375,\"permissions.camera\":\"block\"}"));
+    try std.testing.expectEqual(@as(f64, 1.375), send(ordinary_web, "pageZoom", f64, .{}));
+    try std.testing.expectEqual(@as(f64, 1), send(regular_settings.web, "pageZoom", f64, .{}));
+    const patched = try testInternalRequest(regular_settings.web, "settings.get", "{}");
+    defer o.release(patched);
+    try std.testing.expectEqualStrings("block", try j.string(j.get(j.get(patched, "values"), "permissions.camera")));
+    try std.testing.expectEqual(@as(f64, 1.375), try j.numeric(j.get(j.get(patched, "values"), "zoom.default")));
+    try regular.store.select(regular_settings.id);
+    try regular.sync();
+    try std.testing.expect(regular.web() == regular_settings.web);
+    // Typed addresses take the same browser command, keeping one Settings tab.
+    try regular.presentPalette(true);
+    ui.native.textField(regular.input).setText("broder://settings/");
+    try regular.search();
+    try regular.activateResult(0);
+    try std.testing.expect(regular.selected() == regular_settings);
+    // A moved page resolves its current session/window at message delivery.
+    const target = try makeWindowWithInitial(null, null, false);
+    const settings_web = regular_settings.web;
+    var index: usize = 0;
+    for (regular.tabs.items, 0..) |tab, i| if (tab == regular_settings) {
+        index = i;
+        break;
+    };
+    try moveTabTo(regular, index, target, 0, false);
+    try std.testing.expect(target.web() == settings_web);
+    o.release(try testInternalRequest(settings_web, "settings.patch", "{\"zoom.default\":1.1}"));
+    try std.testing.expectEqual(@as(f64, 1.1), try model.zoom(target.store.db, null));
+    // The parent's UI can close while the related private session stays alive.
+    closeWindow(private);
+    try std.testing.expect(private.session == null and related.session.?.users == 1);
+    const related_snapshot = try testInternalRequest(related.web(), "settings.get", "{}");
+    defer o.release(related_snapshot);
+    try std.testing.expectEqual(@as(f64, 1.5), try j.numeric(j.get(j.get(related_snapshot, "values"), "zoom.default")));
+    try std.testing.expectEqual(@as(i64, 0), try related.store.db.scalar("SELECT count(*) FROM visits", &.{}));
+    try std.testing.expectEqual(@as(i64, 0), try database.?.scalar("SELECT count(*) FROM visits WHERE url LIKE 'broder:%'", &.{}));
+    // Old persisted kinds reopen as internal views without changing their IDs/schema.
+    const saved_window = o.retain(target.store.window);
+    defer o.release(saved_window);
+    const saved_tab = o.retain(regular_settings.id);
+    defer o.release(saved_tab);
+    terminating = true;
+    closeWindow(target);
+    terminating = false;
+    const restored = try makeWindow(saved_window, null);
+    try std.testing.expect(eq(restored.selected().?.id, saved_tab));
+    try std.testing.expectEqual(model.Kind.settings, restored.selected().?.kind);
+    o.release(try testInternalRequest(restored.web(), "settings.get", "{}"));
+    const previous_document = try testJavaScript(restored.web(), "window.__broderDocument");
+    defer o.release(previous_document);
+    try perform(restored, .reload);
+    const reload_deadline = model.now() + 10;
+    while (model.now() < reload_deadline) {
+        const document = testJavaScript(restored.web(), "window.__broderDocument || ''") catch {
+            pump();
+            continue;
+        };
+        defer o.release(document);
+        if (o.text(document).len > 0 and !eq(document, previous_document)) break;
+        pump();
+    }
+    o.release(try testInternalRequest(restored.web(), "settings.get", "{}"));
+    try std.testing.expectEqual(@as(i64, 8), try database.?.scalar("PRAGMA user_version", &.{}));
+    _ = website;
     try std.testing.expect(broder_test_desktop_isolated());
 }

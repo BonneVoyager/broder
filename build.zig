@@ -30,6 +30,7 @@ pub fn build(b: *std.Build) void {
     tests.root_module.addCSourceFile(.{ .file = b.path("test/drag_artifacts.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     tests.root_module.addCSourceFile(.{ .file = b.path("test/fido_native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     tests.root_module.addCSourceFile(.{ .file = b.path("test/tab_snapshots.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+    tests.root_module.addCSourceFile(.{ .file = b.path("test/internal/host.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     const run_tests = b.addRunArtifact(tests);
     run_tests.setCwd(b.path("."));
     if (b.option(bool, "update-tab-snapshots", "Update the checked-in native tab screenshot baselines") orelse false) {
@@ -82,6 +83,30 @@ pub fn build(b: *std.Build) void {
     installer_checks.addFileArg(bundle.packager.getEmittedBin());
     installer_checks.setCwd(b.path("."));
     test_step.dependOn(&installer_checks.step);
+    const ui_checks = b.addSystemCommand(&.{ "node", "--experimental-vm-modules", "--test", "test/internal/ui/test.mjs" });
+    ui_checks.setCwd(b.path("."));
+    test_step.dependOn(&ui_checks.step);
+    b.step("test-ui", "Run internal-page UI and bridge-client tests").dependOn(&ui_checks.step);
+    const extension_checks = b.addSystemCommand(&.{ "python3", "test/extensions/run.py" });
+    extension_checks.setCwd(b.path("."));
+    b.step("test-extensions", "Run development WebExtension compatibility probes").dependOn(&extension_checks.step);
+    const lanes = .{
+        .{ "test-services", "Run internal page service and route tests", &.{ "internal history", "settings mutations", "internal routes" } },
+        .{ "test-internal", "Run actual WebKit internal page integration tests", &.{ "internal host", "internal pages" } },
+    };
+    inline for (lanes) |lane| {
+        const selected = b.addTest(.{ .root_module = nativeModule(b, target, optimize, sdk, "src/tests.zig"), .filters = lane[2] });
+        selected.use_llvm = llvm;
+        selected.root_module.strip = strip;
+        selected.root_module.addAnonymousImport("fido_vectors", .{ .root_source_file = b.path("test/fido_vectors.zig") });
+        for ([_][]const u8{ "test/native.m", "test/permissions.m", "test/drag_artifacts.m", "test/fido_native.m", "test/tab_snapshots.m", "test/internal/host.m" }) |source|
+            selected.root_module.addCSourceFile(.{ .file = b.path(source), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+        const run_selected = b.addRunArtifact(selected);
+        run_selected.setCwd(b.path("."));
+        run_selected.removeEnvironmentVariable("BRODER_VISIBLE_TESTS");
+        run_selected.removeEnvironmentVariable("BRODER_UPDATE_TAB_SNAPSHOTS");
+        b.step(lane[0], lane[1]).dependOn(&run_selected.step);
+    }
     // Without requesting an emitted binary, this checks semantics without LLVM code generation.
     const check = b.addExecutable(.{ .name = "broder-check", .root_module = app.root_module });
     check.use_llvm = llvm;
@@ -116,6 +141,8 @@ fn nativeModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     m.linkSystemLibrary("z", .{});
     m.linkSystemLibrary("objc", .{});
     m.linkSystemLibrary("sqlite3", .{});
+    m.addAnonymousImport("internal_assets", .{ .root_source_file = b.path("resources/internal/assets.zig") });
+    m.addCSourceFile(.{ .file = b.path("src/internal_pages_native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/blocks.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/geolocation.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/activity_native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
@@ -153,6 +180,9 @@ fn addBundle(b: *std.Build, app: *std.Build.Step.Compile) Bundle {
     _ = files.addCopyFile(b.path("resources/Info.plist"), "Contents/Info.plist");
     _ = files.addCopyFile(b.path("resources/AppIcon.icns"), "Contents/Resources/AppIcon.icns");
     _ = files.addCopyFile(b.path("src/unicode/LICENSE.txt"), "Contents/Resources/Unicode-LICENSE.txt");
+    for ([_][]const u8{ "settings/index.html", "settings/page.js", "history/index.html", "history/page.js", "shared/client.js", "shared/style.css" }) |asset| {
+        _ = files.addCopyFile(b.path(b.fmt("resources/internal/{s}", .{asset})), b.fmt("Contents/Resources/internal/{s}", .{asset}));
+    }
     _ = files.add("Contents/PkgInfo", "APPL????");
 
     const sign = b.addRunArtifact(packager);

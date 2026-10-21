@@ -1,0 +1,41 @@
+// Minimal DOM for deterministic page-state tests. Native WKWebView tests verify
+// real document loading, CSP and the bridge; this fixture does not replace them.
+export class Element extends EventTarget {
+  constructor(tag, document) {
+    super(); this.tagName = tag.toUpperCase(); this.ownerDocument = document;
+    this.children = []; this.attributes = new Map(); this._text = ''; this.value = '';
+    this.hidden = false; this.disabled = false; this.checked = false;
+  }
+  set textContent(value) { this._text = String(value); this.children = []; }
+  get textContent() { return this._text + this.children.map(child => child.textContent).join(''); }
+  get options() { return this.children; }
+  append(...children) { for (const child of children) { child.parentElement = this; this.children.push(child); } }
+  insertBefore(child, before) {
+    child.remove();
+    child.parentElement = this;
+    const index = before ? this.children.indexOf(before) : this.children.length;
+    this.children.splice(index, 0, child);
+  }
+  replaceChildren(...children) { this.children = []; this._text = ''; this.append(...children); }
+  remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this); }
+  setAttribute(name, value) { this.attributes.set(name, String(value)); }
+  getAttribute(name) { return this.attributes.get(name); }
+  removeAttribute(name) { this.attributes.delete(name); }
+  contains(target) { return this === target || this.children.some(child => child.contains(target)); }
+  closest(tag) { return this.tagName === tag.toUpperCase() ? this : this.parentElement?.closest(tag); }
+  querySelector(tag) { return this.children.find(child => child.tagName === tag.toUpperCase()) || this.children.map(child => child.querySelector(tag)).find(Boolean); }
+  focus() { this.ownerDocument.activeElement = this; }
+  click() { if (!this.disabled) this.dispatchEvent(new Event('click')); }
+}
+export class Document extends EventTarget {
+  constructor(html) {
+    super(); this.ids = new Map(); this.activeElement = null; this.visibilityState = 'visible';
+    for (const match of html.matchAll(/<([a-z]+)\b[^>]*\bid="([^"]+)"[^>]*>/g)) {
+      const element = new Element(match[1], this);
+      element.id = match[2]; element.hidden = /\bhidden\b/.test(match[0]);
+      this.ids.set(match[2], element);
+    }
+  }
+  getElementById(id) { return this.ids.get(id); }
+  createElement(tag) { return new Element(tag, this); }
+}

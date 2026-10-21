@@ -1,6 +1,6 @@
-# Native tests without desktop interruptions
+# Testing without desktop interruptions
 
-Run from the repository root:
+Tests require macOS 27 with its SDK and Zig 0.17.0. Run from the repository root:
 
 ```sh
 zig build test --summary all
@@ -30,6 +30,63 @@ Production foreground requests run through `makeKeyAndOrderFront:` in tests.
 A native override records the requested window and suppresses desktop
 presentation, so tests can verify foreground routing without skipping that path.
 
+## Internal pages and service checks
+
+The aggregate `zig build test` runs native tests, frontend UI tests, UI API compile
+checks and installer regressions. Focused lanes use the same native registry with
+selected test-name filters, or run the frontend suite directly:
+
+```sh
+zig build test-services -Doptimize=debug --summary all
+zig build test-internal -Doptimize=debug --summary all
+zig build test-ui --summary all
+zig build test-extensions -Doptimize=debug --summary all
+```
+
+`test-services` selects history, settings mutation and internal-route tests.
+`test-internal` selects host and application internal-page tests. `test-ui` runs
+only the Node frontend suite. `test-extensions` is an explicit compatibility
+prototype, excluded from the aggregate test command.
+
+For a narrower native check, use `-Dtest-filter`. The aggregate command still
+runs frontend, API and installer checks alongside the matching native tests:
+
+```sh
+zig build test -Doptimize=debug -Dtest-filter='internal history' --summary all
+zig build test -Doptimize=debug -Dtest-filter='settings mutations' --summary all
+zig build test -Doptimize=debug -Dtest-filter='internal host' --summary all
+node --experimental-vm-modules --test test/internal/ui/test.mjs
+```
+
+History service tests cover cursor pagination, tied timestamps, Unicode queries,
+concurrent inserts/deletes, private isolation, malformed inputs and exact visit
+IDs. Settings service tests cover typed dotted-key patches, sparse merges and resets,
+malformed inputs, validation before writes, transaction rollback, and private/global
+scope isolation. The real application test also verifies that rejected patches
+leave live website zoom unchanged and successful patches update website views.
+The native host fixture loads real WKWebViews to check custom-scheme assets,
+JavaScript modules, CSP, page-specific method authorization, stale-document
+requests and cancellation. Mocked frontend tests verify UI behavior: error and
+pending states, cancellation, request bounds, literal hostile text, focus-preserving
+settings updates, history pagination and stale search replies. Node.js 22 or newer
+is sufficient; no npm install is needed.
+
+The browser uses embedded assets with no development server. Signed bundles also
+contain the six HTML/CSS/JavaScript assets in `Contents/Resources/internal`, sealed
+before publication. Installer tests exercise asset-only updates and reject a
+changed asset in an already signed artifact. These checks test the packaging tool;
+they do not by themselves prove build-cache invalidation or real desktop usability.
+
+For a visible app smoke test, check keyboard navigation and VoiceOver on both
+pages; changing settings across related windows; private labels and profile-folder
+restrictions; long history searches and Load More; native-folder-picker
+cancellation; tab moves, close/reopen and restart restoration. Hidden tests do not
+verify VoiceOver or system-dialog interaction.
+
+Extension fixtures are development tests, separate from production extension
+support. Their measured results and limitations are recorded in
+[docs/extensions-compatibility.md](docs/extensions-compatibility.md).
+
 ## Clicks and keyboard input
 
 `test/native.m` provides process-local input helpers:
@@ -53,9 +110,10 @@ presentation, so tests can verify foreground routing without skipping that path.
 
 The integration test covers clicks on the palette's Return keycap and action
 label, Command-click opening in the background, the tab close slot, Escape,
-and the EasyList checkbox. It verifies typing through the real field editor,
-arrow selection, Cmd+L/T/W, preserved view identities, and settings scroll
-position. WebKit still loads local HTML, evaluates JavaScript, and fetches
+and native menu routing. It verifies typing through the real field editor,
+arrow selection, Cmd+L/T/W and preserved view identities. Internal-page behavior
+is covered by the service, host and frontend checks above. WebKit still loads
+local HTML, evaluates JavaScript, and fetches
 favicon fixtures through the production URL session.
 
 The media-close regression streams a local H.264/AAC video through the loopback
@@ -237,7 +295,7 @@ To try a version in a separately launched executable, build with `zig build exe`
 and run `BRODER_TAB_STYLE=underline zig-out/bin/broder`. Accepted values are
 `soft`, `classic`, `contrast`, `filled`, `underline`, and `outline`. The default is
 `classic`: the original native text colors over glass, with a stronger selected
-surface and subdued inactive tabs. Older macOS versions retain the gray fallback.
+surface and subdued inactive tabs on the supported macOS versions.
 The other styles remain opt-in previews.
 
 `-Dsnapshot=/absolute/path.png` writes the real native view tree to a bitmap,
@@ -317,10 +375,12 @@ zig build test -Dvisible-tests=true --summary all
 ```
 
 This option shows windows and can interrupt desktop work. It does not turn local
-input helpers into full WindowServer end-to-end input. The old Swift test targets have been removed with the implementation. The 35
-Zig/native tests do not establish equivalence to the former 92 Swift tests;
-remaining feature gaps are tracked in `MIGRATION.md`. `zig build test` runs the
-Zig suite, the 11 UI API compile checks, and three signed installer regressions.
+input helpers into full WindowServer end-to-end input. The old Swift test targets
+have been removed with the implementation. The current suite does not establish
+full parity with the former Swift application. See [README.md](README.md) for
+feature limits and [MODERNIZATION.md](MODERNIZATION.md) for planned work.
+The test runner reports the current native test count; frontend tests, API compile
+checks and five signed installer regressions run alongside it.
 
 Relevant Apple APIs: [activation policy](https://developer.apple.com/documentation/appkit/nsapplication/activationpolicy-swift.enum/prohibited),
 [local event queue](https://developer.apple.com/documentation/appkit/nsapplication/postevent(_:atstart:)),
@@ -336,7 +396,8 @@ windows/tabs, history, filters, permissions, and settings.
 
 Installer tests build tiny signed C fixtures in temporary directories. They
 exercise the actual Zig packaging tool and check bundle identity, URL schemes,
-icon bytes, cache preservation, signature rejection, and replacement of a
+icon bytes, all six internal assets, macOS 27 bundle metadata, cached-file hashes,
+asset-only signature updates, tampered-asset rejection, and replacement of a
 running executable without overwriting its mapped pages. They never install to
 the normal application path.
 

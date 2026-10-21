@@ -5,9 +5,10 @@ content, and SQLite for profile storage and history filtering. Small
 Objective-C bridges handle blocks and native event ownership. The build does
 not use Swift, SwiftUI, a shell bundling script, or image conversion tools.
 
-Requires macOS 15 or newer, Apple's Command Line Tools, and **Zig 0.17.0**.
-Python 3 is used only by development tests. This toolchain names optimization
-modes `debug`, `safe`, `fast`, and `small`.
+Requires **macOS 27 or newer**, Apple's developer tools with the macOS 27 SDK,
+and **Zig 0.17.0**. Python 3 and Node.js 22 or newer are used by development
+tests; the application has no JavaScript package-manager dependency. This toolchain
+names optimization modes `debug`, `safe`, `fast`, and `small`.
 
 ## Build and install
 
@@ -21,7 +22,7 @@ zig build bundle                       # build cached signed app; do not install
 zig build exe                          # just zig-out/bin/broder
 zig build check                        # semantic checks without code generation
 zig build run                          # install and open Broder.app
-zig build test --summary all            # hidden native tests + API/installer tests
+zig build test --summary all            # hidden native + frontend/API/installer tests
 ```
 
 All steps default to production optimization (`fast`). Debug information is
@@ -58,7 +59,7 @@ It declares the bundle file tree and exports the signed output as the named lazy
 path **`Broder.app`**:
 
 ```text
-executable + Info.plist + AppIcon.icns + Unicode license
+executable + Info.plist + icon + Unicode license + internal-page assets
                    ↓ WriteFiles
              unsigned bundle tree
                    + entitlements + signing identity
@@ -79,6 +80,43 @@ build graph stays entirely in `build.zig`.
 `resources/AppIcon.icns` is the checked-in final icon. Asset generation happens
 outside the build; neither `sips` nor `iconutil` runs during compilation or
 packaging. Other build steps/packages can consume the `Broder.app` named path.
+
+Settings and History assets are declared build inputs, embedded in the executable
+for deterministic loading, and copied into `Contents/Resources/internal` before
+signing. Both `zig build exe` and the signed app load them offline without a local
+server or a dependency on the working directory.
+
+## Internal pages
+
+Settings and History open as bundled webpages at **`broder://settings/`** and
+**`broder://history/`**. Open them through the menus, command palette or their
+canonical addresses. The native shell retains windows, tabs, navigation, menus
+and OS dialogs; Downloads still uses its native page.
+
+Settings includes default-browser selection, phone-passkey status, zoom,
+EasyList, website permissions, the download folder and profile-folder access.
+Default-browser and EasyList controls apply across windows, including private
+windows. Other settings follow the current browsing session. History uses
+Unicode search and Load More pagination; selecting a result preserves its exact
+visit identity. Internal pages do not create browsing-history records.
+
+Settings exposes dotted-key JSON values through `settings.get()` and one write
+method, `settings.patch({"zoom.default": 1.25, "permissions.camera": "block"})`.
+Patches preserve omitted keys. Zig validates an owned typed patch and commits all
+changes atomically before updating live views. OS actions use a separate command
+enum. See the [settings contract](docs/internal-pages-contract.md) for keys, resets
+and private-session scope rules. Storage remains in the existing profile database.
+
+Each internal page has an isolated, nonpersistent WebKit configuration and a
+small native request/reply bridge. Websites cannot use that bridge or open a
+privileged internal page. Bundled scripts render stored titles and addresses as
+text; no frontend framework or remote assets are required.
+
+Chromium-style extension support is being explored through WebKit's public
+`WKWebExtension` APIs. The current extension fixture is test-only: there is no
+production extension installer or Chrome compatibility promise. See the
+[compatibility report](docs/extensions-compatibility.md) and
+[modernization plan](MODERNIZATION.md) for limits and follow-up work.
 
 ## Profile and implementation
 
@@ -122,8 +160,7 @@ Ambiguous input such as `immiseration.`, `3.14`, or an email address searches th
 web. Domains, IP addresses, `localhost`, and explicit URLs open directly. Prefix
 input with `? ` to force a web search (for example, `? example.com`), or use
 `http://` / `https://` to explicitly navigate to an unusual hostname.
-Both palettes use frosted Liquid Glass on macOS 26, with native blur on older
-systems. A slim scrollbar has a dedicated gutter beside the results.
+Both palettes use frosted Liquid Glass on the supported macOS versions. A slim scrollbar has a dedicated gutter beside the results.
 The window shell and capsule-shaped tabs share the glass finish, with a stronger
 selected tab and subdued inactive tabs. Their sizing, spacing, and hit targets stay the same.
 
@@ -297,6 +334,10 @@ or activate the application. `zig build test` never installs the normal app.
 
 ```sh
 zig build test -Dsnapshot=/tmp/broder.png --summary all
+zig build test-ui                      # frontend behavior with mocked native replies
+zig build test-services -Doptimize=debug
+zig build test-internal -Doptimize=debug
+zig build test-extensions               # explicit WebKit compatibility prototype
 zig build test -Doptimize=safe --summary all
 zig build test -Doptimize=debug -Dtest-filter=FIDO --summary all
 zig build test -Doptimize=fast -Dstrip=true --summary all

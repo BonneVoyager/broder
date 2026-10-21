@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Settings — Broder</title>
+  <link rel="stylesheet" href="/shared/style.css">
+  <script type="module" src="/page.js"></script>
+</head>
+<body class="settings-page">
+<main>
+  <header><h1>Settings</h1><p id="scope" class="scope">Your browsing preferences.</p></header>
+  <p id="error" class="error notice" role="alert"></p>
+  <p id="status" class="secondary notice" role="status" aria-live="polite" aria-atomic="true">Loading settings…</p>
+  <button id="retry" type="button" hidden>Try Again</button>
+  <div id="settings" hidden>
+    <section class="section" aria-labelledby="browser-heading">
+      <h2 id="browser-heading">Default Browser</h2>
+      <div class="row"><p id="default-browser-status"></p><button id="default-browser" type="button">Set as Default Browser</button></div>
+      <p class="hint">Applies across all windows, including private windows.</p>
+    </section>
+    <section class="section" aria-labelledby="passkeys-heading">
+      <h2 id="passkeys-heading">Passkeys</h2><p id="passkeys-status"></p>
+      <p class="secondary">Keep Bluetooth on and your phone nearby. Your phone stores the passkeys; Broder does not save them or pair with your phone.</p>
+    </section>
+    <section class="section" aria-labelledby="zoom-heading">
+      <h2 id="zoom-heading">Zoom</h2>
+      <div class="row"><label for="default-zoom">Default zoom</label><select id="default-zoom"></select></div>
+      <p class="hint">Sites get ⌘ + scroll and ⌘+/⌘− first. Unhandled input zooms here; ⌘0 resets both zoom levels.</p>
+      <div id="site-zoom"></div>
+    </section>
+    <section class="section" aria-labelledby="links-heading">
+      <h2 id="links-heading">Links to Apps</h2>
+      <p class="secondary">Ask before opening links in registered apps. Links opened in a new tab stay in Broder.</p>
+    </section>
+    <section class="section" aria-labelledby="adblock-heading">
+      <h2 id="adblock-heading">Ad Blocking</h2>
+      <div class="row"><label><input type="checkbox" id="adblock-enabled">Enable EasyList</label><button id="adblock-update" type="button">Install EasyList</button></div>
+      <p id="adblock-status" role="status"></p><p id="adblock-summary" class="secondary"></p>
+      <p class="hint">Install and update manually here. Changes apply when pages are reloaded.</p>
+      <p class="hint">Applies across all windows, including private windows.</p>
+    </section>
+    <section class="section" aria-labelledby="permissions-heading">
+      <h2 id="permissions-heading">Website Permissions</h2>
+      <p class="secondary">Default permissions for websites</p><div id="default-permissions"></div>
+      <p class="hint">macOS may also ask for access. Manage system permissions in Privacy &amp; Security.</p>
+      <button id="system-privacy" type="button">Open Privacy &amp; Security</button><div id="site-permissions"></div>
+    </section>
+    <section class="section" aria-labelledby="downloads-heading">
+      <h2 id="downloads-heading">Downloads</h2>
+      <div class="row"><span>Save files to</span><button id="download-choose" type="button">Choose Folder…</button></div>
+      <p id="download-directory" class="secondary"></p>
+    </section>
+    <section class="section" aria-labelledby="data-heading">
+      <h2 id="data-heading">Browser Data</h2><p id="data-status" class="secondary"></p>
+      <button id="profile-reveal" type="button">Show Profile Folder</button>
+    </section>
+  </div>
+</main>
+</body>
+</html>
