@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory(prefix='broder-runtime-') as directory:
     with (fixture / 'popup.js').open('a') as popup:
         popup.write('\n' + (ROOT / 'test/extensions/fixture/runtime-popup-regressions.js').read_text())
     binary = root / 'runtime'
-    subprocess.run(['xcrun','clang','-fobjc-arc','-fblocks','-framework','AppKit','-framework','WebKit','-framework','Security','-lz',str(ROOT/('test/extensions/runtime-store.m' if store_mode else 'test/extensions/runtime.m')),str(ROOT/'src/extension_package.m'),str(ROOT/'src/extension_diagnostics.m'),'-o',str(binary)],check=True)
+    subprocess.run(['xcrun','clang','-fobjc-arc','-fblocks','-framework','AppKit','-framework','WebKit','-framework','Security','-lz',str(ROOT/('test/extensions/runtime-store.m' if store_mode else 'test/extensions/runtime.m')),str(ROOT/'src/extension_package.m'),str(ROOT/'src/extension_patterns.m'),str(ROOT/'src/extension_diagnostics.m'),'-o',str(binary)],check=True)
     server = http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
     threading.Thread(target=server.serve_forever,daemon=True).start()
     try:

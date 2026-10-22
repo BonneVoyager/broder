@@ -1,4 +1,5 @@
 #import "extension_package.h"
+#import "extension_patterns.h"
 #import <Security/Security.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -436,34 +437,6 @@ static NSArray<NSString *> *BRStrings(id value, NSError **error) {
     }
     return result.array;
 }
-static BOOL BRHostPattern(NSString *pattern, NSMutableOrderedSet *grants, NSMutableArray *warnings, NSError **error) {
-    if ([pattern isEqual:@"<all_urls>"]) { [grants addObject:@"http://*/*"]; [grants addObject:@"https://*/*"]; return YES; }
-    NSRange separator = [pattern rangeOfString:@"://"];
-    if (separator.location == NSNotFound) return BRFail(error, @"Invalid host permission match pattern.");
-    NSString *scheme = [pattern substringToIndex:separator.location];
-    NSString *tail = [pattern substringFromIndex:NSMaxRange(separator)];
-    if (![@[@"http",@"https",@"*"] containsObject:scheme]) {
-        [warnings addObject:[NSString stringWithFormat:@"Host access to %@ is not granted by Broder.", pattern]];
-        return YES;
-    }
-    NSRange slash = [tail rangeOfString:@"/"];
-    if (slash.location == NSNotFound || slash.location == 0 || [tail containsString:@"\\"] || [tail containsString:@"#"] || [tail containsString:@"@"])
-        return BRFail(error, @"Invalid HTTP(S) host permission pattern.");
-    NSString *host = [tail substringToIndex:slash.location];
-    if (![host isEqual:@"*"]) {
-        NSString *domain = [host hasPrefix:@"*."] ? [host substringFromIndex:2] : host;
-        if (!domain.length || [domain containsString:@"*"] || [domain containsString:@"%"] || [domain containsString:@" "] || [domain containsString:@"?"])
-            return BRFail(error, @"Invalid host wildcard.");
-        NSURLComponents *parsed = [NSURLComponents componentsWithString:[@"https://" stringByAppendingString:domain]];
-        if (!parsed.host.length || parsed.port || parsed.user || parsed.password || parsed.path.length || parsed.query || parsed.fragment)
-            return BRFail(error, @"Invalid host permission authority.");
-    }
-    if ([scheme isEqual:@"*"]) {
-        [grants addObject:[@"http://" stringByAppendingString:tail]];
-        [grants addObject:[@"https://" stringByAppendingString:tail]];
-    } else [grants addObject:pattern];
-    return YES;
-}
 static BOOL BRVersion(NSString *value) {
     if (!BRString(value, 32)) return NO;
     NSArray<NSString *> *parts = [value componentsSeparatedByString:@"."];
@@ -529,23 +502,15 @@ static NSDictionary *BRMetadata(int root, NSString *identifier, BOOL publisher, 
     }
     NSArray *permissions = BRStrings(manifest[@"permissions"], error);
     NSArray *optional = BRStrings(manifest[@"optional_permissions"], error);
-    NSArray *hosts = BRStrings(manifest[@"host_permissions"], error);
-    NSArray *optionalHosts = BRStrings(manifest[@"optional_host_permissions"], error);
-    if (!permissions || !optional || !hosts || !optionalHosts) return nil;
-    NSMutableArray *warnings = [NSMutableArray new];
-    NSMutableOrderedSet *requestedHosts = [NSMutableOrderedSet orderedSetWithArray:hosts];
-    NSMutableOrderedSet *grantable = [NSMutableOrderedSet new];
-    for (NSString *permission in permissions) {
-        if ([permission containsString:@"://"] || [permission isEqual:@"<all_urls>"]) [requestedHosts addObject:permission];
-    }
+    if (!permissions || !optional) return nil;
+    BRExtensionHostAccess *access=BRParseExtensionHostAccess(manifest,error);
+    if (!access) return nil;
+    NSMutableArray *warnings=[access.warnings mutableCopy];
     id scripts = manifest[@"content_scripts"];
     if (scripts) {
         if (![scripts isKindOfClass:NSArray.class] || [scripts count] > 256) { BRFail(error, @"Invalid content script declarations."); return nil; }
         for (id script in scripts) {
             if (![script isKindOfClass:NSDictionary.class]) { BRFail(error, @"Invalid content script declaration."); return nil; }
-            NSArray *matches = BRStrings(script[@"matches"], error);
-            if (!matches.count) { BRFail(error, @"Content scripts require match patterns."); return nil; }
-            [requestedHosts addObjectsFromArray:matches];
             for (NSString *resourceKind in @[@"js",@"css"]) {
                 NSArray *resources = BRStrings(script[resourceKind], error);
                 if (!resources) return nil;
@@ -553,9 +518,6 @@ static NSDictionary *BRMetadata(int root, NSString *identifier, BOOL publisher, 
             }
         }
     }
-    for (NSString *host in requestedHosts) if (!BRHostPattern(host, grantable, warnings, error)) return nil;
-    // Optional hosts appear in consent metadata but are not automatically granted.
-    for (NSString *host in optionalHosts) if (!BRHostPattern(host, [NSMutableOrderedSet new], warnings, error)) return nil;
     id background = manifest[@"background"];
     if (background) {
         if (![background isKindOfClass:NSDictionary.class] || background[@"scripts"] || background[@"page"] ||
@@ -585,9 +547,9 @@ static NSDictionary *BRMetadata(int root, NSString *identifier, BOOL publisher, 
     return @{
         @"id":identifier, @"name":name, @"version":manifest[@"version"],
         @"description":description, @"manifestVersion":@3,
-        @"permissions":permissions, @"hostPermissions":requestedHosts.array,
-        @"optionalPermissions":optional, @"optionalHostPermissions":optionalHosts,
-        @"grantableHostPermissions":grantable.array, @"warnings":warnings,
+        @"permissions":permissions, @"hostPermissions":access.requested,
+        @"optionalPermissions":optional, @"optionalHostPermissions":access.optional,
+        @"grantableHostPermissions":access.grants, @"warnings":warnings,
         @"publisherVerified":@(publisher), @"packageSHA256":BRHex(hash, sizeof(hash))
     };
 }

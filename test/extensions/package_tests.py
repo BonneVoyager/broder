@@ -58,8 +58,8 @@ class PackageTests(unittest.TestCase):
         subprocess.run([
             "xcrun", "clang", "-fobjc-arc", "-fblocks", "-mmacosx-version-min=27.0",
             "-Wno-deprecated-declarations", "-DBRODER_EXTENSION_PACKAGE_TESTING=1",
-            "-framework", "Foundation", "-framework", "Security", "-lz",
-            str(ROOT / "src/extension_package.m"), str(ROOT / "test/extensions/package_main.m"),
+            "-framework", "Foundation", "-framework", "Security", "-framework", "WebKit", "-lz",
+            str(ROOT / "src/extension_package.m"), str(ROOT / "src/extension_patterns.m"), str(ROOT / "test/extensions/package_main.m"),
             "-o", str(cls.binary),
         ], check=True)
         cls.keys = {}
@@ -114,6 +114,87 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(code, 1, result)
         self.assertIn("error", result)
         self.assertFalse(self.staging.exists() and any(self.staging.iterdir()), result)
+
+    def patterns(self, manifest, **options):
+        request = self.work / 'patterns.json'
+        request.write_text(json.dumps(dict(manifest=manifest, **options)))
+        result = subprocess.run([str(self.binary), '--patterns', str(request)], capture_output=True, text=True, timeout=10)
+        self.assertIn(result.returncode, (0, 1), result.stderr)
+        return result.returncode, json.loads(result.stdout)
+
+    def test_patterns_normalize_and_match_identically_during_review_and_restore(self):
+        cases = [
+            (['<all_urls>'], ['http://*/*', 'https://*/*'], ['http://example.test/', 'https://other.test/a', 'file:///secret', 'broder://settings/'], [True, True, False, False]),
+            (['*://*.EXAMPLE.test/a*'], ['http://*.example.test/a*', 'https://*.example.test/a*'], ['https://example.test/abc', 'http://sub.example.test/a/b', 'https://example.test/other', 'https://example.test.evil/a'], [True, True, False, False]),
+            (['https://BÜCHER.de/*', 'https://xn--bcher-kva.de/*'], ['https://xn--bcher-kva.de/*'], ['https://bücher.de/a', 'https://xn--bcher-kva.de/a', 'https://books.de/'], [True, True, False]),
+            (['http://[::1]/*'], ['http://[::1]/*'], ['http://[::1]:8000/a', 'http://[::2]/a'], [True, False]),
+            (['https://example.test/%2F*'], ['https://example.test/%2F*'], ['https://example.test/%2Ffile', 'https://example.test/elsewhere'], [True, False]),
+        ]
+        for raw, normalized, urls, matches in cases:
+            with self.subTest(patterns=raw):
+                manifest = {'host_permissions': raw}
+                for background in (False, True):
+                    code, result = self.patterns(manifest, reviewed=raw, urls=urls, background=background)
+                    self.assertEqual(code, 0, result)
+                    metadata = result['metadata']
+                    self.assertEqual(metadata['grants'], normalized)
+                    self.assertEqual(metadata['resolved'], normalized)
+                    self.assertEqual(metadata['matches'], matches)
+
+    def test_optional_excluded_and_non_web_patterns_never_become_grants(self):
+        manifest = {
+            'permissions': ['storage', 'https://legacy.test/*'],
+            'host_permissions': ['file:///*', 'ftp://files.test/*'],
+            'optional_permissions': ['https://optional-legacy.test/*'],
+            'optional_host_permissions': ['https://optional.test/*'],
+            'content_scripts': [{'matches': ['https://content.test/*'], 'exclude_matches': ['https://content.test/private/*']}],
+        }
+        code, result = self.patterns(manifest)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result['metadata']['grants'], ['https://legacy.test/*', 'https://content.test/*'])
+        self.assertEqual(set(result['metadata']['optional']), {'https://optional.test/*', 'https://optional-legacy.test/*'})
+        self.assertEqual(len(result['metadata']['warnings']), 2)
+        for grants in (['file:///*'], ['ftp://files.test/*'], ['https://optional.test/*'], ['https://optional-legacy.test/*'], ['https://unrequested.test/*'], ['<all_urls>']):
+            with self.subTest(reviewed=grants):
+                code, result = self.patterns(manifest, reviewed=grants)
+                self.assertEqual(code, 1, result)
+                self.assertIn('error', result)
+
+    def test_malformed_patterns_are_rejected_at_every_pattern_boundary(self):
+        invalid = ['', 'https://example.test', 'https://user@example.test/*', 'https://example.test:443/*',
+                   'https://bad*host/*', 'https://exa%6dple.test/*', 'https://example.test?query/*',
+                   'https://example.test#fragment/*', 'https://example.test/\x00*',
+                   'https://example.test/\n*', 'file://missing-path', 'broder://settings/*',
+                   'https://' + 'a' * 1024 + '/*', True, None, {}]
+        for pattern in invalid:
+            variants = [
+                {'host_permissions': [pattern]},
+                {'optional_host_permissions': [pattern]},
+                {'content_scripts': [{'matches': [pattern]}]},
+                {'content_scripts': [{'matches': ['https://example.test/*'], 'exclude_matches': [pattern]}]},
+            ]
+            for manifest in variants:
+                with self.subTest(manifest=manifest):
+                    code, result = self.patterns(manifest)
+                    self.assertEqual(code, 1, result)
+                    self.assertIn('error', result)
+            code, result = self.patterns({'host_permissions': ['https://example.test/*']}, reviewed=['https://example.test/*', pattern])
+            self.assertEqual(code, 1, result)
+            self.assertIn('error', result)
+        for value in (None, {}, 'https://example.test/*', ['https://example.test/*'] * 2049):
+            code, result = self.patterns({'host_permissions': value})
+            self.assertEqual(code, 1, result)
+
+    def test_signed_package_uses_the_shared_pattern_validation_and_normalization(self):
+        manifest = {'manifest_version': 3, 'name': 'Patterns', 'version': '1',
+                    'host_permissions': ['*://BÜCHER.de/*', 'https://xn--bcher-kva.de/*']}
+        code, result = self.prepare(self.signed(archive(manifest=manifest)))
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result['metadata']['grantableHostPermissions'], ['http://xn--bcher-kva.de/*', 'https://xn--bcher-kva.de/*'])
+        import shutil
+        shutil.rmtree(self.staging)
+        manifest['optional_host_permissions'] = ['https://bad*host/*']
+        self.rejected(self.signed(archive(manifest=manifest)))
 
     def test_rsa_and_ec_developer_proofs_extract_and_enumerate_permissions(self):
         for algorithm in ("rsa", "ec"):

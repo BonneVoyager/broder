@@ -1,5 +1,6 @@
 #import "extensions_runtime.h"
 #import "extension_package.h"
+#import "extension_patterns.h"
 #import "extension_diagnostics.h"
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
@@ -433,8 +434,13 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         BREManager *manager=weakSelf;
         if (!manager || manager.disposed || generation!=manager.preparation) { [NSFileManager.defaultManager removeItemAtURL:directory error:nil]; completion(BRError(@"Preparation was cancelled.")); return; }
         if (!extension) { [NSFileManager.defaultManager removeItemAtURL:directory error:nil]; completion(error ?: BRError(@"WebKit could not read this extension.")); return; }
+        BRExtensionHostAccess *access=BRParseExtensionHostAccess(extension.manifest,&error);
+        NSArray *grants=access ? BRResolveExtensionHostGrants(package[@"grantableHostPermissions"] ?: @[],access,&error) : nil;
+        if (!grants) { [NSFileManager.defaultManager removeItemAtURL:directory error:nil]; completion(error); return; }
+        NSMutableDictionary *validated=[package mutableCopy];
+        validated[@"grantableHostPermissions"]=[grants valueForKey:@"string"];
         manager.preparedDirectory=directory;
-        manager.pending=[manager metadata:extension package:package identifier:identifier];
+        manager.pending=[manager metadata:extension package:validated identifier:identifier];
         manager.pending[@"token"]=NSUUID.UUID.UUIDString;
         [manager.diagnostics recordExtension:identifier event:@"prepare" message:@"Verified package parsed and ready for permission review."];
         NSString *reviewToken=manager.pending[@"token"];
@@ -480,6 +486,14 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         BREManager *manager=weakSelf; entry.loading=NO;
         if (!manager || manager.disposed || manager.entries[entry.identifier]!=entry) { completion(BRError(@"Extension runtime closed.")); return; }
         if (!extension) { entry.failure=error.localizedDescription ?: @"WebKit could not read the installed extension."; completion(error ?: BRError(entry.failure)); return; }
+        BRExtensionHostAccess *access=BRParseExtensionHostAccess(extension.manifest,&error);
+        NSArray<WKWebExtensionMatchPattern *> *grants=access ? BRResolveExtensionHostGrants(entry.metadata[@"origins"],access,&error) : nil;
+        if (!grants) {
+            entry.failure=error.localizedDescription;
+            [manager.diagnostics recordExtension:entry.identifier event:@"permissions.invalid" message:entry.failure];
+            completion(error); return;
+        }
+        entry.metadata[@"origins"]=[grants valueForKey:@"string"];
         WKWebExtensionContext *context=[WKWebExtensionContext contextForExtension:extension];
         context.uniqueIdentifier=entry.identifier;
         context.baseURL=[NSURL URLWithString:[NSString stringWithFormat:@"webkit-extension://%@/",entry.identifier]];
@@ -494,13 +508,10 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         // request. Revoke that retired override, including persisted grants.
         if (![extension.requestedPermissions containsObject:WKWebExtensionPermissionUnlimitedStorage] || ![reviewed containsObject:WKWebExtensionPermissionUnlimitedStorage])
             [context setPermissionStatus:WKWebExtensionContextPermissionStatusDeniedExplicitly forPermission:WKWebExtensionPermissionUnlimitedStorage];
-        // Only grant the reviewed HTTP(S) subset, never the raw <all_urls>.
-        for (NSString *origin in entry.metadata[@"origins"]) {
-            WKWebExtensionMatchPattern *pattern=[WKWebExtensionMatchPattern matchPatternWithString:origin];
-            if (pattern && [@[@"http",@"https"] containsObject:pattern.scheme]) [context setPermissionStatus:WKWebExtensionContextPermissionStatusGrantedExplicitly forMatchPattern:pattern];
-        }
-        WKWebExtensionMatchPattern *files=[WKWebExtensionMatchPattern matchPatternWithString:@"file:///*"];
-        if (files) [context setPermissionStatus:WKWebExtensionContextPermissionStatusDeniedExplicitly forMatchPattern:files];
+        // Replace the entire set so stale WebKit grants cannot outlive review.
+        NSMutableDictionary *hostGrants=[NSMutableDictionary new];
+        for (WKWebExtensionMatchPattern *pattern in grants) hostGrants[pattern]=NSDate.distantFuture;
+        context.grantedPermissionMatchPatterns=hostGrants;
         // WebKit considers a controller fresh for five seconds. Restoring an
         // installed extension afterward can fire another installation event.
         // Leave a conservative margin and fail closed after slow disk parsing.

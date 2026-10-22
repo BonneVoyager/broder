@@ -139,6 +139,35 @@ static BOOL SeedCookie(WKWebsiteDataStore *store, NSString *domain, NSString *na
     [store.httpCookieStore setCookie:cookie completionHandler:^{done=YES;}];
     return Until(5,^BOOL{return done;});
 }
+static void TestHostGrantRestoration(NSURL *profile, NSURL *fixture) {
+    NSString *identifier=@"dddddddddddddddddddddddddddddddd";
+    NSArray *invalidGrants=@[@[@"http://127.0.0.1/*",@"https://user@bad.test/*"],@[@"file:///*"],@[@"<all_urls>"],@[@"https://not-requested.test/*"]];
+    for (NSUInteger index=0; index<invalidGrants.count; index++) { @autoreleasepool {
+        NSURL *root=[profile URLByAppendingPathComponent:[NSString stringWithFormat:@"pattern-restore-%lu",(unsigned long)index] isDirectory:YES];
+        NSURL *extensions=[root URLByAppendingPathComponent:@"Extensions" isDirectory:YES];
+        NSURL *packages=[extensions URLByAppendingPathComponent:@"Packages" isDirectory:YES];
+        [NSFileManager.defaultManager createDirectoryAtURL:packages withIntermediateDirectories:YES attributes:nil error:nil];
+        NSURL *installed=[packages URLByAppendingPathComponent:identifier isDirectory:YES];
+        [NSFileManager.defaultManager copyItemAtURL:fixture toURL:installed error:nil];
+        NSDictionary *metadata=@{@"name":@"Original invalid grants fixture",@"permissions":@[],@"origins":invalidGrants[index],@"warnings":@[]};
+        NSDictionary *record=@{@"id":identifier,@"enabled":@YES,@"metadata":metadata};
+        NSDictionary *registry=@{@"version":@1,@"controller":NSUUID.UUID.UUIDString,@"items":@[record]};
+        [[NSJSONSerialization dataWithJSONObject:registry options:0 error:nil] writeToURL:[extensions URLByAppendingPathComponent:@"registry.json"] atomically:YES];
+        WKWebsiteDataStore *store=WKWebsiteDataStore.nonPersistentDataStore;
+        void *handle=broder_extensions_create((__bridge void *)root,(__bridge void *)store,NULL,Navigate);
+        BREManager *manager=(__bridge BREManager *)handle;
+        Check(manager && Until(10,^BOOL{return manager.entries[identifier].failure.length>0;}) && !manager.entries[identifier].context && !manager.controller.extensionContexts.count && [NSFileManager.defaultManager fileExistsAtPath:installed.path],@"invalid, excluded or undeclared saved patterns refuse the entire context and preserve the package");
+        NSString *log=[NSString stringWithContentsOfFile:[manager.diagnostics pathForExtension:identifier] encoding:NSUTF8StringEncoding error:nil];
+        Check([log containsString:@"permissions.invalid"],@"saved pattern failure is explicit in extension diagnostics");
+        // The same invalid grant must also fail before a review token is issued.
+        NSURL *candidate=[manager.staging URLByAppendingPathComponent:@"invalid-review" isDirectory:YES];
+        [NSFileManager.defaultManager copyItemAtURL:fixture toURL:candidate error:nil];
+        __block BOOL completed=NO; __block NSError *failure=nil;
+        [manager acceptDirectory:candidate identifier:@"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" metadata:@{@"permissions":@[],@"grantableHostPermissions":invalidGrants[index],@"warnings":@[]} completion:^(NSError *error){failure=error;completed=YES;}];
+        Check(Until(10,^BOOL{return completed;}) && failure && !manager.pending && ![NSFileManager.defaultManager fileExistsAtPath:candidate.path],@"preparation rejects the same invalid grants without publishing a partial review");
+        broder_extensions_destroy(handle);
+    }}
+}
 static void TestCookies(BREManager *manager, BREEntry *entry, WKWebView *view, WKWebsiteDataStore *store) {
     WKWebsiteDataStore *privateStore=WKWebsiteDataStore.nonPersistentDataStore;
     Check(SeedCookie(store,@"cookies.example.test",@"native-cookie",@"regular-sentinel") && SeedCookie(store,@"blocked.example.test",@"blocked-cookie",@"blocked-sentinel") && SeedCookie(privateStore,@"cookies.example.test",@"native-cookie",@"private-sentinel") && SeedCookie(privateStore,@"cookies.example.test",@"private-only-cookie",@"private-only-sentinel"),@"cookie regression seeds only disposable regular and private stores");
@@ -524,6 +553,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Check([inflight[@"count"] intValue]==1 && inflight[@"error"]!=NSNull.null,@"destroy completes an in-flight install reply exactly once");
     Check(!window.visible,@"all integration windows remained hidden");
     TestDiagnostics(profile);
+    TestHostGrantRestoration(profile,fixture);
     TestPersistentLifecycle(profile,fixture);
     [window close]; fprintf(stdout,"%lu checks, %lu failures\n",(unsigned long)Checks,(unsigned long)Failures); return Failures ? 1 : 0;
 } }
