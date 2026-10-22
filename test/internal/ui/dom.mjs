@@ -25,7 +25,13 @@ export class Element extends EventTarget {
   closest(tag) { return this.tagName === tag.toUpperCase() ? this : this.parentElement?.closest(tag); }
   querySelector(tag) { return this.children.find(child => child.tagName === tag.toUpperCase()) || this.children.map(child => child.querySelector(tag)).find(Boolean); }
   focus() { this.ownerDocument.activeElement = this; }
-  click() { if (!this.disabled) this.dispatchEvent(new Event('click')); }
+  click({ shiftKey = false } = {}) {
+    if (this.disabled) return;
+    if (this.type === 'checkbox') this.checked = !this.checked;
+    const event = new Event('click');
+    Object.defineProperty(event, 'shiftKey', { value: shiftKey });
+    this.dispatchEvent(event);
+  }
 }
 export class Document extends EventTarget {
   constructor(html) {
@@ -33,6 +39,7 @@ export class Document extends EventTarget {
     for (const match of html.matchAll(/<([a-z][a-z0-9]*)\b[^>]*\bid="([^"]+)"[^>]*>/g)) {
       const element = new Element(match[1], this);
       element.id = match[2]; element.hidden = /\bhidden\b/.test(match[0]);
+      element.disabled = /\bdisabled\b/.test(match[0]);
       for (const attribute of match[0].matchAll(/([a-z][a-z0-9-]*)="([^"]*)"/g)) element.setAttribute(attribute[1], attribute[2]);
       this.ids.set(match[2], element);
     }

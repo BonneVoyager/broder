@@ -106,7 +106,7 @@ test('history pages beyond 100 visits, retains 64-bit visit IDs and treats title
   env.get('load-more').click(); await tick();
   assert.equal(env.get('history').children.length, 101);
   assert.equal(env.get('load-more').hidden, true);
-  const button = env.get('history').children[100].children[0].children[0];
+  const button = env.get('history').children[100].querySelector('button');
   assert.equal(button.textContent, historyItem().title);
   assert.equal(button.children.length, 0);
   button.click(); await tick();
@@ -139,14 +139,14 @@ test('history refresh preserves expanded pages and focused visit controls', asyn
     return reply(message, { items, cursor: message.params.cursor ? null : 'page-two', private: false });
   });
   env.get('load-more').click(); await tick();
-  const focused = env.get('history').children[100].children[0].children[0];
+  const focused = env.get('history').children[100].querySelector('button');
   focused.focus();
   env.context.__broderChanged({ kind: 'settings' }); await tick();
   assert.equal(queryCount, 2, 'unrelated settings changes do not reload history');
   env.context.__broderChanged({ kind: 'history' }); await tick();
   assert.equal(queryCount, 4, 'refresh revalidates both displayed pages');
   assert.equal(env.get('history').children.length, 101);
-  assert.equal(env.get('history').children[100].children[0].children[0], focused);
+  assert.equal(env.get('history').children[100].querySelector('button'), focused);
   assert.equal(env.document.activeElement, focused);
 });
 
@@ -157,15 +157,15 @@ test('history keeps newest-first order when Load More follows a new visit and re
     const start = message.params.cursor ? visits.findIndex(item => item.id === message.params.cursor) : 0;
     return reply(message, { items: visits.slice(start, start + 100), cursor: visits[start + 100]?.id || null, private: false });
   });
-  const focused = env.get('history').children[50].children[0].children[0];
+  const focused = env.get('history').children[50].querySelector('button');
   focused.focus();
   visits.unshift(visit(101));
   env.context.__broderChanged({ kind: 'history' }); await tick();
-  assert.equal(env.get('history').children[0].children[0].children[0].textContent, 'Visit 101');
+  assert.equal(env.get('history').children[0].querySelector('button').textContent, 'Visit 101');
   env.get('load-more').click(); await tick();
-  assert.deepEqual(env.get('history').children.map(root => root.children[0].children[0].textContent),
+  assert.deepEqual(env.get('history').children.map(root => root.querySelector('button').textContent),
     visits.map(item => item.title));
-  assert.equal(env.get('history').children[51].children[0].children[0], focused);
+  assert.equal(env.get('history').children[51].querySelector('button'), focused);
   assert.equal(env.document.activeElement, focused);
 });
 
@@ -576,4 +576,87 @@ test('extension manager offers no quota bypass even when an older snapshot conta
   assert.equal(descendants(card).filter(node => node.tagName === 'INPUT').length, 1); // Only enable/disable.
   assert.equal(messages.some(message => message.method === 'extensions.setStorageQuotaUnlimited'), false);
   env.events.dispatchEvent(new Event('pagehide')); await tick();
+});
+
+test('history Shift-click checks and unchecks inclusive ranges in either direction across pages', async () => {
+  const visits = Array.from({ length: 105 }, (_, i) => historyItem(String(i + 1)));
+  const env = await environment('history', message => reply(message, {
+    items: message.params.cursor ? visits.slice(100) : visits.slice(0, 100),
+    cursor: message.params.cursor ? null : 'next', private: false,
+  }));
+  const box = i => env.get('history').children[i].querySelector('input');
+  const checked = () => env.get('history').children.flatMap((row, i) => row.querySelector('input').checked ? [i] : []);
+  assert.equal(env.get('delete-selected').disabled, true);
+  box(0).click({ shiftKey: true }); // No anchor: a normal toggle.
+  box(98).click();
+  env.get('load-more').click(); await tick();
+  box(102).click({ shiftKey: true });
+  assert.deepEqual(checked(), [0, 98, 99, 100, 101, 102]);
+  box(100).click({ shiftKey: true });
+  assert.deepEqual(checked(), [0, 98, 99]);
+  box(96).click({ shiftKey: true });
+  assert.deepEqual(checked(), [0, 96, 97, 98, 99, 100]);
+  box(96).click();
+  box(100).click({ shiftKey: true });
+  assert.deepEqual(checked(), [0]);
+  assert.equal(env.get('selection-status').textContent, '1 selected');
+  box(0).click();
+  assert.equal(env.get('delete-selected').disabled, true);
+});
+
+test('history selection follows IDs through refresh and resets its anchor after removal or search', async () => {
+  let visits = ['1', '2', '3', '4'].map(historyItem);
+  const env = await environment('history', message => reply(message, { items: visits, cursor: null, private: false }));
+  const box = i => env.get('history').children[i].querySelector('input');
+  box(1).click();
+  visits.unshift(historyItem('5'));
+  env.context.__broderChanged({ kind: 'history' }); await tick();
+  assert.equal(box(2).checked, true);
+  box(4).click({ shiftKey: true });
+  assert.equal(env.get('selection-status').textContent, '3 selected');
+  visits = visits.filter(item => item.id !== '4');
+  env.context.__broderChanged({ kind: 'history' }); await tick();
+  box(0).click({ shiftKey: true });
+  assert.equal(box(1).checked, false, 'removed anchor must not select unrelated rows');
+  env.get('search').value = 'new';
+  env.get('search').dispatchEvent(new Event('input'));
+  assert.equal(env.get('delete-selected').disabled, true);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  box(3).click({ shiftKey: true });
+  assert.equal(env.get('selection-status').textContent, '1 selected');
+});
+
+test('history deletion sends exact selected IDs, prevents duplicates, keeps failed selections and drops stale replies', async () => {
+  let visits = [historyItem(), historyItem('2'), historyItem('3')];
+  const calls = [];
+  let heldQuery;
+  let hold = false;
+  const env = await environment('history', message => {
+    if (message.method === 'history.delete') return new Promise(resolve => calls.push({ message, resolve }));
+    if (hold) return new Promise(resolve => { heldQuery = { message, resolve }; });
+    return reply(message, { items: visits, cursor: null, private: false });
+  });
+  env.get('history').children[0].querySelector('input').click();
+  const remove = env.get('delete-selected');
+  remove.click(); remove.click();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(Array.from(calls[0].message.params.ids), ['9223372036854775806']);
+  assert.equal(env.get('history').children[0].querySelector('input').disabled, true);
+  calls[0].resolve({ id: calls[0].message.id, error: { code: 'failed', message: 'Delete failed.' } });
+  await tick();
+  assert.equal(env.get('error').textContent, 'Delete failed.');
+  assert.equal(remove.disabled, false);
+  assert.equal(env.get('history').children[0].querySelector('input').checked, true);
+  hold = true;
+  env.context.__broderChanged({ kind: 'history' }); await tick();
+  remove.click();
+  const oldVisits = visits;
+  visits = visits.slice(1); hold = false;
+  env.context.__broderChanged({ kind: 'history' }); // Native invalidation during deletion.
+  calls[1].resolve({ id: calls[1].message.id, result: {} }); await tick();
+  heldQuery.resolve({ id: heldQuery.message.id, result: { items: oldVisits, cursor: null, private: false } }); await tick();
+  assert.equal(env.get('history').children.length, 2);
+  assert.equal(env.get('status').textContent, '2 visits');
+  assert.equal(remove.disabled, true);
+  assert.equal(env.get('selection-status').textContent, '');
 });

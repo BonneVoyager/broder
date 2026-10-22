@@ -4,6 +4,7 @@ const std = @import("std");
 const o = @import("objc.zig");
 const address = @import("address.zig");
 const Database = @import("database.zig").Database;
+const j = @import("internal_json.zig");
 
 const page_size = 100;
 const max_query_bytes = 4096;
@@ -127,6 +128,25 @@ pub const Resolved = struct {
     /// The exact visit, including when several entries share a URL.
     id: i64,
 };
+
+/// Delete exact visits atomically in the caller's session. Missing IDs are inert;
+/// foreign keys clean up the associated history records.
+pub fn delete(db: Database, params: o.Id) !void {
+    try j.keys(params, &.{"ids"});
+    const values = get(params, "ids");
+    if (!is(values, "NSArray")) return error.InvalidParams;
+    const count = o.send(values, "count", usize, .{});
+    if (count == 0 or count > 16384) return error.InvalidParams;
+    // Validate the entire request before the first write.
+    for (0..count) |index| _ = try parseID(o.send(values, "objectAtIndex:", o.Id, .{index}));
+    try db.exec("BEGIN IMMEDIATE");
+    errdefer db.exec("ROLLBACK") catch {};
+    for (0..count) |index| {
+        const id = try parseID(o.send(values, "objectAtIndex:", o.Id, .{index}));
+        try db.execute("DELETE FROM visits WHERE id=?", &.{.{ .integer = id }});
+    }
+    try db.exec("COMMIT");
+}
 
 /// Resolve only a canonical decimal visit ID in the caller's database. Callers
 /// open this NSURL through the ordinary website command and preserve this ID as
@@ -297,4 +317,59 @@ test "internal history resolves exact signed i64 visits and rejects privileged d
         try insertVisit(db, @intCast(id), url, "Invalid", 1);
         try std.testing.expectError(error.InvalidDestination, resolve(db, idString(@intCast(id))));
     }
+}
+
+fn deletionRequest(ids: []const []const u8) o.Id {
+    const params = j.object();
+    const values = j.array();
+    for (ids) |id| j.add(values, o.string(id));
+    j.set(params, "ids", values);
+    return params;
+}
+
+test "internal history deletion is exact scoped and cleans up related records" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const regular = try Database.openEphemeral();
+    defer regular.deinit();
+    const private = try Database.openEphemeral();
+    defer private.deinit();
+    for ([_]Database{ regular, private }) |db| {
+        try insertVisit(db, std.math.maxInt(i64), "https://same.test/", "Selected", 1);
+        try insertVisit(db, 2, "https://same.test/", "Retained", 2);
+        try db.exec("UPDATE visits SET source_visit_id=9223372036854775807 WHERE id=2; INSERT INTO visit_links VALUES(9223372036854775807,'https://link.test/'); INSERT INTO visit_events(session_id,visit_id,timestamp,monotonic_at,type) VALUES('test',9223372036854775807,1,1,'focus')");
+    }
+    try delete(private, deletionRequest(&.{ "9223372036854775807", "9223372036854775807", "-9223372036854775808" }));
+    try std.testing.expectEqual(@as(i64, 1), try private.scalar("SELECT count(*) FROM visits", &.{}));
+    try std.testing.expectEqual(@as(i64, 2), try private.scalar("SELECT id FROM visits WHERE source_visit_id IS NULL", &.{}));
+    try std.testing.expectEqual(@as(i64, 0), try private.scalar("SELECT count(*) FROM visit_links", &.{}));
+    try std.testing.expectEqual(@as(i64, 0), try private.scalar("SELECT count(*) FROM visit_events", &.{}));
+    try std.testing.expectEqual(@as(i64, 2), try regular.scalar("SELECT count(*) FROM visits", &.{}));
+}
+
+test "internal history deletion validates the entire request and rolls back write failures" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const db = try Database.openEphemeral();
+    defer db.deinit();
+    try insertVisit(db, 1, "https://one.test/", "One", 1);
+    try insertVisit(db, 2, "https://two.test/", "Two", 2);
+    try std.testing.expectError(error.InvalidParameters, delete(db, null));
+    try std.testing.expectError(error.InvalidParams, delete(db, deletionRequest(&.{})));
+    const wrong = j.object();
+    j.set(wrong, "ids", o.string("1"));
+    try std.testing.expectError(error.InvalidParams, delete(db, wrong));
+    const spoofed = deletionRequest(&.{"1"});
+    j.set(spoofed, "profile", o.string("regular"));
+    try std.testing.expectError(error.InvalidParameters, delete(db, spoofed));
+    for ([_][]const u8{ "01", "+1", "1;DROP TABLE visits", "9223372036854775808" }) |invalid| {
+        try std.testing.expectError(error.InvalidVisitID, delete(db, deletionRequest(&.{ "1", invalid })));
+        try std.testing.expectEqual(@as(i64, 2), try db.scalar("SELECT count(*) FROM visits", &.{}));
+    }
+    try db.exec("CREATE TEMP TRIGGER reject_delete BEFORE DELETE ON visits WHEN OLD.id=2 BEGIN SELECT RAISE(ABORT,'fixture'); END");
+    try std.testing.expectError(error.SQLite, delete(db, deletionRequest(&.{ "1", "2" })));
+    try std.testing.expectEqual(@as(i64, 2), try db.scalar("SELECT count(*) FROM visits", &.{}));
+    try db.exec("DROP TRIGGER reject_delete");
+    try delete(db, deletionRequest(&.{ "1", "2" }));
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM visits", &.{}));
 }

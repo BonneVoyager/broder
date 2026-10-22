@@ -182,7 +182,7 @@ static NSString *assetKey(NSURL *url) {
         reject(@"invalid_request", @"Malformed or oversized request."); return;
     }
     NSArray *allowed = [self.route isEqual:@"broder://settings/"] ? @[@"settings.get", @"settings.patch", @"commands.execute"] :
-        [self.route isEqual:@"broder://extensions/"] ? @[@"extensions.get", @"extensions.install", @"extensions.cancel", @"extensions.setEnabled", @"extensions.remove", @"extensions.options", @"extensions.openStore", @"extensions.revealLog"] : @[@"history.query", @"history.open"];
+        [self.route isEqual:@"broder://extensions/"] ? @[@"extensions.get", @"extensions.install", @"extensions.cancel", @"extensions.setEnabled", @"extensions.remove", @"extensions.options", @"extensions.openStore", @"extensions.revealLog"] : @[@"history.query", @"history.open", @"history.delete"];
     if (![allowed containsObject:method]) { reject(@"unknown_method", @"This method is not available on this page."); return; }
     for (BroderInternalReply *pending in self.pending) {
         if ([pending.identifier isEqual:identifier]) { reject(@"duplicate_id", @"Request ID is already pending."); return; }

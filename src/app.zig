@@ -1225,6 +1225,12 @@ fn dispatchInternal(web: Id, method: []const u8, params: Id, token: Id) !void {
             internal_bridge.reply(token, j.object());
             return;
         }
+        if (std.mem.eql(u8, method, "history.delete")) {
+            try history_service.delete(w.store.db, params);
+            internal_bridge.reply(token, j.object());
+            notifyInternal(.history, w.store.db);
+            return;
+        }
         return error.UnknownMethod;
     }
     if (std.mem.eql(u8, method, "settings.get")) {
@@ -7530,4 +7536,47 @@ test "internal pages native blocker updates preserve extension owned content rul
     own.apply(controller);
     _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<html><body><div class='own'>Own</div><div class='foreign'>Foreign</div><div id='second'></div></body></html>"), a.url("https://rules.fixture.test/second") });
     try testWaitScript(web, "!!document.getElementById('second') && getComputedStyle(document.querySelector('.own')).display !== 'none' && getComputedStyle(document.querySelector('.foreign')).display === 'none'");
+}
+
+test "internal pages history checkbox ranges delete only selected session visits" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const regular = try makeWindow(null, null);
+    const private = try makeWindowMode(null, null, true, .private, null);
+    const related = try private.childWindow(null, true);
+    for ([_]sql.Database{ regular.store.db, private.store.db }) |db| {
+        try db.exec("INSERT INTO visits(id,url,title,visited_at) VALUES(1,'https://example.test/one','One',1),(2,'https://example.test/two','Two',2),(3,'https://example.test/three','Three',3),(4,'https://example.test/four','Four',4)");
+    }
+    try perform(regular, .settings);
+    try testWaitScript(regular.web(), "typeof window.__broderDocument === 'string'");
+    o.release(try testJavaScript(regular.web(),
+        \\webkit.messageHandlers.broder.postMessage({version:1,id:'forbidden-delete',document:__broderDocument,method:'history.delete',params:{ids:['1']}}).then(r=>window.deleteDenied=!!r.error); true
+    ));
+    try testWaitScript(regular.web(), "window.deleteDenied === true");
+    try perform(private, .history);
+    try perform(related, .history);
+    const web = private.web();
+    try testWaitScript(web, "document.querySelectorAll('.history-item input').length === 4");
+    try testWaitScript(related.web(), "document.querySelectorAll('.history-item input').length === 4");
+    try testWaitScript(web, "document.getElementById('delete-selected').disabled");
+    o.release(try testJavaScript(web,
+        \\window.boxes = [...document.querySelectorAll('.history-item input')];
+        \\boxes[0].click(); boxes[2].dispatchEvent(new MouseEvent('click', {bubbles:true, shiftKey:true})); true
+    ));
+    try testWaitScript(web, "boxes.map(b=>b.checked).join() === 'true,true,true,false' && !document.getElementById('delete-selected').disabled");
+    o.release(try testJavaScript(web,
+        \\boxes[0].dispatchEvent(new MouseEvent('click', {bubbles:true, shiftKey:true})); true
+    ));
+    try testWaitScript(web, "boxes.every(b=>!b.checked) && document.getElementById('delete-selected').disabled");
+    o.release(try testJavaScript(web,
+        \\boxes[1].click(); boxes[2].dispatchEvent(new MouseEvent('click', {bubbles:true, shiftKey:true})); document.getElementById('delete-selected').click(); true
+    ));
+    try testWaitScript(web, "document.querySelectorAll('.history-item input').length === 2 && document.getElementById('status').textContent === '2 visits' && document.getElementById('delete-selected').disabled");
+    try testWaitScript(related.web(), "document.querySelectorAll('.history-item input').length === 2");
+    try std.testing.expectEqual(@as(i64, 2), try private.store.db.scalar("SELECT count(*) FROM visits WHERE id IN (1,4)", &.{}));
+    try std.testing.expectEqual(@as(i64, 0), try private.store.db.scalar("SELECT count(*) FROM visits WHERE id IN (2,3)", &.{}));
+    try std.testing.expectEqual(@as(i64, 4), try regular.store.db.scalar("SELECT count(*) FROM visits", &.{}));
+    try testWaitScript(web, "[...document.querySelectorAll('.history-url, .history-info button')].every(e=>getComputedStyle(e).whiteSpace === 'nowrap')");
 }

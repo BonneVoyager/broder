@@ -13,6 +13,10 @@
   <label class="search" for="search">Search history<input id="search" type="search" placeholder="Search titles and addresses" autocomplete="off" spellcheck="false" maxlength="4096"></label>
   <p id="error" class="error notice" role="alert"></p>
   <p id="status" class="secondary" role="status" aria-live="polite">Loading history…</p>
+  <div class="actions">
+    <button id="delete-selected" type="button" disabled>Delete</button>
+    <span id="selection-status" class="secondary" role="status" aria-live="polite"></span>
+  </div>
   <button id="retry" type="button" hidden>Try Again</button>
   <ol id="history" class="history-list" aria-label="Visited pages"></ol>
   <button id="load-more" type="button" hidden>Load More</button>

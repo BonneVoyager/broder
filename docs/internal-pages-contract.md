@@ -107,7 +107,14 @@ At most 100 items, newest first by `(visited_at,id)`. `visitedAt` is Unix second
 The opaque cursor is tied to the search string. IDs are decimal strings (i64).
 `history.open {id:string}` resolves a visit in this session, opens its stored
 HTTP/HTTPS/file destination in an ordinary tab, preserves exact provenance, and
-returns `{}`. No deletion UI in this migration.
+returns `{}`. `history.delete {ids:string[]}` atomically deletes the exact visits
+in the caller's session and returns `{}`. IDs use the same canonical i64 spelling;
+empty lists, invalid IDs and extra keys are rejected. Missing visits are ignored.
+Only after commit are related History pages notified. Checkboxes select visits;
+Shift-click applies the clicked checkbox's new state to the inclusive range from
+the previous checkbox click, in displayed order, including loaded pages. Search
+changes clear selection; refresh retains selection only for surviving rows.
+Delete is enabled with a nonempty selection and disabled while deletion is pending.
 
 ## Extensions
 
