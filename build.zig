@@ -154,6 +154,7 @@ fn nativeModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     m.addCSourceFile(.{ .file = b.path("src/extension_package.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/extension_patterns.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/internal_pages_native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+    m.addCSourceFile(.{ .file = b.path("src/browser_documents.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/blocks.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/geolocation.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/activity_native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });

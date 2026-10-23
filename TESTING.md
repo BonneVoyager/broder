@@ -312,6 +312,19 @@ on tab disposal, and continued desktop isolation. The real inspector frontend
 opens a resource through its native host callback into a Broder window; additional
 checks verify that a moved private tab's inspector keeps its browsing session.
 
+The `browser menus` native tests exercise live tab/window titles, selection
+checkmarks, tab reordering, more than nine tabs, private windows, closed targets,
+and numbered shortcuts. Open File uses the real `NSOpenPanel` configuration and
+completion ABI with presentation intercepted, checking multiple files,
+cancellation, originating-window routing and a late reply after window closure.
+Save tests use real WebKit archive creation and inspect the resulting on-disk
+Web Archive: changing the page while the dialog is pending cannot change the
+captured document, and cancelling cannot overwrite the file. Print tests create
+the real WebKit print operation and intercept only its modal presentation.
+Redo and Use Selection for Find run against a real editable WebKit document.
+Physical printing, PDF output from the system panel, Hide/Minimize and fullscreen
+transitions remain visible desktop checks.
+
 Modifier-dependent actions read `NSApp.currentEvent.modifierFlags`, not the
 physical keyboard's global state. A modifier held while using another app does
 not change the test's synthetic click.

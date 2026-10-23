@@ -75,6 +75,9 @@ extern "c" fn broder_open_panel_done(Id, Id) void;
 extern "c" fn broder_open_panel_create(Id, Id, ?*anyopaque, *const fn (?*anyopaque, Id) callconv(.c) void) Id;
 extern "c" fn broder_open_panel_begin(Id, Id) void;
 extern "c" fn broder_open_panel_cancel(Id) void;
+extern "c" fn broder_document_open(Id, *const fn (Id, Id) callconv(.c) void) void;
+extern "c" fn broder_document_save(Id, Id) void;
+extern "c" fn broder_document_print(Id, Id) void;
 extern "c" fn NSStringFromRect(o.Rect) Id;
 extern "c" fn NSRectFromString(Id) o.Rect;
 extern "c" var NSRunLoopCommonModes: Id;
@@ -105,7 +108,7 @@ const content_radius: f64 = 10;
 fn contentFrame(size: o.Size) o.Rect {
     return o.rect(content_inset, content_top, @max(0, size.width - content_inset * 2), @max(0, size.height - content_top - content_inset));
 }
-const Action = enum(isize) { new_tab, new_window, new_private_window, address, palette, close_tab, close_window, close_others, reopen, reopen_tab, reopen_window, back, forward, reload, reload_origin, stop, history, downloads, settings, extensions, find, find_next, find_previous, zoom_in, zoom_out, zoom_reset, next_tab, previous_tab, inspector, profile, quit };
+const Action = enum(isize) { new_tab, new_window, new_private_window, address, palette, close_tab, close_window, close_others, reopen, reopen_tab, reopen_window, back, forward, reload, reload_origin, stop, history, downloads, settings, extensions, find, find_selection, find_next, find_previous, zoom_in, zoom_out, zoom_reset, next_tab, previous_tab, inspector, profile, open_file, save_page, print_page, fullscreen, minimize, quit };
 fn privateColor(lightness: f64) Id {
     return send(o.cls("NSColor"), "colorWithSRGBRed:green:blue:alpha:", Id, .{ lightness * 1.15, lightness * 0.72, lightness * 1.65, @as(f64, 1) });
 }
@@ -379,6 +382,7 @@ const Window = struct {
         const tab = self.selected();
         if (self.file_panel) |panel| if (tab != panel.tab) self.cancelFilePanel();
         self.renderTabs();
+        self.updateWindowTitle();
         try self.attach();
         const id = if (tab) |t| t.id else null;
         if (!eq(id, self.rendered_tab)) {
@@ -504,7 +508,13 @@ const Window = struct {
             }
         }
     }
+    fn updateWindowTitle(self: *Window) void {
+        const title = if (self.selected()) |tab| tabMenuTitle(tab) else str("Broder");
+        const suffix = if (self.mode == .private) " — Broder — Private Browsing" else " — Broder";
+        send(self.native, "setTitle:", void, .{send(title, "stringByAppendingString:", Id, .{str(suffix)})});
+    }
     fn updateTabMetadata(self: *Window, tab: *Tab) void {
+        if (tab == self.selected()) self.updateWindowTitle();
         for (self.tabs.items, 0..) |item, i| if (item == tab) {
             self.updateTab(tab, i, self.selected());
             return;
@@ -849,7 +859,7 @@ const Window = struct {
             const action = o.retain(r.action);
             defer o.release(action);
             if (!self.palette_embedded) self.dismissPalette();
-            inline for (.{ .{ "newTab", Action.new_tab }, .{ "newWindow", Action.new_window }, .{ "newPrivateWindow", Action.new_private_window }, .{ "history", Action.history }, .{ "downloads", Action.downloads }, .{ "settings", Action.settings }, .{ "extensions", Action.extensions }, .{ "reload", Action.reload }, .{ "back", Action.back }, .{ "forward", Action.forward }, .{ "reopen", Action.reopen }, .{ "reopenTab", Action.reopen_tab }, .{ "reopenWindow", Action.reopen_window }, .{ "find", Action.find }, .{ "inspector", Action.inspector }, .{ "quit", Action.quit } }) |entry| {
+            inline for (.{ .{ "newTab", Action.new_tab }, .{ "newWindow", Action.new_window }, .{ "newPrivateWindow", Action.new_private_window }, .{ "history", Action.history }, .{ "downloads", Action.downloads }, .{ "settings", Action.settings }, .{ "extensions", Action.extensions }, .{ "reload", Action.reload }, .{ "back", Action.back }, .{ "forward", Action.forward }, .{ "reopen", Action.reopen }, .{ "reopenTab", Action.reopen_tab }, .{ "reopenWindow", Action.reopen_window }, .{ "find", Action.find }, .{ "openFile", Action.open_file }, .{ "savePage", Action.save_page }, .{ "print", Action.print_page }, .{ "fullscreen", Action.fullscreen }, .{ "minimize", Action.minimize }, .{ "inspector", Action.inspector }, .{ "quit", Action.quit } }) |entry| {
                 if (eqText(action, entry[0])) {
                     try perform(self, entry[1]);
                     return;
@@ -1559,6 +1569,26 @@ fn perform(w: *Window, action: Action) !void {
             try w.sync();
         },
         .find => w.showFind(),
+        .find_selection => {
+            const selector = o.sel("writeSelectionToPasteboard:types:");
+            const responder = send(w.native, "firstResponder", Id, .{});
+            const source = if (send(responder, "respondsToSelector:", bool, .{selector})) responder else w.web();
+            if (!send(source, "respondsToSelector:", bool, .{selector})) return;
+            const pasteboard = send(o.cls("NSPasteboard"), "pasteboardWithUniqueName", Id, .{});
+            defer send(pasteboard, "releaseGlobally", void, .{});
+            // WebKit's native selection exporter expects the legacy string type;
+            // the modern UTI takes its binary-data path and returns no text.
+            const types = send(o.cls("NSArray"), "arrayWithObject:", Id, .{str("NSStringPboardType")});
+            _ = send(pasteboard, "clearContents", isize, .{});
+            if (!send(source, "writeSelectionToPasteboard:types:", bool, .{ pasteboard, types })) return;
+            const query = send(pasteboard, "stringForType:", Id, .{str("NSStringPboardType")});
+            if (o.text(query).len == 0) return;
+            w.showFind();
+            if (w.find_input != null) {
+                ui.native.textField(w.find_input).setText(o.text(query));
+                w.find(false);
+            }
+        },
         .find_next => w.find(false),
         .find_previous => w.find(true),
         .zoom_in, .zoom_out, .zoom_reset => {
@@ -1597,6 +1627,14 @@ fn perform(w: *Window, action: Action) !void {
             };
         },
         .profile => try openProfile(),
+        .open_file => broder_document_open(w.native, documentFilesChosen),
+        .save_page, .print_page => {
+            const tab = w.selected() orelse return;
+            if (tab.kind != .web or w.showingStartPage()) return;
+            if (action == .save_page) broder_document_save(tab.web, w.native) else broder_document_print(tab.web, w.native);
+        },
+        .fullscreen => send(w.native, "toggleFullScreen:", void, .{@as(Id, null)}),
+        .minimize => send(w.native, "performMiniaturize:", void, .{@as(Id, null)}),
         .quit => send(application, "terminate:", void, .{@as(Id, null)}),
     }
 }
@@ -1615,6 +1653,77 @@ fn menuItem(menu: Id, title: []const u8, action: ?[*:0]const u8, key: []const u8
     send(menu, "addItem:", void, .{item});
     o.release(item);
     return item;
+}
+
+fn tabMenuTitle(tab: *Tab) Id {
+    if (o.text(tab.title).len > 0) return tab.title;
+    if (o.text(tab.url).len > 0) return tab.url;
+    return str(if (tab.kind == .web) "New Tab" else tab.kind.title());
+}
+
+fn documentFilesChosen(native: Id, urls: Id) callconv(.c) void {
+    const w = forNative(native) orelse return;
+    for (0..send(urls, "count", usize, .{})) |i| {
+        _ = w.store.add(.web, send(urls, "objectAtIndex:", Id, .{i}), i == 0) catch |err| {
+            report(err);
+            continue;
+        };
+    }
+    w.dismissPalette();
+    w.sync() catch |err| report(err);
+}
+
+fn selectMenuTab(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
+    const id = send(sender, "representedObject", Id, .{});
+    for (windows.items) |w| {
+        if (w.closed) continue;
+        for (w.tabs.items) |tab| if (eq(tab.id, id)) {
+            w.store.select(tab.id) catch |err| {
+                report(err);
+                return;
+            };
+            w.dismissPalette();
+            w.sync() catch |err| report(err);
+            presentWindow(w.native);
+            return;
+        };
+    }
+}
+
+fn selectMenuWindow(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
+    const w = forNative(send(sender, "representedObject", Id, .{})) orelse return;
+    send(w.native, "deminiaturize:", void, .{@as(Id, null)});
+    presentWindow(w.native);
+}
+
+fn menuNeedsUpdate(self: Id, selector: o.Sel, menu: Id) callconv(.c) void {
+    const title = send(menu, "title", Id, .{});
+    if (eqText(title, "Tabs")) {
+        while (send(menu, "numberOfItems", usize, .{}) > 2) send(menu, "removeItemAtIndex:", void, .{@as(usize, 2)});
+        const w = active() orelse return;
+        send(menu, "addItem:", void, .{send(o.cls("NSMenuItem"), "separatorItem", Id, .{})});
+        for (w.tabs.items, 0..) |tab, i| {
+            var key: [1]u8 = .{if (i < 8) @intCast('1' + i) else '9'};
+            const numbered = i < 8 or i == w.tabs.items.len - 1;
+            const item = menuItem(menu, o.text(tabMenuTitle(tab)), "selectMenuTab:", if (numbered) &key else "", if (numbered) command else 0, 0);
+            send(item, "setRepresentedObject:", void, .{tab.id});
+            send(item, "setState:", void, .{@as(isize, if (tab == w.selected()) 1 else 0)});
+        }
+        return;
+    }
+    if (eqText(title, "Window")) {
+        while (send(menu, "numberOfItems", usize, .{}) > 3) send(menu, "removeItemAtIndex:", void, .{@as(usize, 3)});
+        send(menu, "addItem:", void, .{send(o.cls("NSMenuItem"), "separatorItem", Id, .{})});
+        for (windows.items) |w| {
+            if (w.closed) continue;
+            w.updateWindowTitle();
+            const item = menuItem(menu, o.text(send(w.native, "title", Id, .{})), "selectMenuWindow:", "", 0, 0);
+            send(item, "setRepresentedObject:", void, .{w.native});
+            send(item, "setState:", void, .{@as(isize, if (w == active()) 1 else 0)});
+        }
+        return;
+    }
+    extensionTabMenu(self, selector, menu);
 }
 
 fn extensionTabMenu(_: Id, _: o.Sel, menu: Id) callconv(.c) void {
@@ -1787,10 +1896,39 @@ fn validateMenuItem(_: Id, _: o.Sel, item: Id) callconv(.c) bool {
         if (forWeb(web) == null) return false;
         return if (action == o.sel("contextBack:")) send(web, "canGoBack", bool, .{}) else send(web, "canGoForward", bool, .{});
     }
-    if (action == o.sel("action:") and send(item, "tag", isize, .{}) == @backingInt(Action.inspector)) {
-        const w = active() orelse return false;
-        const tab = w.selected() orelse return false;
-        return tab.kind == .web and web_inspector.available(tab.web);
+    if (action == o.sel("selectMenuWindow:")) return forNative(send(item, "representedObject", Id, .{})) != null;
+    if (action == o.sel("selectMenuTab:")) {
+        const id = send(item, "representedObject", Id, .{});
+        for (windows.items) |w| {
+            if (w.closed) continue;
+            for (w.tabs.items) |tab| if (eq(tab.id, id)) return true;
+        }
+        return false;
+    }
+    if (action == o.sel("action:")) {
+        const tag: Action = @fromBackingInt(@intCast(send(item, "tag", isize, .{})));
+        const w = active();
+        switch (tag) {
+            .save_page, .print_page => {
+                const owner = w orelse return false;
+                const tab = owner.selected() orelse return false;
+                return tab.kind == .web and tab.web != null and !owner.showingStartPage() and send(owner.native, "attachedSheet", Id, .{}) == null;
+            },
+            .minimize, .fullscreen => {
+                const owner = w orelse return false;
+                if (tag == .fullscreen) {
+                    const full = send(owner.native, "styleMask", usize, .{}) & (1 << 14) != 0;
+                    send(item, "setTitle:", void, .{str(if (full) "Exit Full Screen" else "Enter Full Screen")});
+                }
+                return true;
+            },
+            .inspector => {
+                const owner = w orelse return false;
+                const tab = owner.selected() orelse return false;
+                return tab.kind == .web and web_inspector.available(tab.web);
+            },
+            else => {},
+        }
     }
     return true;
 }
@@ -1810,14 +1948,16 @@ fn installMenu() void {
     defer o.release(main);
     const groups = .{
         .{ "Broder", .{ .{ "Settings…", ",", command, Action.settings }, .{ "Extensions…", "", @as(usize, 0), Action.extensions }, .{ "Quit Broder", "q", command, Action.quit } } },
-        .{ "File", .{ .{ "New Tab", "t", command, Action.new_tab }, .{ "New Window", "n", command, Action.new_window }, .{ "New Private Window", "n", command | shift, Action.new_private_window }, .{ "Close Tab", "w", command, Action.close_tab }, .{ "Close Window", "w", command | shift, Action.close_window }, .{ "Close Other Tabs", "w", command | option, Action.close_others }, .{ "Reopen Last Closed", "t", command | shift, Action.reopen }, .{ "Reopen Closed Tab", "", @as(usize, 0), Action.reopen_tab }, .{ "Reopen Closed Window", "", @as(usize, 0), Action.reopen_window } } },
+        .{ "File", .{ .{ "New Tab", "t", command, Action.new_tab }, .{ "New Window", "n", command, Action.new_window }, .{ "New Private Window", "n", command | shift, Action.new_private_window }, .{ "Close Tab", "w", command, Action.close_tab }, .{ "Close Window", "w", command | shift, Action.close_window }, .{ "Close Other Tabs", "w", command | option, Action.close_others }, .{ "Reopen Last Closed", "t", command | shift, Action.reopen }, .{ "Reopen Closed Tab", "", @as(usize, 0), Action.reopen_tab }, .{ "Reopen Closed Window", "", @as(usize, 0), Action.reopen_window }, .{ "Open File…", "o", command, Action.open_file }, .{ "Save Page As…", "s", command, Action.save_page }, .{ "Print…", "p", command, Action.print_page } } },
         .{ "View", .{ .{ "Command Palette", "k", command, Action.palette }, .{ "Open Location…", "l", command, Action.address }, .{ "Reload", "r", command, Action.reload }, .{ "Reload from Origin", "r", command | option, Action.reload_origin }, .{ "Stop Loading", ".", command, Action.stop }, .{ "Actual Size", "0", command, Action.zoom_reset }, .{ "Zoom In", "+", command, Action.zoom_in }, .{ "Zoom Out", "-", command, Action.zoom_out } } },
         .{ "History", .{ .{ "Back", "[", command, Action.back }, .{ "Forward", "]", command, Action.forward }, .{ "History", "y", command, Action.history }, .{ "Downloads", "l", command | option, Action.downloads } } },
         .{ "Develop", .{ .{ "Show Web Inspector", "i", command | option, Action.inspector }, .{ "Show Profile Folder", "", @as(usize, 0), Action.profile } } },
-        .{ "Window", .{ .{ "Next Tab", "]", command | shift, Action.next_tab }, .{ "Previous Tab", "[", command | shift, Action.previous_tab } } },
+        .{ "Tabs", .{ .{ "Next Tab", "]", command | shift, Action.next_tab }, .{ "Previous Tab", "[", command | shift, Action.previous_tab } } },
     };
     inline for (groups) |group| {
         const menu = o.new("NSMenu");
+        send(menu, "setTitle:", void, .{str(group[0])});
+        if (comptime std.mem.eql(u8, group[0], "Tabs")) send(menu, "setDelegate:", void, .{delegate});
         // Do not register noop: for headings: AppKit uses that selector for
         // unbound keys, and WebKit would treat it as a handled page shortcut.
         const item = menuItem(main, group[0], null, "", 0, 0);
@@ -1825,20 +1965,44 @@ fn installMenu() void {
         inline for (group[1]) |entry| {
             _ = menuItem(menu, entry[0], "action:", entry[1], entry[2], @backingInt(entry[3]));
         }
-        if (std.mem.eql(u8, group[0], "Window")) for (1..10) |i| {
-            var key: [1]u8 = .{@intCast('0' + i)};
-            _ = menuItem(menu, key[0..], "selectNumber:", key[0..], command, @intCast(i));
-        };
         o.release(menu);
     }
+    const app_menu = send(send(main, "itemWithTitle:", Id, .{str("Broder")}), "submenu", Id, .{});
+    inline for (.{ .{ "Hide Broder", "hide:", "h", command }, .{ "Hide Others", "hideOtherApplications:", "h", command | option }, .{ "Show All", "unhideAllApplications:", "", @as(usize, 0) } }) |entry| {
+        const item = menuItem(app_menu, entry[0], entry[1], entry[2], entry[3], 0);
+        send(item, "setTarget:", void, .{application});
+    }
+    const quit_item = o.retain(send(app_menu, "itemWithTitle:", Id, .{str("Quit Broder")}));
+    send(app_menu, "removeItem:", void, .{quit_item});
+    send(app_menu, "addItem:", void, .{send(o.cls("NSMenuItem"), "separatorItem", Id, .{})});
+    send(app_menu, "addItem:", void, .{quit_item});
+    o.release(quit_item);
+    const window_menu = o.new("NSMenu");
+    defer o.release(window_menu);
+    send(window_menu, "setTitle:", void, .{str("Window")});
+    send(window_menu, "setDelegate:", void, .{delegate});
+    send(menuItem(main, "Window", null, "", 0, 0), "setSubmenu:", void, .{window_menu});
+    _ = menuItem(window_menu, "Minimize", "action:", "m", command, @backingInt(Action.minimize));
+    _ = menuItem(window_menu, "Enter Full Screen", "action:", "f", command | control, @backingInt(Action.fullscreen));
+    const front = menuItem(window_menu, "Bring All to Front", "arrangeInFront:", "", 0, 0);
+    send(front, "setTarget:", void, .{application});
     const edit = o.new("NSMenu");
     defer o.release(edit);
     const editItem = menuItem(main, "Edit", null, "", 0, 0);
     send(editItem, "setSubmenu:", void, .{edit});
+    _ = o.retain(editItem);
+    send(main, "removeItem:", void, .{editItem});
+    send(main, "insertItem:atIndex:", void, .{ editItem, @as(usize, 2) });
+    o.release(editItem);
     inline for (.{ .{ "Undo", "undo:", "z" }, .{ "Cut", "cut:", "x" }, .{ "Copy", "copy:", "c" }, .{ "Paste", "paste:", "v" }, .{ "Select All", "selectAll:", "a" } }) |item| {
         const mi = menuItem(edit, item[0], item[1], item[2], command, 0);
         send(mi, "setTarget:", void, .{@as(Id, null)});
     }
+    inline for (.{ .{ "Redo", "redo:", "z", command | shift }, .{ "Paste and Match Style", "pasteAsPlainText:", "v", command | option | shift } }) |entry| {
+        const item = menuItem(edit, entry[0], entry[1], entry[2], entry[3], 0);
+        send(item, "setTarget:", void, .{@as(Id, null)});
+    }
+    _ = menuItem(edit, "Use Selection for Find", "action:", "e", command, @backingInt(Action.find_selection));
     _ = menuItem(edit, "Find…", "action:", "f", command, @backingInt(Action.find));
     _ = menuItem(edit, "Find Next", "action:", "g", command, @backingInt(Action.find_next));
     _ = menuItem(edit, "Find Previous", "action:", "g", command | shift, @backingInt(Action.find_previous));
@@ -1907,6 +2071,11 @@ fn keyEquivalent(self: Id, _: o.Sel, event: Id) callconv(.c) bool {
     const flags = send(event, "modifierFlags", usize, .{});
     const modifiers = flags & (command | control | option | shift);
     const chars = send(event, "charactersIgnoringModifiers", Id, .{});
+    const document_action: ?Action = if (modifiers == command and eqText(chars, "o")) .open_file else if (modifiers == command and eqText(chars, "s")) .save_page else if (modifiers == command and eqText(chars, "p")) .print_page else if (modifiers == command and eqText(chars, "m")) .minimize else if (modifiers == command | control and eqText(chars, "f")) .fullscreen else null;
+    if (document_action) |action| {
+        perform(w, action) catch |err| report(err);
+        return true;
+    }
     // Resolve privacy-sensitive creation before WebKit/native menu matching.
     if (modifiers == command | shift and (eqText(chars, "n") or eqText(chars, "N"))) {
         perform(w, .new_private_window) catch |e| report(e);
@@ -1918,6 +2087,17 @@ fn keyEquivalent(self: Id, _: o.Sel, event: Id) callconv(.c) bool {
     }
     if (modifiers == command and eqText(chars, "t")) {
         perform(w, .new_tab) catch |e| report(e);
+        return true;
+    }
+    if (modifiers == command and o.text(chars).len == 1 and o.text(chars)[0] >= '1' and o.text(chars)[0] <= '9') {
+        const n = o.text(chars)[0] - '0';
+        if (w.tabs.items.len > 0) {
+            const i = if (n == 9) w.tabs.items.len - 1 else n - 1;
+            if (i < w.tabs.items.len) {
+                w.store.select(w.tabs.items[i].id) catch |err| report(err);
+                w.sync() catch |err| report(err);
+            }
+        }
         return true;
     }
     // Route these to the event's window, before WebKit or the global menu can
@@ -2157,9 +2337,15 @@ fn actionCallback(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
             }
             return;
         }
-        _ = makeWindowMode(null, null, true, if (tag == @backingInt(Action.new_private_window)) .private else .regular, null) catch |e| {
+        if (tag == @backingInt(Action.quit)) {
+            send(application, "terminate:", void, .{@as(Id, null)});
+            return;
+        }
+        const fresh = makeWindowMode(null, null, true, if (tag == @backingInt(Action.new_private_window)) .private else .regular, null) catch |e| {
             report(e);
+            return;
         };
+        if (tag != @backingInt(Action.new_window) and tag != @backingInt(Action.new_private_window) and tag != @backingInt(Action.new_tab)) perform(fresh, @fromBackingInt(@intCast(tag))) catch |e| report(e);
         return;
     };
     perform(w, @fromBackingInt(@intCast(tag))) catch |e| report(e);
@@ -2181,15 +2367,6 @@ fn tabCloseCallback(w: *Window, sender: ui.Button) void {
         perform(w, .close_others) catch |e| report(e);
     } else {
         w.store.close(w.tabs.items[i].id) catch |e| report(e);
-        w.sync() catch |e| report(e);
-    }
-}
-fn numberCallback(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
-    const w = active() orelse return;
-    const n = send(sender, "tag", usize, .{});
-    const i = if (n == 9) w.tabs.items.len - 1 else n - 1;
-    if (i < w.tabs.items.len) {
-        w.store.select(w.tabs.items[i].id) catch |e| report(e);
         w.sync() catch |e| report(e);
     }
 }
@@ -3126,7 +3303,7 @@ pub fn register() void {
     const d = o.objc_allocateClassPair(o.cls("NSObject"), "BroderDelegate", 0);
     o.method(d, "windowDidBecomeKey:", &activated, "v@:@");
     o.method(d, "windowDidResignKey:", &extensionFocusChanged, "v@:@");
-    o.method(d, "menuNeedsUpdate:", &extensionTabMenu, "v@:@");
+    o.method(d, "menuNeedsUpdate:", &menuNeedsUpdate, "v@:@");
     o.method(d, "webView:didCommitNavigation:", &didCommit, "v@:@@");
     o.method(d, "webView:didFailProvisionalNavigation:withError:", &didFailNavigation, "v@:@@@");
     o.method(d, "webView:didFailNavigation:withError:", &didFailNavigation, "v@:@@@");
@@ -3139,6 +3316,8 @@ pub fn register() void {
     o.method(d, "webViewDidClose:", &webClosed, "v@:@");
     o.method(d, "webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:", &locationRequest, "v@:@@@@?");
     o.method(d, "_webView:queryPermission:forOrigin:completionHandler:", &queryPermission, "v@:@@@@?");
+    o.method(d, "selectMenuTab:", &selectMenuTab, "v@:@");
+    o.method(d, "selectMenuWindow:", &selectMenuWindow, "v@:@");
     o.method(d, "openLinkTab:", &openLinkTab, "v@:@");
     o.method(d, "openLinkWindow:", &openLinkWindow, "v@:@");
     o.method(d, "presentWindowAfterTracking:", &presentWindowAfterTracking, "v@:@");
@@ -3148,16 +3327,15 @@ pub fn register() void {
     o.method(d, "contextForward:", &contextForward, "v@:@");
     o.method(d, "validateMenuItem:", &validateMenuItem, "B@:@");
     inline for (.{
-        .{ "applicationDidFinishLaunching:", &started, "v@:@" },                                                   .{ "applicationShouldTerminate:", &shouldTerminate, "Q@:@" },                                                             .{ "applicationShouldHandleReopen:hasVisibleWindows:", &reopened, "B@:@B" },
-        .{ "action:", &actionCallback, "v@:@" },                                                                   .{ "selectNumber:", &numberCallback, "v@:@" },                                                                            .{ "closeTabItem:", &closeItem, "v@:@" },
-        .{ "closeOthersItem:", &closeOthersItem, "v@:@" },                                                         .{ "copyTabItem:", &copyItem, "v@:@" },                                                                                   .{ "moveTabItem:", &moveItem, "v@:@" },
-        .{ "windowDidResize:", &resized, "v@:@" },                                                                 .{ "windowDidMove:", &resized, "v@:@" },                                                                                  .{ "windowWillClose:", &closing, "v@:@" },
-        .{ "attachmentExpired:", &attachmentExpired, "v@:@" },                                                     .{ "webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:", &mediaRequest, "v@:@@@Q@?" }, .{ "webView:decidePolicyForNavigationResponse:decisionHandler:", &responsePolicy, "v@:@@@?" },
-        .{ "webView:navigationAction:didBecomeDownload:", &becameDownload, "v@:@@@" },                             .{ "webView:navigationResponse:didBecomeDownload:", &becameDownload, "v@:@@@" },                                          .{ "download:decideDestinationUsingResponse:suggestedFilename:completionHandler:", &downloadDestination, "v@:@@@@?" },
-        .{ "downloadDidFinish:", &downloadFinished, "v@:@" },                                                      .{ "download:didFailWithError:resumeData:", &downloadFailed, "v@:@@@" },                                                  .{ "webView:didStartProvisionalNavigation:", &didStart, "v@:@@" },
-        .{ "webView:didFinishNavigation:", &didFinish, "v@:@@" },                                                  .{ "webView:decidePolicyForNavigationAction:decisionHandler:", &decidePolicy, "v@:@@@?" },                                .{ "webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:", &createWeb, "@@:@@@@" },
-        .{ "webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:", &alert, "v@:@@@@?" }, .{ "webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:", &confirm, "v@:@@@@?" },            .{ "webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:", &prompt, "v@:@@@@@?" },
-        .{ "webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:", &openPanel, "v@:@@@@@?" },
+        .{ "applicationDidFinishLaunching:", &started, "v@:@" },                                                                  .{ "applicationShouldTerminate:", &shouldTerminate, "Q@:@" },                                                               .{ "applicationShouldHandleReopen:hasVisibleWindows:", &reopened, "B@:@B" },
+        .{ "action:", &actionCallback, "v@:@" },                                                                                  .{ "closeTabItem:", &closeItem, "v@:@" },                                                                                   .{ "closeOthersItem:", &closeOthersItem, "v@:@" },
+        .{ "copyTabItem:", &copyItem, "v@:@" },                                                                                   .{ "moveTabItem:", &moveItem, "v@:@" },                                                                                     .{ "windowDidResize:", &resized, "v@:@" },
+        .{ "windowDidMove:", &resized, "v@:@" },                                                                                  .{ "windowWillClose:", &closing, "v@:@" },                                                                                  .{ "attachmentExpired:", &attachmentExpired, "v@:@" },
+        .{ "webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:", &mediaRequest, "v@:@@@Q@?" }, .{ "webView:decidePolicyForNavigationResponse:decisionHandler:", &responsePolicy, "v@:@@@?" },                              .{ "webView:navigationAction:didBecomeDownload:", &becameDownload, "v@:@@@" },
+        .{ "webView:navigationResponse:didBecomeDownload:", &becameDownload, "v@:@@@" },                                          .{ "download:decideDestinationUsingResponse:suggestedFilename:completionHandler:", &downloadDestination, "v@:@@@@?" },      .{ "downloadDidFinish:", &downloadFinished, "v@:@" },
+        .{ "download:didFailWithError:resumeData:", &downloadFailed, "v@:@@@" },                                                  .{ "webView:didStartProvisionalNavigation:", &didStart, "v@:@@" },                                                          .{ "webView:didFinishNavigation:", &didFinish, "v@:@@" },
+        .{ "webView:decidePolicyForNavigationAction:decisionHandler:", &decidePolicy, "v@:@@@?" },                                .{ "webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:", &createWeb, "@@:@@@@" },                   .{ "webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:", &alert, "v@:@@@@?" },
+        .{ "webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:", &confirm, "v@:@@@@?" },            .{ "webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:", &prompt, "v@:@@@@@?" }, .{ "webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:", &openPanel, "v@:@@@@@?" },
     }) |entry| o.method(d, entry[0], entry[1], entry[2]);
     o.objc_registerClassPair(d);
 }
@@ -7579,4 +7757,198 @@ test "internal pages history checkbox ranges delete only selected session visits
     try std.testing.expectEqual(@as(i64, 0), try private.store.db.scalar("SELECT count(*) FROM visits WHERE id IN (2,3)", &.{}));
     try std.testing.expectEqual(@as(i64, 4), try regular.store.db.scalar("SELECT count(*) FROM visits", &.{}));
     try testWaitScript(web, "[...document.querySelectorAll('.history-url, .history-info button')].every(e=>getComputedStyle(e).whiteSpace === 'nowrap')");
+}
+
+test "browser menus track live tab identities titles and windows" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    for (0..11) |i| {
+        var buffer: [80]u8 = undefined;
+        const title = try std.fmt.bufPrint(&buffer, "Page {d} — Café", .{i});
+        const id = try w.store.add(.web, null, true);
+        try w.store.db.execute("UPDATE tabs SET title=? WHERE id=?", &.{ .{ .text = title }, value(id) });
+    }
+    try w.sync();
+    const main = send(application, "mainMenu", Id, .{});
+    const tabs = send(send(main, "itemWithTitle:", Id, .{str("Tabs")}), "submenu", Id, .{});
+    const window_menu = send(send(main, "itemWithTitle:", Id, .{str("Window")}), "submenu", Id, .{});
+    menuNeedsUpdate(delegate, o.sel("menuNeedsUpdate:"), tabs);
+    try std.testing.expectEqual(w.tabs.items.len + 3, send(tabs, "numberOfItems", usize, .{}));
+    const selected = w.selected().?;
+    const last = send(tabs, "itemAtIndex:", Id, .{w.tabs.items.len + 2});
+    try std.testing.expectEqualStrings("Page 10 — Café", o.text(send(last, "title", Id, .{})));
+    try std.testing.expectEqualStrings("9", o.text(send(last, "keyEquivalent", Id, .{})));
+    try std.testing.expectEqual(@as(isize, 1), send(last, "state", isize, .{}));
+    const first = o.retain(send(tabs, "itemAtIndex:", Id, .{@as(usize, 3)}));
+    defer o.release(first);
+    // A menu item addresses a tab by identity even after its index changes.
+    const first_id = o.retain(send(first, "representedObject", Id, .{}));
+    defer o.release(first_id);
+    try w.store.db.execute("UPDATE tabs SET position=position+1 WHERE window_id=?", &.{value(w.store.window)});
+    try w.store.db.execute("UPDATE tabs SET position=0 WHERE id=?", &.{value(selected.id)});
+    try w.sync();
+    selectMenuTab(delegate, o.sel("selectMenuTab:"), first);
+    try std.testing.expect(eq(first_id, try w.store.selected()));
+    try std.testing.expect(try testShortcut(w, "9", command, 25));
+    try std.testing.expect(w.selected() == w.tabs.items[w.tabs.items.len - 1]);
+    const other = try makeWindowMode(null, null, true, .private, null);
+    menuNeedsUpdate(delegate, o.sel("menuNeedsUpdate:"), window_menu);
+    try std.testing.expectEqual(@as(usize, 6), send(window_menu, "numberOfItems", usize, .{}));
+    const private_item = o.retain(send(window_menu, "itemAtIndex:", Id, .{@as(usize, 5)}));
+    defer o.release(private_item);
+    try std.testing.expect(std.mem.indexOf(u8, o.text(send(private_item, "title", Id, .{})), "Private Browsing") != null);
+    closeWindow(other);
+    try std.testing.expect(!validateMenuItem(delegate, o.sel("validateMenuItem:"), private_item));
+    selectMenuWindow(delegate, o.sel("selectMenuWindow:"), private_item);
+    menuNeedsUpdate(delegate, o.sel("menuNeedsUpdate:"), window_menu);
+    try std.testing.expectEqual(@as(usize, 5), send(window_menu, "numberOfItems", usize, .{}));
+    try w.store.close(first_id);
+    try w.sync();
+    try std.testing.expect(!validateMenuItem(delegate, o.sel("validateMenuItem:"), first));
+    const count = w.tabs.items.len;
+    selectMenuTab(delegate, o.sel("selectMenuTab:"), first);
+    try std.testing.expectEqual(count, w.tabs.items.len);
+    menuNeedsUpdate(delegate, o.sel("menuNeedsUpdate:"), tabs);
+    try std.testing.expectEqual(w.tabs.items.len + 3, send(tabs, "numberOfItems", usize, .{}));
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "browser menus open files through the native shortcut without retargeting windows" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const files = try TestFiles.init();
+    defer files.deinit();
+    broder_test_open_panel_install(true);
+    defer broder_test_open_panel_install(false);
+    const w = try makeWindow(null, null);
+    const other = try makeWindow(null, null);
+    const count = w.tabs.items.len;
+    const other_count = other.tabs.items.len;
+    try std.testing.expect(try testShortcut(w, "o", command, 31));
+    try std.testing.expect(broder_test_open_panel_parent() == w.native);
+    try std.testing.expect(send(broder_test_open_panel(), "allowsMultipleSelection", bool, .{}));
+    broder_test_open_panel_complete(files.urls, true);
+    try std.testing.expectEqual(count + 2, w.tabs.items.len);
+    try std.testing.expectEqual(other_count, other.tabs.items.len);
+    try std.testing.expect(eq(a.url(o.text(w.selected().?.url)), send(files.urls, "objectAtIndex:", Id, .{@as(usize, 0)})));
+    try std.testing.expect(try testShortcut(w, "o", command, 31));
+    broder_test_open_panel_complete(files.urls, false);
+    try std.testing.expectEqual(count + 2, w.tabs.items.len);
+    try std.testing.expect(try testShortcut(w, "o", command, 31));
+    closeWindow(w);
+    broder_test_open_panel_complete(files.urls, true);
+    try std.testing.expectEqual(other_count, other.tabs.items.len);
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn broder_test_documents_install(Id, bool) void;
+extern "c" fn broder_test_document_save_panel() Id;
+extern "c" fn broder_test_document_save_complete(Id, bool) void;
+extern "c" fn broder_test_document_print_window() Id;
+extern "c" fn broder_test_document_print_panel() bool;
+
+test "browser menus save a captured archive and construct a native print operation" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const files = try TestFiles.init();
+    defer files.deinit();
+    const w = try makeWindow(null, a.url("about:blank"));
+    broder_test_activity_state(w.native, true, true);
+    defer broder_test_activity_reset();
+    const web = w.web();
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Archive fixture</title><p>Captured original document</p>"), a.url("about:blank") });
+    const deadline = model.now() + 8;
+    while ((!eqText(send(web, "title", Id, .{}), "Archive fixture") or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings("Archive fixture", o.text(send(web, "title", Id, .{})));
+    broder_test_documents_install(web, true);
+    defer broder_test_documents_install(web, false);
+    try std.testing.expect(try testShortcut(w, "s", command, 1));
+    while (broder_test_document_save_panel() == null and model.now() < deadline) pump();
+    try std.testing.expect(broder_test_document_save_panel() != null);
+    try std.testing.expectEqualStrings("Archive fixture.webarchive", o.text(send(broder_test_document_save_panel(), "nameFieldStringValue", Id, .{})));
+    const destination = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("saved.webarchive")});
+    // The pending Save panel belongs to its captured page, even if that page
+    // changes before the user chooses a filename.
+    o.release(try testJavaScript(web, "document.body.textContent='Changed after capture'; true"));
+    broder_test_document_save_complete(destination, true);
+    const data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{destination});
+    try std.testing.expect(data != null);
+    const archive = send(o.cls("NSPropertyListSerialization"), "propertyListWithData:options:format:error:", Id, .{ data, @as(usize, 0), @as(Id, null), @as(Id, null) });
+    const resource = send(archive, "objectForKey:", Id, .{str("WebMainResource")});
+    const html_data = send(resource, "objectForKey:", Id, .{str("WebResourceData")});
+    const html = send(send(o.cls("NSString"), "alloc", Id, .{}), "initWithData:encoding:", Id, .{ html_data, @as(usize, 4) });
+    defer o.release(html);
+    try std.testing.expect(std.mem.indexOf(u8, o.text(html), "Captured original document") != null);
+    try std.testing.expect(std.mem.indexOf(u8, o.text(html), "Changed after capture") == null);
+    try std.testing.expect(try testShortcut(w, "p", command, 35));
+    const print_deadline = model.now() + 8;
+    while (broder_test_document_print_window() == null and model.now() < print_deadline) pump();
+    try std.testing.expect(broder_test_document_print_window() == w.native);
+    try std.testing.expect(broder_test_document_print_panel());
+    // Cancelling a second save does not overwrite the earlier archive.
+    try std.testing.expect(try testShortcut(w, "s", command, 1));
+    const cancel_deadline = model.now() + 8;
+    while (broder_test_document_save_panel() == null and model.now() < cancel_deadline) pump();
+    try std.testing.expect(broder_test_document_save_panel() != null);
+    broder_test_document_save_complete(destination, false);
+    try std.testing.expect(send(data, "isEqualToData:", bool, .{send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{destination})}));
+    broder_test_activity_reset();
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "browser menus route redo and selected text into page find" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, a.url("about:blank"));
+    broder_test_activity_state(w.native, true, true);
+    defer broder_test_activity_reset();
+    const web = w.web();
+    try testFilePage(web);
+    w.dismissPalette();
+    _ = send(w.native, "makeFirstResponder:", bool, .{web});
+    o.release(try testJavaScript(web, "document.body.innerHTML='<div id=edit contenteditable=true>Original</div>'; let edit=document.querySelector('#edit'); edit.focus(); let range=document.createRange(); range.selectNodeContents(edit); let selection=getSelection(); selection.removeAllRanges(); selection.addRange(range); document.execCommand('insertText',false,'Replacement'); true"));
+    try std.testing.expect(try testShortcut(w, "z", command, 6));
+    const undo_deadline = model.now() + 8;
+    while (model.now() < undo_deadline) {
+        const text = try testJavaScript(web, "document.querySelector('#edit').textContent");
+        defer o.release(text);
+        if (eqText(text, "Original")) break;
+        pump();
+    }
+    const undone = try testJavaScript(web, "document.querySelector('#edit').textContent");
+    defer o.release(undone);
+    try std.testing.expectEqualStrings("Original", o.text(undone));
+    try std.testing.expect(try testShortcut(w, "Z", command | shift, 6));
+    const redo_deadline = model.now() + 8;
+    while (model.now() < redo_deadline) {
+        const text = try testJavaScript(web, "document.querySelector('#edit').textContent");
+        defer o.release(text);
+        if (eqText(text, "Replacement")) break;
+        pump();
+    }
+    const redone = try testJavaScript(web, "document.querySelector('#edit').textContent");
+    defer o.release(redone);
+    try std.testing.expectEqualStrings("Replacement", o.text(redone));
+    o.release(try testJavaScript(web, "(()=>{let range=document.createRange(); range.selectNodeContents(document.querySelector('#edit')); let selection=getSelection(); selection.removeAllRanges(); selection.addRange(range); return true})()"));
+    // Native selection export reads WebKit's asynchronously delivered editor
+    // state. Wait for the same range state used to validate Copy in AppKit.
+    const selection_deadline = model.now() + 8;
+    while (send(web, "_selectionAttributes", usize, .{}) & 2 == 0 and model.now() < selection_deadline) pump();
+    try std.testing.expect(send(web, "_selectionAttributes", usize, .{}) & 2 != 0);
+    try std.testing.expect(try testShortcut(w, "e", command, 14));
+    const find_deadline = model.now() + 8;
+    while (w.find_input == null and model.now() < find_deadline) pump();
+    try std.testing.expect(w.find_input != null);
+    try std.testing.expectEqualStrings("Replacement", ui.native.textField(w.find_input).text());
+    broder_test_activity_reset();
+    try std.testing.expect(broder_test_desktop_isolated());
 }

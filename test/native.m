@@ -1074,3 +1074,63 @@ void broder_test_activity_input(void *value) {
         context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:56];
     [NSApp sendEvent:event];
 }
+
+// Keep real archive creation and print-operation construction, intercepting only
+// system dialog presentation so document shortcut tests stay off the desktop.
+static NSSavePanel *documentSavePanel;
+static NSURL *documentSaveURL;
+static void (^documentSaveCompletion)(NSModalResponse);
+static NSPrintOperation *documentPrintOperation;
+static NSWindow *documentPrintWindow;
+static Class documentPrintClass;
+static IMP documentOriginalSaveBegin, documentOriginalSaveURL, documentOriginalPrintRun;
+static void documentSaveBegin(NSSavePanel *panel, SEL cmd, NSWindow *window, void (^completion)(NSModalResponse)) {
+    NSCAssert(!documentSaveCompletion, @"Finish the previous document save first");
+    documentSavePanel = panel;
+    documentSaveCompletion = [completion copy];
+}
+static NSURL *documentSelectedSaveURL(NSSavePanel *panel, SEL cmd) {
+    if (panel == documentSavePanel) return documentSaveURL;
+    return ((NSURL *(*)(id, SEL))documentOriginalSaveURL)(panel, cmd);
+}
+static void documentPrintRun(NSPrintOperation *operation, SEL cmd, NSWindow *window, id delegate, SEL done, void *context) {
+    documentPrintOperation = operation;
+    documentPrintWindow = window;
+}
+void broder_test_documents_install(void *view, bool enabled) {
+    SEL begin = @selector(beginSheetModalForWindow:completionHandler:);
+    SEL url = @selector(URL);
+    SEL print = @selector(runOperationModalForWindow:delegate:didRunSelector:contextInfo:);
+    if (enabled) {
+        Method beginMethod = class_getInstanceMethod(NSSavePanel.class, begin);
+        Method urlMethod = class_getInstanceMethod(NSSavePanel.class, url);
+        NSPrintOperation *operation = [(__bridge WKWebView *)view printOperationWithPrintInfo:[NSPrintInfo.sharedPrintInfo copy]];
+        documentPrintClass = object_getClass(operation);
+        Method printMethod = class_getInstanceMethod(documentPrintClass, print);
+        documentOriginalSaveBegin = method_getImplementation(beginMethod);
+        documentOriginalSaveURL = method_getImplementation(urlMethod);
+        documentOriginalPrintRun = method_getImplementation(printMethod);
+        class_replaceMethod(NSSavePanel.class, begin, (IMP)documentSaveBegin, method_getTypeEncoding(beginMethod));
+        class_replaceMethod(NSSavePanel.class, url, (IMP)documentSelectedSaveURL, method_getTypeEncoding(urlMethod));
+        class_replaceMethod(documentPrintClass, print, (IMP)documentPrintRun, method_getTypeEncoding(printMethod));
+    } else {
+        NSCAssert(!documentSaveCompletion, @"Unfinished document save");
+        class_replaceMethod(NSSavePanel.class, begin, documentOriginalSaveBegin, "v@:@@?");
+        class_replaceMethod(NSSavePanel.class, url, documentOriginalSaveURL, "@@:");
+        class_replaceMethod(documentPrintClass, print, documentOriginalPrintRun, "v@:@@:^v");
+        documentPrintOperation = nil;
+        documentPrintWindow = nil;
+    }
+}
+void *broder_test_document_save_panel(void) { return (__bridge void *)documentSavePanel; }
+void broder_test_document_save_complete(void *url, bool accepted) {
+    NSCAssert(documentSaveCompletion, @"No document save pending");
+    documentSaveURL = (__bridge NSURL *)url;
+    void (^completion)(NSModalResponse) = documentSaveCompletion;
+    documentSaveCompletion = nil;
+    completion(accepted ? NSModalResponseOK : NSModalResponseCancel);
+    documentSaveURL = nil;
+    documentSavePanel = nil;
+}
+void *broder_test_document_print_window(void) { return (__bridge void *)documentPrintWindow; }
+bool broder_test_document_print_panel(void) { return documentPrintOperation.showsPrintPanel; }

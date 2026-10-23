@@ -233,6 +233,24 @@ the page cancels an unfinished picker.
 Pages opened by `window.open()` can close their own tab with `window.close()`,
 including after moving to another window.
 
+Use **File → Open File…** (`⌘O`) to open one or more local files in tabs.
+**Save Page As…** (`⌘S`) captures the current page as a self-contained
+`.webarchive`; **Print…** (`⌘P`) opens the macOS print panel, including Save as
+PDF. Cancelling a file dialog leaves tabs and files unchanged. Open File keeps
+its originating window even if another window becomes active.
+
+The **Tabs** menu lists the current window's tabs by title, with the selected
+tab checked. `⌘1`–`⌘8` select the first eight tabs and `⌘9` selects the last tab.
+The **Window** menu lists live browser windows using their selected page titles,
+marks private windows, and includes Minimize (`⌘M`), Full Screen (`⌃⌘F`) and
+Bring All to Front. Lists refresh when opened, including after tab moves and
+window closures. Window titles also follow page title and selection changes.
+
+The Edit menu includes Redo (`⇧⌘Z`), Paste and Match Style (`⌥⇧⌘V`), and Use
+Selection for Find (`⌘E`). Hide (`⌘H`), Hide Others (`⌥⌘H`) and Show All are in
+the Broder menu. Open File, Save Page, Print, Full Screen and Minimize are also
+available through the command palette.
+
 Page context menus start with Back and Forward, disabled when unavailable.
 Link menus contain Open Link in New Tab and Open Link in New Window. Targeting
 an image, video, or audio adds Copy Image URL, Copy Video URL, or Copy Audio URL,
