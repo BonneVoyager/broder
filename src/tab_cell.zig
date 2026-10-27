@@ -68,6 +68,12 @@ pub fn selectedBackground(root: ui.View, style: ?SelectionStyle) o.Id {
     };
 }
 
+pub fn inactiveBackdrop(parent: ui.View) o.Id {
+    const glass = n.glassBackdrop(ui.native.id(parent), n.bounds(ui.native.id(parent)), 15);
+    o.send(glass, "setAlphaValue:", void, .{@as(f64, 0.25)});
+    return glass;
+}
+
 pub const Cell = struct {
     root: ui.View,
     glass: o.Id,
@@ -97,7 +103,7 @@ pub const Cell = struct {
         const root = ui.native.view(n.view("BroderUIHoverHost", o.rect(0, 5, 234, 30)));
         n.add(ui.native.id(parent), ui.native.id(root));
         o.release(ui.native.id(root));
-        const glass = if (style == .classic) n.glassBackdrop(ui.native.id(root), n.bounds(ui.native.id(root)), 15) else null;
+        const glass = if (style == .classic) inactiveBackdrop(root) else null;
         const button = ui.native.button(scope, root, "BroderTabButton", .{ .frame = o.rect(0, 0, 234, 30), .on_click = ui.onClick(context, select), .alignment = .left });
         const audio = ui.native.view(n.view("BroderDecoration", o.rect(210, 7, 16, 16)));
         n.add(ui.native.id(button), ui.native.id(audio));
@@ -244,7 +250,8 @@ pub const Cell = struct {
         self.root.remove();
     }
     pub fn layout(self: *Cell, geometry: strip.Layout, animate: bool) void {
-        const target = o.rect(geometry.x(self.drag_index orelse self.index orelse return), 5, geometry.width, 30);
+        const position = geometry.x(self.drag_index orelse self.index orelse return);
+        const target = o.rect(if (geometry.vertical) strip.inset else position, if (geometry.vertical) position else 5, geometry.width, 30);
         const fresh = !self.laid_out;
         self.laid_out = true;
         o.send(o.cls("CATransaction"), "begin", void, .{});
@@ -261,7 +268,7 @@ pub const Cell = struct {
         o.send(self.indicator, "setFrame:", void, .{o.rect(8, 27, @max(0, geometry.width - 16), 3)});
         const mask_frame = o.rect(0, 0, self.title.view().frame().size.width + 40, 18);
         if (fresh and self.opening and motion.enabled()) {
-            self.root.setFrame(o.rect(target.origin.x, 5, @min(opening_width, geometry.width), 30));
+            self.root.setFrame(o.rect(target.origin.x, target.origin.y, @min(opening_width, geometry.width), 30));
             motion.scalar(o.send(ui.native.id(self.glyph), "layer", o.Id, .{}), "opacity", "broder.tab-appear", 0, 1, 0.12, 0);
             motion.scalar(self.title_mask, "bounds.size.width", "broder.tab-title-reveal", 0, mask_frame.size.width, 0.30, 0.12);
             motion.scalar(o.send(ui.native.id(self.title), "layer", o.Id, .{}), "opacity", "broder.tab-title-fade", 0, 1, 0.20, 0.12);

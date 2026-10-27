@@ -161,3 +161,24 @@ void broder_ui_hover_swap(void *parent, void *normal, void *hover) {
     host.hover = (__bridge NSView *)hover;
     [host setHovering:NO];
 }
+
+// A button can reveal a decorative tab backdrop without drawing an AppKit bezel.
+@interface BroderUIHoverButton : NSButton
+@property(weak) NSView *hoverBackground;
+@property(strong) NSTrackingArea *hoverArea;
+@end
+@implementation BroderUIHoverButton
+- (BOOL)isFlipped { return YES; }
+- (void)mouseEntered:(NSEvent *)event { self.hoverBackground.hidden=NO; }
+- (void)mouseExited:(NSEvent *)event { self.hoverBackground.hidden=YES; }
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (self.hoverArea) [self removeTrackingArea:self.hoverArea];
+    self.hoverArea=[[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+        owner:self userInfo:nil];
+    [self addTrackingArea:self.hoverArea];
+    BOOL hovering=self.window.visible && NSPointInRect([self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil],self.visibleRect);
+    self.hoverBackground.hidden=!hovering;
+}
+@end

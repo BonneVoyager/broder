@@ -54,6 +54,19 @@ fn pointerIsOverTab(button: Id) bool {
     return hit == button or send(hit, "isDescendantOf:", bool, .{button});
 }
 
+fn previewFrame(tab: o.Rect, screen: o.Rect, vertical: bool) o.Rect {
+    const right = tab.origin.x + tab.size.width + 6;
+    const left = tab.origin.x - 326;
+    const x = if (vertical) (if (right + 320 <= screen.origin.x + screen.size.width) right else left) else tab.origin.x;
+    const y = if (vertical) tab.origin.y + tab.size.height - 220 else tab.origin.y - 226;
+    return o.rect(
+        @min(@max(x, screen.origin.x), screen.origin.x + screen.size.width - 320),
+        @min(@max(y, screen.origin.y), screen.origin.y + screen.size.height - 220),
+        320,
+        220,
+    );
+}
+
 fn show(button: Id, selector: o.Sel) callconv(.c) void {
     const window = send(button, "window", Id, .{});
     const app = send(o.cls("NSApplication"), "sharedApplication", Id, .{});
@@ -67,12 +80,8 @@ fn show(button: Id, selector: o.Sel) callconv(.c) void {
     if (send(button, "hoverOverlay", Id, .{}) != null) return;
     const tab = send(window, "convertRectToScreen:", o.Rect, .{send(button, "convertRect:toView:", o.Rect, .{ n.bounds(button), @as(Id, null) })});
     const screen = send(send(window, "screen", Id, .{}), "visibleFrame", o.Rect, .{});
-    const frame = o.rect(
-        @min(@max(tab.origin.x, screen.origin.x), screen.origin.x + screen.size.width - 320),
-        @max(tab.origin.y - 226, screen.origin.y),
-        320,
-        220,
-    );
+    const vertical = send(send(button, "strip", Id, .{}), "vertical", bool, .{});
+    const frame = previewFrame(tab, screen, vertical);
     const panel = drag.broder_tab_overlay_create(frame, image, o.rect(0, 0, 320, 220));
     defer o.release(panel);
     send(panel, "setHasShadow:", void, .{true});
@@ -80,6 +89,22 @@ fn show(button: Id, selector: o.Sel) callconv(.c) void {
     send(button, "setHoverOverlay:", void, .{panel});
     send(window, "addChildWindow:ordered:", void, .{ panel, @as(isize, 1) });
     send(panel, "orderFront:", void, .{@as(Id, null)});
+}
+
+test "tab hover vertical previews prefer the page side and fall back left within the screen" {
+    const testing = @import("std").testing;
+    const screen = o.rect(-1440, 30, 1440, 900);
+    const tab = o.rect(-1400, 700, 234, 30);
+    const right = previewFrame(tab, screen, true);
+    try testing.expectEqual(tab.origin.x + tab.size.width + 6, right.origin.x);
+    try testing.expectEqual(tab.origin.y + tab.size.height, right.origin.y + right.size.height);
+    const edge_tab = o.rect(-250, 40, 234, 30);
+    const left = previewFrame(edge_tab, screen, true);
+    try testing.expectEqual(edge_tab.origin.x - 6, left.origin.x + left.size.width);
+    try testing.expectEqual(screen.origin.y, left.origin.y);
+    const horizontal = previewFrame(tab, screen, false);
+    try testing.expectEqual(tab.origin.x, horizontal.origin.x);
+    try testing.expectEqual(tab.origin.y - 6, horizontal.origin.y + horizontal.size.height);
 }
 
 fn entered(button: Id, selector: o.Sel, _: Id) callconv(.c) void {

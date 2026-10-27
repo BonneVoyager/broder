@@ -202,14 +202,20 @@ const Window = struct {
     backdrop: Id,
     window_glass: Id = null,
     strip: Id,
+    strip_scroll: Id,
     strip_doc: Id,
     strip_tabs: Id,
+    vertical_tabs: bool = false,
     tab_drag_active: bool = false,
     tab_drag_external: bool = false,
     tab_drag_window_hidden: bool = false,
     tab_drop_slot: usize = 0,
     rendered_tab_count: usize = 0,
     new_tab_button: ?ui.Button = null,
+    new_tab_icon: ?ui.Image = null,
+    new_tab_title: ?ui.Label = null,
+    new_tab_vertical: ?bool = null,
+    new_tab_hover: Id = null,
     download_progress: std.ArrayList(DownloadProgress) = .empty,
     content: Id,
     native_page: Id = null,
@@ -405,6 +411,7 @@ const Window = struct {
         }
         syncExtensions();
         self.layout();
+        self.revealSelectedTab();
         if (self.showingStartPage()) {
             if (self.input == null) try self.presentPalette(false);
             self.store.palette = true;
@@ -477,17 +484,20 @@ const Window = struct {
                 _ = menuItem(menu, "Close Other Tabs", "closeOthersItem:", "", 0, @intCast(i));
                 _ = menuItem(menu, "Move to New Window", "moveTabItem:", "", 0, @intCast(i));
                 _ = menuItem(menu, "Copy Address", "copyTabItem:", "", 0, @intCast(i));
+                self.addTabBarMenuItems(menu);
                 send(ui.native.id(tab.cell.?.button), "setMenu:", void, .{menu});
                 o.release(menu);
             }
             self.updateTab(tab, i, current);
         }
         if (self.new_tab_button == null) {
-            const button = self.ui_scope.button(v(self.strip_tabs), .{ .accessibility_label = "New Tab", .on_click = ui.onClick(WindowAction{ .window = self, .action = Action.new_tab }, commandClicked) });
+            const button = ui.native.button(&self.ui_scope, v(self.strip_tabs), "BroderUIHoverButton", .{ .accessibility_label = "New Tab", .on_click = ui.onClick(WindowAction{ .window = self, .action = Action.new_tab }, commandClicked) });
             const icon = ui.image(button.view(), .{ .symbol = "plus", .point_size = 16, .frame = o.rect(6, 7, 16, 16) });
             send(ui.native.id(icon), "setImageScaling:", void, .{@as(usize, 3)}); // Fit the favicon-sized slot, including upscaling.
             send(ui.native.id(button), "setWantsLayer:", void, .{true});
             self.new_tab_button = button;
+            self.new_tab_icon = icon;
+            self.new_tab_title = ui.label(button.view(), .{ .text = "New Tab", .font_size = 13, .color = .secondary });
         }
         self.layoutTabsAnimated(animate);
         self.rendered_tab_count = self.tabs.items.len;
@@ -524,18 +534,64 @@ const Window = struct {
         self.layoutTabsAnimated(false);
     }
     fn tabLayout(self: *Window) tab_strip.Layout {
-        return tab_strip.Layout.init(native_ui.bounds(self.strip).size.width, self.tabs.items.len + @intFromBool(self.tab_drag_external));
+        const count = self.tabs.items.len + @intFromBool(self.tab_drag_external);
+        const width = send(self.strip_scroll, "contentSize", o.Size, .{}).width;
+        return if (self.vertical_tabs) tab_strip.Layout.initVertical(width, count) else tab_strip.Layout.init(width, count);
     }
     fn layoutTabsAnimated(self: *Window, animate: bool) void {
-        const frame = native_ui.bounds(self.strip);
+        const geometry = self.tabLayout();
+        const viewport = send(self.strip_scroll, "contentSize", o.Size, .{});
+        const frame = o.rect(0, 0, viewport.width, geometry.documentHeight(viewport.height));
         if (!std.meta.eql(v(self.strip_doc).frame(), frame)) native_ui.frame(self.strip_doc, frame);
         if (!std.meta.eql(v(self.strip_tabs).frame(), frame)) native_ui.frame(self.strip_tabs, frame);
-        const geometry = self.tabLayout();
         for (self.tabs.items) |tab| if (tab.cell) |*cell| cell.layout(geometry, animate);
         if (self.new_tab_button) |button| {
-            const target = o.rect(geometry.buttonX(), 5, tab_strip.button_width, 30);
+            if (self.new_tab_vertical != self.vertical_tabs) {
+                self.new_tab_vertical = self.vertical_tabs;
+                self.new_tab_icon.?.view().setFrame(o.rect(if (self.vertical_tabs) 12 else 6, 7, 16, 16));
+                send(ui.native.id(self.new_tab_icon.?), "setContentTintColor:", void, .{if (self.vertical_tabs) native_ui.color("secondaryLabelColor") else native_ui.color("labelColor")});
+                self.new_tab_title.?.view().setHidden(!self.vertical_tabs);
+                if (self.vertical_tabs) {
+                    native_ui.background(ui.native.id(button), native_ui.color("clearColor"), 15);
+                    send(send(ui.native.id(button), "layer", Id, .{}), "setMasksToBounds:", void, .{true});
+                    self.new_tab_hover = tab_cell.inactiveBackdrop(button.view());
+                    if (self.mode == .private) send(self.new_tab_hover, "setTintColor:", void, .{privateColor(0.10)});
+                    send(self.new_tab_hover, "setHidden:", void, .{true});
+                    send(ui.native.id(button), "addSubview:positioned:relativeTo:", void, .{ self.new_tab_hover, @as(isize, -1), ui.native.id(self.new_tab_icon.?) });
+                } else {
+                    send(ui.native.id(button), "setHoverBackground:", void, .{@as(Id, null)});
+                    native_ui.remove(self.new_tab_hover);
+                    self.new_tab_hover = null;
+                }
+                send(ui.native.id(button), "setHoverBackground:", void, .{self.new_tab_hover});
+            }
+            self.new_tab_title.?.view().setFrame(o.rect(36, 6, @max(0, geometry.width - 46), 18));
+            const target = o.rect(if (geometry.vertical) tab_strip.inset else geometry.buttonX(), if (geometry.vertical) geometry.buttonX() else 5, if (geometry.vertical) geometry.width else tab_strip.button_width, 30);
             if (!std.meta.eql(button.view().frame(), target)) tab_motion.frame(ui.native.id(button), target, animate);
+            native_ui.frame(self.new_tab_hover, native_ui.bounds(ui.native.id(button)));
         }
+    }
+    fn configureTabScroller(self: *Window) void {
+        send(self.strip_scroll, "setHasVerticalScroller:", void, .{self.vertical_tabs});
+        if (self.vertical_tabs) {
+            const scroller = send(self.strip_scroll, "verticalScroller", Id, .{});
+            send(scroller, "setControlSize:", void, .{@as(usize, 1)}); // NSControlSizeSmall
+            send(scroller, "setAlphaValue:", void, .{@as(f64, 0.35)});
+            send(self.strip_scroll, "tile", void, .{});
+        }
+    }
+    fn revealSelectedTab(self: *Window) void {
+        if (!self.vertical_tabs or self.tab_drag_active) return;
+        const tab = self.selected() orelse return;
+        if (tab.cell) |cell| _ = send(self.strip_doc, "scrollRectToVisible:", bool, .{cell.root.frame()});
+    }
+    fn addTabBarMenuItems(self: *Window, menu: Id) void {
+        const extensions_item = menuItem(menu, "Extensions", "tabBarExtensions:", "", 0, 0);
+        send(extensions_item, "setIdentifier:", void, .{str("BroderExtensionMenu")});
+        send(extensions_item, "setRepresentedObject:", void, .{self.store.window});
+        const toggle = menuItem(menu, "Vertical Tabs", "toggleVerticalTabs:", "", 0, 0);
+        send(toggle, "setRepresentedObject:", void, .{self.store.window});
+        send(toggle, "setState:", void, .{@as(isize, if (self.vertical_tabs) 1 else 0)});
     }
     fn contentBackground(self: *Window) Id {
         if (self.mode == .private) return privateColor(0.30);
@@ -552,9 +608,10 @@ const Window = struct {
     fn paletteFrame(self: *Window) o.Rect {
         const size = native_ui.bounds(self.root).size;
         const top = @min(84, size.height * 0.1);
-        const width = @min(750, size.width - 48);
+        const page = if (self.palette_embedded and self.vertical_tabs) v(self.content).frame() else native_ui.bounds(self.root);
+        const width = @min(750, page.size.width - 48);
         const height = @min(475, size.height - top - 24);
-        const frame = o.rect((size.width - width) / 2, top, width, height);
+        const frame = o.rect(page.origin.x + (page.size.width - width) / 2, top, width, height);
         // Both presentations occupy exactly the same window coordinates.
         return if (self.palette_embedded)
             send(self.native_page, "convertRect:fromView:", o.Rect, .{ frame, self.root })
@@ -571,18 +628,29 @@ const Window = struct {
             const control_frame = send(self.root, "convertRect:fromView:", o.Rect, .{ send(window_control, "frame", o.Rect, .{}), send(window_control, "superview", Id, .{}) });
             const margin = @max(0, 82 + tab_cell.inset - control_frame.origin.x - control_frame.size.width);
             const label_size = send(self.private_badge, "fittingSize", o.Size, .{});
-            const label_x = size.width - margin - label_size.width;
+            const label_x = if (self.vertical_tabs) 82 else size.width - margin - label_size.width;
             native_ui.frame(self.private_badge, o.rect(label_x, (40 - label_size.height) / 2, label_size.width, label_size.height));
             strip_right = label_x - margin;
         }
         if (self.extension_toolbar != null and extension_manager != null) {
-            const width = @min(@max(0, strip_right - 200), broder_extensions_toolbar_width(extension_manager, self.native));
-            native_ui.frame(self.extension_toolbar, o.rect(strip_right - width, 0, width, 40));
-            strip_right -= width;
+            const available = if (self.vertical_tabs) content_inset + tab_strip.sidebar_width - 82 else strip_right - 200;
+            const width = @min(@max(0, available), broder_extensions_toolbar_width(extension_manager, self.native));
+            native_ui.frame(self.extension_toolbar, o.rect(if (self.vertical_tabs) 82 else strip_right - width, 0, width, 40));
+            if (!self.vertical_tabs) strip_right -= width;
         }
-        native_ui.frame(self.strip, o.rect(82, 0, @max(0, strip_right - 82), 40));
+        native_ui.frame(self.strip, if (self.vertical_tabs)
+            o.rect(content_inset, content_top, tab_strip.sidebar_width, @max(0, size.height - content_top - content_inset))
+        else
+            o.rect(82, 0, @max(0, strip_right - 82), 40));
+        native_ui.frame(self.strip_scroll, native_ui.bounds(self.strip));
         self.layoutTabs();
         var page_frame = contentFrame(size);
+        if (self.vertical_tabs) {
+            page_frame.origin.x += tab_strip.sidebar_width + content_inset;
+            page_frame.size.width = @max(0, page_frame.size.width - tab_strip.sidebar_width - content_inset);
+            page_frame.origin.y = content_inset;
+            page_frame.size.height = @max(0, size.height - content_inset * 2);
+        }
         if (self.mode == .regular and extension_manager != null) {
             if (broder_extensions_sidebar(extension_manager, self.native)) |sidebar| {
                 const width = @min(broder_extensions_sidebar_width(extension_manager, self.native), @max(0, page_frame.size.width - 240));
@@ -617,7 +685,7 @@ const Window = struct {
             native_ui.frame(self.palette_escape, o.rect(w - 50, 23, 30, 22));
             if (changed and self.results_view != null) self.renderResults();
         }
-        if (self.find_panel != null) native_ui.frame(self.find_panel, o.rect(size.width - 404, 53, 380, 44));
+        if (self.find_panel != null) native_ui.frame(self.find_panel, o.rect(size.width - 404, page_frame.origin.y + 12, 380, 44));
         for (0..3) |i| {
             const button = send(self.native, "standardWindowButton:", Id, .{i});
             var f = send(button, "frame", o.Rect, .{});
@@ -877,7 +945,7 @@ const Window = struct {
         if (self.web() == null) return;
         self.dismissPalette();
         if (self.find_panel == null) {
-            const panel = native_ui.view("BroderView", o.rect(native_ui.bounds(self.root).size.width - 404, 53, 380, 44));
+            const panel = native_ui.view("BroderView", o.rect(native_ui.bounds(self.root).size.width - 404, v(self.content).frame().origin.y + 12, 380, 44));
             native_ui.background(panel, native_ui.color("windowBackgroundColor"), 10);
             native_ui.border(panel, 0.12);
             _ = ui.image(v(panel), .{ .symbol = "magnifyingglass", .frame = o.rect(12, 14, 16, 16) });
@@ -1451,10 +1519,18 @@ fn makeWindowModeAt(existing: Id, url: Id, create_initial: bool, mode: Window.Mo
     const window_glass = native_ui.glassBackdrop(root, native_ui.bounds(root), 16);
     if (is_private) send(window_glass, "setTintColor:", void, .{privateColor(0.08)});
     const strip = native_ui.view("BroderView", o.rect(82, 0, 1086, 40));
+    send(strip, "setClipsToBounds:", void, .{true});
+    send(strip, "setWantsLayer:", void, .{true});
+    send(send(strip, "layer", Id, .{}), "setMasksToBounds:", void, .{true});
     native_ui.add(root, strip);
     o.release(strip);
     const doc = native_ui.view("BroderTabStrip", native_ui.bounds(strip));
-    native_ui.add(strip, doc);
+    const strip_scroll = native_ui.scroll(strip, native_ui.bounds(strip), doc, false);
+    send(strip_scroll, "setBorderType:", void, .{@as(usize, 0)});
+    send(strip_scroll, "setScrollerStyle:", void, .{@as(usize, 1)}); // Overlay: tab widths stay stable.
+    send(strip_scroll, "setAutohidesScrollers:", void, .{true});
+    send(strip_scroll, "setHorizontalScrollElasticity:", void, .{@as(isize, 1)}); // None
+    send(strip_scroll, "setVerticalScrollElasticity:", void, .{@as(isize, 1)});
     o.release(doc);
     send(send(doc, "layer", Id, .{}), "setMasksToBounds:", void, .{true});
     const tabs = native_ui.view("BroderView", native_ui.bounds(doc));
@@ -1469,12 +1545,22 @@ fn makeWindowModeAt(existing: Id, url: Id, create_initial: bool, mode: Window.Mo
     send(content_layer, "setMasksToBounds:", void, .{true});
     native_ui.add(root, content);
     o.release(content);
-    w.* = .{ .mode = mode, .session = session, .ui_scope = ui.Scope.init(), .native = native, .root = root, .backdrop = backdrop, .window_glass = window_glass, .strip = strip, .strip_doc = doc, .strip_tabs = tabs, .content = content, .store = try model.Store.init(db, existing) };
+    w.* = .{ .mode = mode, .session = session, .ui_scope = ui.Scope.init(), .native = native, .root = root, .backdrop = backdrop, .window_glass = window_glass, .strip = strip, .strip_scroll = strip_scroll, .strip_doc = doc, .strip_tabs = tabs, .content = content, .store = try model.Store.init(db, existing) };
     errdefer if (!registered) {
         w.ui_scope.deinit();
         if (existing == null) db.execute("DELETE FROM windows WHERE id=?", &.{value(w.store.window)}) catch {};
         w.store.deinit();
     };
+    const preference = try db.setting("tabs.vertical");
+    w.vertical_tabs = if (preference != null) eqText(preference, "1") else if (parent) |p| p.vertical_tabs else if (is_private) eqText(try database.?.setting("tabs.vertical"), "1") else false;
+    send(doc, "setVertical:", void, .{w.vertical_tabs});
+    w.configureTabScroller();
+    const strip_menu = o.new("NSMenu");
+    send(strip_menu, "setDelegate:", void, .{delegate});
+    w.addTabBarMenuItems(strip_menu);
+    // Both empty space and the New Tab button inherit the bar's menu.
+    for ([_]Id{ strip, doc, tabs, strip_scroll }) |view| send(view, "setMenu:", void, .{strip_menu});
+    o.release(strip_menu);
     if (is_private) {
         w.private_badge = ui.native.id(ui.label(v(root), .{ .text = "Private", .font_size = 12, .alignment = .center }));
     } else if (extension_manager != null) {
@@ -1727,27 +1813,58 @@ fn menuNeedsUpdate(self: Id, selector: o.Sel, menu: Id) callconv(.c) void {
 }
 
 fn extensionTabMenu(_: Id, _: o.Sel, menu: Id) callconv(.c) void {
-    var index = send(menu, "numberOfItems", usize, .{});
-    while (index > 0) {
-        index -= 1;
-        const item = send(menu, "itemAtIndex:", Id, .{index});
-        if (eqText(send(item, "identifier", Id, .{}), "BroderExtensionMenu")) send(menu, "removeItemAtIndex:", void, .{index});
+    const toggle = send(menu, "itemWithTitle:", Id, .{str("Vertical Tabs")});
+    const w = tabBarMenuWindow(toggle) orelse return;
+    send(toggle, "setState:", void, .{@as(isize, if (w.vertical_tabs) 1 else 0)});
+    const item = send(menu, "itemWithTitle:", Id, .{str("Extensions")});
+    send(item, "setSubmenu:", void, .{@as(Id, null)});
+    send(item, "setAction:", void, .{o.sel("tabBarExtensions:")});
+    if (extension_manager == null or w.mode != .regular) return;
+    for (w.tabs.items) |tab| {
+        const cell = tab.cell orelse continue;
+        if (send(ui.native.id(cell.button), "menu", Id, .{}) != menu or !extensionVisible(tab)) continue;
+        const extensions = broder_extensions_tab_menu(extension_manager, tab.id) orelse return;
+        defer o.release(extensions);
+        if (send(extensions, "numberOfItems", usize, .{}) == 0) return;
+        send(item, "setAction:", void, .{@as(?o.Sel, null)});
+        send(item, "setSubmenu:", void, .{extensions});
+        return;
     }
-    if (extension_manager == null) return;
-    for (windows.items) |w| {
-        if (w.closed or w.mode != .regular) continue;
-        for (w.tabs.items) |tab| {
-            const cell = tab.cell orelse continue;
-            if (send(ui.native.id(cell.button), "menu", Id, .{}) != menu or !extensionVisible(tab)) continue;
-            const extensions = broder_extensions_tab_menu(extension_manager, tab.id) orelse return;
-            defer o.release(extensions);
-            if (send(extensions, "numberOfItems", usize, .{}) == 0) return;
-            const item = menuItem(menu, "Extensions", null, "", 0, 0);
-            send(item, "setIdentifier:", void, .{str("BroderExtensionMenu")});
-            send(item, "setSubmenu:", void, .{extensions});
-            return;
-        }
+}
+
+fn tabBarMenuWindow(item: Id) ?*Window {
+    const id = send(item, "representedObject", Id, .{});
+    for (windows.items) |w| if (!w.closed and eq(w.store.window, id)) return w;
+    return null;
+}
+
+fn tabBarExtensions(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
+    const w = tabBarMenuWindow(sender) orelse return;
+    perform(w, .extensions) catch |err| report(err);
+}
+
+fn toggleVerticalTabs(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
+    const w = tabBarMenuWindow(sender) orelse return;
+    const vertical = !w.vertical_tabs;
+    w.store.db.setSetting("tabs.vertical", if (vertical) "1" else "0") catch |err| {
+        report(err);
+        return;
+    };
+    // Private sessions use their own in-memory preference and never write it
+    // back to the regular profile.
+    for (windows.items) |other| {
+        if (other.closed or other.store.db.handle != w.store.db.handle) continue;
+        broder_tab_drag_exit(other.strip_doc);
+        other.vertical_tabs = vertical;
+        send(other.strip_doc, "setVertical:", void, .{vertical});
+        other.configureTabScroller();
+        const clip = send(other.strip_scroll, "contentView", Id, .{});
+        send(clip, "scrollToPoint:", void, .{o.Point{}});
+        send(other.strip_scroll, "reflectScrolledClipView:", void, .{clip});
+        other.layout();
+        other.revealSelectedTab();
     }
+    send(sender, "setState:", void, .{@as(isize, if (vertical) 1 else 0)});
 }
 
 fn contextHit(element: Id) Id {
@@ -1891,6 +2008,11 @@ fn openLinkWindow(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
 
 fn validateMenuItem(_: Id, _: o.Sel, item: Id) callconv(.c) bool {
     const action = send(item, "action", ?o.Sel, .{});
+    if (action == o.sel("toggleVerticalTabs:") or action == o.sel("tabBarExtensions:")) {
+        const w = tabBarMenuWindow(item) orelse return false;
+        if (action == o.sel("toggleVerticalTabs:")) send(item, "setState:", void, .{@as(isize, if (w.vertical_tabs) 1 else 0)});
+        return true;
+    }
     if (action == o.sel("contextBack:") or action == o.sel("contextForward:")) {
         const web = send(item, "representedObject", Id, .{});
         if (forWeb(web) == null) return false;
@@ -2183,6 +2305,7 @@ fn webDragActions(_: Id, _: o.Sel, web: Id, _: Id) callconv(.c) usize {
 fn rootResize(self: Id, _: o.Sel, _: o.Size) callconv(.c) void {
     for (windows.items) |w| if (!w.closed and w.root == self) {
         w.layout();
+        w.revealSelectedTab();
     };
 }
 fn windowForStrip(strip: Id) ?*Window {
@@ -2229,8 +2352,8 @@ export fn broder_tab_drag_detach(strip: Id, id: Id, x: f64, y: f64) Id {
     const found = tabForDrag(id) orelse return null;
     if (found.window != w) return null;
     var frame = v(w.native).frame();
-    frame.origin.x = x - (w.tabs.items[found.index].cell.?.root.frame().size.width / 2) - 82;
-    frame.origin.y = y - frame.size.height + 20;
+    frame.origin.x = x - (w.tabs.items[found.index].cell.?.root.frame().size.width / 2) - (if (w.vertical_tabs) content_inset + tab_strip.inset else @as(f64, 82));
+    frame.origin.y = y - frame.size.height + (if (w.vertical_tabs) content_top + 20 else @as(f64, 20));
     const other = makeWindowModeAt(null, null, false, w.mode, w, frame) catch |err| {
         report(err);
         return null;
@@ -2270,7 +2393,8 @@ export fn broder_tab_drag_hover(strip: Id, source: Id, pointer_x: f64) void {
     w.layoutTabsAnimated(true);
     const layout = w.tabLayout();
     const marker = if (w.tab_drop_slot >= layout.count) layout.buttonX() - 2.5 else layout.x(w.tab_drop_slot) - layout.gap / 2;
-    broder_tab_drag_indicator(strip, std.math.clamp(marker, 1.5, @max(1.5, native_ui.bounds(strip).size.width - 1.5)), source == null);
+    const extent = if (w.vertical_tabs) native_ui.bounds(strip).size.height else native_ui.bounds(strip).size.width;
+    broder_tab_drag_indicator(strip, std.math.clamp(marker, 1.5, @max(1.5, extent - 1.5)), source == null);
 }
 export fn broder_tab_drag_exit(strip: Id) void {
     const w = windowForStrip(strip) orelse return;
@@ -3151,6 +3275,7 @@ fn activated(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
 fn resized(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
     const w = forNative(send(notification, "object", Id, .{})) orelse return;
     w.layout();
+    w.revealSelectedTab();
     w.store.db.execute("UPDATE windows SET frame=? WHERE id=?", &.{ value(NSStringFromRect(send(w.native, "frame", o.Rect, .{}))), value(w.store.window) }) catch |e| report(e);
 }
 fn closing(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
@@ -3304,6 +3429,8 @@ pub fn register() void {
     o.method(d, "windowDidBecomeKey:", &activated, "v@:@");
     o.method(d, "windowDidResignKey:", &extensionFocusChanged, "v@:@");
     o.method(d, "menuNeedsUpdate:", &menuNeedsUpdate, "v@:@");
+    o.method(d, "toggleVerticalTabs:", &toggleVerticalTabs, "v@:@");
+    o.method(d, "tabBarExtensions:", &tabBarExtensions, "v@:@");
     o.method(d, "webView:didCommitNavigation:", &didCommit, "v@:@@");
     o.method(d, "webView:didFailProvisionalNavigation:withError:", &didFailNavigation, "v@:@@@");
     o.method(d, "webView:didFailNavigation:withError:", &didFailNavigation, "v@:@@@");
@@ -5904,7 +6031,7 @@ fn testPrivateWindows(regular: *Window) !void {
     try std.testing.expectEqual(before_private + 1, windows.items.len);
     const private = windows.items[windows.items.len - 1];
     try std.testing.expectEqual(Window.Mode.private, private.mode);
-    try std.testing.expectEqualStrings("Broder — Private Browsing", o.text(send(private.native, "title", Id, .{})));
+    try std.testing.expectEqualStrings("New Tab — Broder — Private Browsing", o.text(send(private.native, "title", Id, .{})));
     defer if (!private.closed) send(private.native, "performClose:", void, .{@as(Id, null)});
     const separate = try makeWindowMode(null, null, true, .private, null);
     defer if (!separate.closed) send(separate.native, "performClose:", void, .{@as(Id, null)});
@@ -7757,6 +7884,158 @@ test "internal pages history checkbox ranges delete only selected session visits
     try std.testing.expectEqual(@as(i64, 0), try private.store.db.scalar("SELECT count(*) FROM visits WHERE id IN (2,3)", &.{}));
     try std.testing.expectEqual(@as(i64, 4), try regular.store.db.scalar("SELECT count(*) FROM visits", &.{}));
     try testWaitScript(web, "[...document.querySelectorAll('.history-url, .history-info button')].every(e=>getComputedStyle(e).whiteSpace === 'nowrap')");
+}
+
+test "vertical tabs menu toggles layout scrolling drag axis and isolated preferences" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    const files = try TestFiles.init();
+    defer files.deinit();
+    defer finishTestApplication();
+    extension_manager = broder_extensions_create(files.directory, send(o.cls("WKWebsiteDataStore"), "nonPersistentDataStore", Id, .{}), extensionsChanged, extensionNavigate);
+    try std.testing.expect(extension_manager != null);
+    const w = try makeWindow(null, null);
+    const tab = w.selected().?;
+    w.ensureWebView(tab);
+    w.dismissPalette();
+    const web = tab.web;
+    const cell = ui.native.id(tab.cell.?.root);
+    const original_content = v(w.content).frame();
+    const original_toolbar = v(w.extension_toolbar).frame();
+    const menu = send(ui.native.id(tab.cell.?.button), "menu", Id, .{});
+    menuNeedsUpdate(delegate, o.sel("menuNeedsUpdate:"), menu);
+    const toggle = send(menu, "itemWithTitle:", Id, .{str("Vertical Tabs")});
+    const extensions_item = send(menu, "itemWithTitle:", Id, .{str("Extensions")});
+    try std.testing.expect(toggle != null and extensions_item != null);
+    try std.testing.expectEqual(send(menu, "indexOfItem:", isize, .{extensions_item}) + 1, send(menu, "indexOfItem:", isize, .{toggle}));
+    try std.testing.expectEqual(@as(isize, 0), send(toggle, "state", isize, .{}));
+    const background_menu = send(w.strip_doc, "menu", Id, .{});
+    try std.testing.expectEqual(@as(usize, 2), send(background_menu, "numberOfItems", usize, .{}));
+
+    const other = try makeWindow(null, null);
+    const initial_private = try makeWindowMode(null, null, true, .private, null);
+    // A menu acts on its owning window even when a different window is active.
+    send(menu, "performActionForItemAtIndex:", void, .{send(menu, "indexOfItem:", isize, .{toggle})});
+    try std.testing.expect(w.vertical_tabs and other.vertical_tabs);
+    try std.testing.expect(!initial_private.vertical_tabs);
+    const initial_private_child = try initial_private.childWindow(null, true);
+    try std.testing.expect(!initial_private_child.vertical_tabs);
+    try std.testing.expectEqualStrings("1", o.text(try database.?.setting("tabs.vertical")));
+    try std.testing.expect(w.selected() == tab and tab.web == web);
+    try std.testing.expectEqual(cell, ui.native.id(tab.cell.?.root));
+    try std.testing.expectEqual(@as(f64, tab_strip.sidebar_width), v(w.strip).frame().size.width);
+    try std.testing.expect(send(w.strip, "clipsToBounds", bool, .{}));
+    try std.testing.expect(v(w.content).frame().origin.x >= v(w.strip).frame().origin.x + v(w.strip).frame().size.width);
+    try std.testing.expectEqual(content_inset, v(w.content).frame().origin.y);
+    try std.testing.expectEqual(original_content.size.height + content_top - content_inset, v(w.content).frame().size.height);
+    const toolbar_frame = v(w.extension_toolbar).frame();
+    const last_control = send(w.native, "standardWindowButton:", Id, .{@as(usize, 2)});
+    const control_frame = send(w.root, "convertRect:fromView:", o.Rect, .{ send(last_control, "frame", o.Rect, .{}), send(last_control, "superview", Id, .{}) });
+    try std.testing.expect(toolbar_frame.origin.x >= control_frame.origin.x + control_frame.size.width);
+    try std.testing.expect(toolbar_frame.origin.x + toolbar_frame.size.width <= v(w.strip).frame().origin.x + v(w.strip).frame().size.width);
+    try std.testing.expectEqual(@as(f64, 0), toolbar_frame.origin.y);
+    try std.testing.expectEqual(native_ui.bounds(w.content), v(web).frame());
+    menuNeedsUpdate(delegate, o.sel("menuNeedsUpdate:"), background_menu);
+    const background_toggle = send(background_menu, "itemWithTitle:", Id, .{str("Vertical Tabs")});
+    try std.testing.expectEqual(@as(isize, 1), send(background_toggle, "state", isize, .{}));
+    const later = try makeWindow(null, null);
+    try std.testing.expect(later.vertical_tabs);
+
+    for (0..30) |_| _ = try w.store.add(.web, null, true);
+    try w.sync();
+    try std.testing.expect(native_ui.bounds(w.strip_doc).size.height > native_ui.bounds(w.strip).size.height);
+    try std.testing.expect(send(w.strip_scroll, "hasVerticalScroller", bool, .{}));
+    const visible = send(w.strip_doc, "visibleRect", o.Rect, .{});
+    try std.testing.expect(visible.origin.y > 0);
+    const selected_frame = w.selected().?.cell.?.root.frame();
+    try std.testing.expect(selected_frame.origin.y >= visible.origin.y);
+    try std.testing.expect(selected_frame.origin.y + selected_frame.size.height <= visible.origin.y + visible.size.height);
+    for (w.tabs.items, 0..) |item, i| {
+        const frame = item.cell.?.root.frame();
+        try std.testing.expectEqual(@as(f64, tab_strip.inset), frame.origin.x);
+        try std.testing.expectEqual(@as(f64, 5) + @as(f64, @floatFromInt(i)) * 35, frame.origin.y);
+        try std.testing.expectEqual(@as(f64, 30), frame.size.height);
+        try std.testing.expect(!send(ui.native.id(item.cell.?.title), "isHidden", bool, .{}));
+    }
+    // New Tab stays reachable at the end of the scrollable document.
+    _ = send(w.strip_doc, "scrollRectToVisible:", bool, .{w.new_tab_button.?.view().frame()});
+    const plus_icon = w.new_tab_icon.?.view().frame();
+    const favicon_slot = tab.cell.?.glyph.frame();
+    try std.testing.expectEqual(favicon_slot.origin.x + favicon_slot.size.width / 2, plus_icon.origin.x + plus_icon.size.width / 2);
+    try std.testing.expectEqual(tab.cell.?.title.view().frame().origin.x, w.new_tab_title.?.view().frame().origin.x);
+    try std.testing.expectEqual(native_ui.bounds(ui.native.id(tab.cell.?.root)).size, v(w.new_tab_hover).frame().size);
+    if (getenv("BRODER_SNAPSHOT")) |path| {
+        var filename: [4096]u8 = undefined;
+        try snapshot(w, try std.fmt.bufPrint(&filename, "{s}.new-tab.png", .{std.mem.span(path)}));
+        send(ui.native.id(w.new_tab_button.?), "mouseEntered:", void, .{@as(Id, null)});
+        try snapshot(w, try std.fmt.bufPrint(&filename, "{s}.new-tab-hover.png", .{std.mem.span(path)}));
+        send(ui.native.id(w.new_tab_button.?), "mouseExited:", void, .{@as(Id, null)});
+    }
+    try testClick(ui.native.id(w.new_tab_button.?));
+    try std.testing.expectEqual(@as(usize, 32), w.tabs.items.len);
+    try std.testing.expect(w.palette_embedded and w.input != null);
+    const palette_frame = send(w.root, "convertRect:fromView:", o.Rect, .{ native_ui.bounds(w.surface), w.surface });
+    try std.testing.expect(palette_frame.origin.x >= v(w.content).frame().origin.x);
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 680, .height = 480 }});
+    w.layout();
+    try std.testing.expect(v(w.content).frame().size.width >= 400);
+    try std.testing.expect(native_ui.bounds(w.surface).size.width <= native_ui.bounds(w.content).size.width - 48);
+    const resized_visible = send(w.strip_doc, "visibleRect", o.Rect, .{});
+    const resized_selected = w.selected().?.cell.?.root.frame();
+    try std.testing.expect(resized_selected.origin.y >= resized_visible.origin.y);
+    try std.testing.expect(resized_selected.origin.y + resized_selected.size.height <= resized_visible.origin.y + resized_visible.size.height);
+    if (getenv("BRODER_SNAPSHOT")) |path| try snapshot(w, std.mem.span(path));
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 1180, .height = 800 }});
+    w.layout();
+
+    try w.store.select(tab.id);
+    try w.sync();
+    // Native drag coordinates must use y, including after scrolling the list.
+    const drag = broder_test_drag_create(w.strip_doc, ui.native.id(tab.cell.?.button), null, 10);
+    defer broder_test_drag_dispose(drag);
+    broder_test_drag_location(drag, w.strip_doc, 10, w.tabLayout().x(2) + 1);
+    try std.testing.expectEqual(@as(usize, 16), send(w.strip_doc, "draggingUpdated:", usize, .{drag}));
+    try std.testing.expectEqual(@as(usize, 3), w.tab_drop_slot);
+    try std.testing.expect(broder_tab_drag_drop(w.strip_doc, tab.id, null));
+    try std.testing.expect(w.tabs.items[2] == tab and tab.web == web);
+    broder_tab_drag_hover(w.strip_doc, null, w.tabLayout().x(1));
+    const indicator = send(send(w.strip_doc, "insertion", Id, .{}), "frame", o.Rect, .{});
+    try std.testing.expectEqual(@as(f64, 3), indicator.size.height);
+    try std.testing.expect(indicator.size.width > indicator.size.height);
+    broder_tab_drag_exit(w.strip_doc);
+    // Moving a live page between vertical strips preserves its WebView.
+    try std.testing.expect(broder_tab_drag_accept(other.strip_doc, w.strip_doc, tab.id));
+    broder_tab_drag_hover(other.strip_doc, tab.id, other.tabLayout().x(0));
+    try std.testing.expect(broder_tab_drag_drop(other.strip_doc, tab.id, null));
+    try std.testing.expect(other.selected() == tab and tab.web == web);
+    broder_tab_drag_hover(w.strip_doc, tab.id, w.tabLayout().x(2));
+    try std.testing.expect(broder_tab_drag_drop(w.strip_doc, tab.id, null));
+    try std.testing.expect(w.selected() == tab and tab.web == web);
+
+    const private = try makeWindowMode(null, null, true, .private, null);
+    try std.testing.expect(private.vertical_tabs);
+    const private_menu = send(private.strip_doc, "menu", Id, .{});
+    const private_toggle = o.retain(send(private_menu, "itemWithTitle:", Id, .{str("Vertical Tabs")}));
+    defer o.release(private_toggle);
+    toggleVerticalTabs(delegate, o.sel("toggleVerticalTabs:"), private_toggle);
+    try std.testing.expect(!private.vertical_tabs and w.vertical_tabs);
+    try std.testing.expectEqualStrings("1", o.text(try database.?.setting("tabs.vertical")));
+    const private_child = try private.childWindow(null, true);
+    try std.testing.expect(!private_child.vertical_tabs);
+    toggleVerticalTabs(delegate, o.sel("toggleVerticalTabs:"), background_toggle);
+    try std.testing.expect(!w.vertical_tabs and !other.vertical_tabs and !later.vertical_tabs);
+    try std.testing.expectEqual(original_content, v(w.content).frame());
+    try std.testing.expectEqual(original_toolbar, v(w.extension_toolbar).frame());
+    try std.testing.expectEqual(@as(f64, 0), send(w.strip_doc, "visibleRect", o.Rect, .{}).origin.y);
+    try std.testing.expect(!send(w.strip_scroll, "hasVerticalScroller", bool, .{}));
+    try expectFittingTabs(w);
+    closeWindow(private_child);
+    closeWindow(private);
+    closeWindow(initial_private_child);
+    closeWindow(initial_private);
+    try std.testing.expect(!validateMenuItem(delegate, o.sel("validateMenuItem:"), private_toggle));
+    try std.testing.expect(broder_test_desktop_isolated());
 }
 
 test "browser menus track live tab identities titles and windows" {

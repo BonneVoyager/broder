@@ -256,6 +256,8 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
         self.buttons=[NSMutableDictionary new]; self.accessibilityLabel=@"Extensions";
+        self.clipsToBounds=YES;
+        self.wantsLayer=YES; self.layer.masksToBounds=YES;
         self.glass=[[NSGlassEffectView alloc] initWithFrame:NSZeroRect];
         self.glass.style=NSGlassEffectViewStyleRegular; self.glass.cornerRadius=BRToolbarHeight/2;
         self.glass.effectIsInteractive=YES; self.glass.accessibilityElement=NO;

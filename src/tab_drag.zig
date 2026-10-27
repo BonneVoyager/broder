@@ -129,8 +129,13 @@ fn operation(strip: Id, selector: o.Sel, sender: Id) callconv(.c) usize {
 }
 
 fn hover(strip: Id, selector: o.Sel, sender: Id) void {
+    const vertical = send(strip, "vertical", bool, .{});
+    if (vertical) {
+        const event = send(send(o.cls("NSApplication"), "sharedApplication", Id, .{}), "currentEvent", Id, .{});
+        if (event != null) _ = send(strip, "autoscroll:", bool, .{event});
+    }
     const point = send(strip, "convertPoint:fromView:", o.Point, .{ send(sender, "draggingLocation", o.Point, .{}), @as(Id, null) });
-    broder_tab_drag_hover(strip, sourceTab(strip, selector, sender), point.x);
+    broder_tab_drag_hover(strip, sourceTab(strip, selector, sender), if (vertical) point.y else point.x);
 }
 
 fn updated(strip: Id, selector: o.Sel, sender: Id) callconv(.c) usize {
@@ -296,6 +301,7 @@ export fn broder_tab_drag_indicator(strip: Id, x: f64, visible: bool) void {
     send(o.cls("CATransaction"), "setDisableActions:", void, .{true});
     const layer = send(strip, "insertion", Id, .{});
     send(layer, "setBackgroundColor:", void, .{send(n.color("controlAccentColor"), "CGColor", Id, .{})});
-    send(layer, "setFrame:", void, .{o.rect(x - 1.5, 4, 3, 32)});
+    const vertical = send(strip, "vertical", bool, .{});
+    send(layer, "setFrame:", void, .{if (vertical) o.rect(4, x - 1.5, @max(0, n.bounds(strip).size.width - 8), 3) else o.rect(x - 1.5, 4, 3, 32)});
     send(layer, "setHidden:", void, .{!visible});
 }

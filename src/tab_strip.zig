@@ -1,14 +1,33 @@
-//! Equal-width tabs share the available space, leaving New Tab reachable.
+//! Horizontal tabs share the width; vertical tabs use fixed-height scrollable rows.
 const std = @import("std");
 
 pub const inset: f64 = 2;
 pub const max_width: f64 = 234;
 pub const button_width: f64 = 28;
+pub const sidebar_width: f64 = 242;
+pub const row_height: f64 = 30;
 
 pub const Layout = struct {
     count: usize,
     width: f64,
     gap: f64,
+    vertical: bool = false,
+
+    pub fn initVertical(available: f64, count: usize) Layout {
+        return .{ .count = count, .width = @min(max_width, @max(0, available - inset * 2)), .gap = 5, .vertical = true };
+    }
+
+    pub fn start(self: Layout) f64 {
+        return if (self.vertical) 5 else inset;
+    }
+
+    pub fn length(self: Layout) f64 {
+        return if (self.vertical) row_height else self.width;
+    }
+
+    pub fn documentHeight(self: Layout, viewport: f64) f64 {
+        return if (self.vertical) @max(viewport, self.buttonX() + row_height + 5) else viewport;
+    }
 
     pub fn init(available: f64, count: usize) Layout {
         const space = @max(0, available - inset * 2 - button_width - 5);
@@ -19,32 +38,56 @@ pub const Layout = struct {
         return .{ .count = count, .width = @min(max_width, @max(0, (space - gap * (n - 1)) / n)), .gap = gap };
     }
 
+    /// Position along the strip's primary axis (y for vertical tabs).
     pub fn x(self: Layout, index: usize) f64 {
-        return inset + @as(f64, @floatFromInt(index)) * (self.width + self.gap);
+        return self.start() + @as(f64, @floatFromInt(index)) * (self.length() + self.gap);
     }
 
     pub fn buttonX(self: Layout) f64 {
-        return if (self.count == 0) inset else self.x(self.count - 1) + self.width + 5;
+        return if (self.count == 0) self.start() else self.x(self.count - 1) + self.length() + 5;
     }
 
     /// External drops divide each cell at its midpoint.
     pub fn insertionSlot(self: Layout, pointer: f64) usize {
-        if (self.count == 0 or !std.math.isFinite(pointer) or pointer < inset + self.width / 2) return 0;
-        const slot = @floor((pointer - inset - self.width / 2) / @max(0.001, self.width + self.gap)) + 1;
+        if (self.count == 0 or !std.math.isFinite(pointer) or pointer < self.start() + self.length() / 2) return 0;
+        const slot = @floor((pointer - self.start() - self.length() / 2) / @max(0.001, self.length() + self.gap)) + 1;
         return @intFromFloat(@min(slot, @as(f64, @floatFromInt(self.count))));
     }
 
     /// Swap at neighboring bounds; hold the last order inside gutters.
     pub fn reorderSlot(self: Layout, pointer: f64, source: usize, current: usize) usize {
         if (self.count == 0) return 0;
-        const destination = if (!std.math.isFinite(pointer)) current else if (pointer <= inset) 0 else if (pointer >= self.x(self.count - 1) + self.width) self.count - 1 else destination: {
-            const target: usize = @intFromFloat(@floor((pointer - inset) / @max(0.001, self.width + self.gap)));
-            if (pointer > self.x(target) + self.width) break :destination current;
+        const destination = if (!std.math.isFinite(pointer)) current else if (pointer <= self.start()) 0 else if (pointer >= self.x(self.count - 1) + self.length()) self.count - 1 else destination: {
+            const target: usize = @intFromFloat(@floor((pointer - self.start()) / @max(0.001, self.length() + self.gap)));
+            if (pointer > self.x(target) + self.length()) break :destination current;
             break :destination target;
         };
         return destination + @intFromBool(destination > source);
     }
 };
+
+test "vertical tabs retain readable rows with scrollable overflow and axis aware drops" {
+    for ([_]f64{ 180, sidebar_width }) |available| {
+        for ([_]usize{ 0, 1, 24, 1000 }) |count| {
+            const layout = Layout.initVertical(available, count);
+            try std.testing.expect(layout.width <= available - inset * 2);
+            try std.testing.expect(layout.documentHeight(400) >= 400);
+            try std.testing.expect(layout.buttonX() + row_height <= layout.documentHeight(400));
+            for (0..count) |i| {
+                try std.testing.expectEqual(@as(f64, 5) + @as(f64, @floatFromInt(i)) * 35, layout.x(i));
+                const middle = layout.x(i) + row_height / 2;
+                try std.testing.expectEqual(i, layout.insertionSlot(middle - 0.01));
+                try std.testing.expectEqual(i + 1, layout.insertionSlot(middle + 0.01));
+            }
+        }
+    }
+    const layout = Layout.initVertical(sidebar_width, 8);
+    try std.testing.expectEqual(@as(usize, 0), layout.reorderSlot(layout.x(1) - 0.1, 0, 0));
+    try std.testing.expectEqual(@as(usize, 2), layout.reorderSlot(layout.x(1), 0, 0));
+    try std.testing.expectEqual(@as(usize, 2), layout.reorderSlot(layout.x(0) + row_height + 0.1, 0, 1));
+    try std.testing.expectEqual(@as(usize, 8), layout.reorderSlot(10000, 0, 0));
+    try std.testing.expectEqual(@as(usize, 0), layout.insertionSlot(std.math.nan(f64)));
+}
 
 pub fn reorderedIndex(index: usize, source: usize, slot: usize) usize {
     const destination = if (slot > source) slot - 1 else slot;

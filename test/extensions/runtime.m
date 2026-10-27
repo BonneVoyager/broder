@@ -509,6 +509,20 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     [manager acceptDirectory:secondCandidate identifier:secondID metadata:@{@"permissions":@[@"storage",@"tabs",@"activeTab",@"contextMenus",@"sidePanel",@"declarativeNetRequest"],@"grantableHostPermissions":@[@"http://127.0.0.1/*"],@"warnings":@[]} completion:^(NSError *failure){error=failure;prepared=YES;}];
     Until(15,^BOOL{return prepared;});
     Check(Request(manager,@"extensions.install",@{@"token":manager.pending[@"token"] ?: @""})[@"error"]==NSNull.null,@"second independent extension identity installs");
+    toolbar.frame=NSMakeRect(82,0,[toolbar desiredWidth],40);
+    [toolbar refresh];
+    NSUInteger visibleActions=0;
+    for (NSButton *button in toolbar.buttons.allValues) if (!button.hidden) visibleActions++;
+    Check(visibleActions==2,@"wide header displays both loaded extension actions");
+    toolbar.frame=NSMakeRect(82,0,70,40);
+    visibleActions=0;
+    for (NSButton *button in toolbar.buttons.allValues) if (!button.hidden) {
+        visibleActions++;
+        Check(NSMaxX(button.frame)<=NSMinX(toolbar.more.frame),@"visible extension action stays before the menu");
+    }
+    Check(visibleActions==1 && toolbar.actions.count==2 && !toolbar.more.hidden && NSMaxX(toolbar.glass.frame)<=NSWidth(toolbar.bounds) && toolbar.clipsToBounds,
+        @"bounded sidebar header hides overflow while retaining every action in the extension menu source");
+    toolbar.frame=NSMakeRect(82,0,[toolbar desiredWidth],40);
     Check(![entry.context hasPermission:WKWebExtensionPermissionUnlimitedStorage] && ![manager.entries[secondID].context hasPermission:WKWebExtensionPermissionUnlimitedStorage],@"independent storage permissions do not acquire unlimited quota");
     [manager performEntry:entry window:manager.orderedWindows.firstObject anchor:toolbar];
     Until(10,^BOOL{return manager.popupAction.popupWebView!=nil;}); popup=manager.popupAction.popupWebView;

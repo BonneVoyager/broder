@@ -15,6 +15,7 @@ extern void *broder_tab_drag_read_files(void *pasteboard);
 
 @interface BroderTabStrip : NSView
 @property(strong) CALayer *insertion;
+@property BOOL vertical;
 - (void)clearDrag;
 - (NSDragOperation)operation:(id<NSDraggingInfo>)sender;
 @end
