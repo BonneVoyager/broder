@@ -38,13 +38,18 @@ WITH tab_matches AS (
   LIMIT CASE WHEN (SELECT count(*) FROM recent_matches) < max(0,14-(SELECT count(*) FROM tab_matches))
     THEN max(0,14-(SELECT count(*) FROM tab_matches)) ELSE 0 END
 )
+), command_labels AS (
+  SELECT id, CASE WHEN id='toggleTabOrientation' AND ?4
+    THEN 'Switch to Horizontal Tabs' ELSE title END AS title,
+    shortcut, symbol, rowid AS position
+  FROM commands
 ), results AS (
   SELECT * FROM tab_matches
   UNION ALL
   SELECT * FROM history_matches
   UNION ALL
-  SELECT 'command-' || id, title, shortcut, symbol, id, NULL, NULL, NULL, 3, rowid, 0
-  FROM commands
+  SELECT 'command-' || id, title, shortcut, symbol, id, NULL, NULL, NULL, 3, position, 0
+  FROM command_labels
   WHERE broder_matches(?2,title,NULL)
 )
 SELECT result_id, title, subtitle, symbol, action, url, tab_id, window_id

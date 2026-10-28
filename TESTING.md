@@ -497,6 +497,11 @@ Pure layout cases include up to 1,000 tabs. Reorder and cross-window drag tests
 use the current fitted widths and verify both edge targets without scrolling.
 New-tab checks verify icon-width expansion and the delayed title reveal.
 
+The `vertical tabs` tests also verify the header's selected-tab context menu,
+menu ownership after reordering and across windows, and palette searches and
+execution of the applicable **Switch to Vertical/Horizontal Tabs** command.
+Run with `-Dtest-filter='vertical'` for these focused checks.
+
 A loopback fixture holds a real WebKit subresource until the test releases it.
 Loading observation must show a 12-point favicon inside the spinner, clear the
 spinner on completion and cancellation, and grow the favicon to 16 points. A

@@ -312,7 +312,10 @@ pub const Store = struct {
         return selected_id;
     }
     pub fn search(self: Store, query: []const u8) !sql.Query {
-        return self.db.query(@embedFile("search.sql"), &.{ obj(self.window), t(query), obj(try self.selected()) });
+        return self.searchWithTabMode(query, false);
+    }
+    pub fn searchWithTabMode(self: Store, query: []const u8, vertical: bool) !sql.Query {
+        return self.db.query(@embedFile("search.sql"), &.{ obj(self.window), t(query), obj(try self.selected()), .{ .integer = @intFromBool(vertical) } });
     }
     pub fn attached(self: Store, at: f64) !sql.Query {
         return self.db.query("SELECT tabs.id,CASE WHEN tabs.id=windows.selected_tab_id THEN NULL ELSE tab_focus.last_active_at+60 END FROM tabs JOIN windows ON tabs.window_id=windows.id LEFT JOIN tab_focus ON tab_focus.tab_id=tabs.id WHERE tabs.window_id=? AND tabs.kind IN ('web','settings','history','extensions') AND (tabs.id=windows.selected_tab_id OR tab_focus.last_active_at+60>?) ORDER BY (tabs.id=windows.selected_tab_id) DESC,tab_focus.sequence DESC LIMIT 10", &.{ obj(self.window), .{ .real = at } });

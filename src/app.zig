@@ -8,6 +8,7 @@ const palette_chrome = @import("palette_chrome.zig");
 const tab_cell = @import("tab_cell.zig");
 const tab_strip = @import("tab_strip.zig");
 const tab_motion = @import("tab_animation.zig");
+const tab_drag = @import("tab_drag.zig");
 const favicons = @import("favicons.zig");
 const browser_session = @import("browser_session.zig");
 const web_host = @import("web_host.zig");
@@ -108,7 +109,7 @@ const content_radius: f64 = 10;
 fn contentFrame(size: o.Size) o.Rect {
     return o.rect(content_inset, content_top, @max(0, size.width - content_inset * 2), @max(0, size.height - content_top - content_inset));
 }
-const Action = enum(isize) { new_tab, new_window, new_private_window, address, palette, close_tab, close_window, close_others, reopen, reopen_tab, reopen_window, back, forward, reload, reload_origin, stop, history, downloads, settings, extensions, find, find_selection, find_next, find_previous, zoom_in, zoom_out, zoom_reset, next_tab, previous_tab, inspector, profile, open_file, save_page, print_page, fullscreen, minimize, quit };
+const Action = enum(isize) { new_tab, new_window, new_private_window, address, palette, close_tab, close_window, close_others, reopen, reopen_tab, reopen_window, back, forward, reload, reload_origin, stop, history, downloads, settings, extensions, find, find_selection, find_next, find_previous, zoom_in, zoom_out, zoom_reset, next_tab, previous_tab, inspector, profile, open_file, save_page, print_page, fullscreen, minimize, quit, toggle_tab_orientation };
 fn privateColor(lightness: f64) Id {
     return send(o.cls("NSColor"), "colorWithSRGBRed:green:blue:alpha:", Id, .{ lightness * 1.15, lightness * 0.72, lightness * 1.65, @as(f64, 1) });
 }
@@ -484,6 +485,9 @@ const Window = struct {
                 _ = menuItem(menu, "Close Other Tabs", "closeOthersItem:", "", 0, @intCast(i));
                 _ = menuItem(menu, "Move to New Window", "moveTabItem:", "", 0, @intCast(i));
                 _ = menuItem(menu, "Copy Address", "copyTabItem:", "", 0, @intCast(i));
+                for (0..send(menu, "numberOfItems", usize, .{})) |item_index| {
+                    send(send(menu, "itemAtIndex:", Id, .{item_index}), "setRepresentedObject:", void, .{tab.id});
+                }
                 self.addTabBarMenuItems(menu);
                 send(ui.native.id(tab.cell.?.button), "setMenu:", void, .{menu});
                 o.release(menu);
@@ -592,6 +596,28 @@ const Window = struct {
         const toggle = menuItem(menu, "Vertical Tabs", "toggleVerticalTabs:", "", 0, 0);
         send(toggle, "setRepresentedObject:", void, .{self.store.window});
         send(toggle, "setState:", void, .{@as(isize, if (self.vertical_tabs) 1 else 0)});
+    }
+    fn verticalHeaderMenu(self: *Window, point: o.Point) Id {
+        if (!self.vertical_tabs or self.overlay != null or self.file_panel != null or !tab_drag.contains(point, o.rect(0, 0, content_inset + tab_strip.sidebar_width, content_top))) return null;
+        const tab = self.selected() orelse return null;
+        return if (tab.cell) |cell| send(ui.native.id(cell.button), "menu", Id, .{}) else null;
+    }
+    fn setVerticalTabs(self: *Window, vertical: bool) !void {
+        try self.store.db.setSetting("tabs.vertical", if (vertical) "1" else "0");
+        // Private windows share only their session's in-memory preference.
+        for (windows.items) |other| {
+            if (other.closed or other.store.db.handle != self.store.db.handle) continue;
+            broder_tab_drag_exit(other.strip_doc);
+            other.vertical_tabs = vertical;
+            send(other.strip_doc, "setVertical:", void, .{vertical});
+            other.configureTabScroller();
+            const clip = send(other.strip_scroll, "contentView", Id, .{});
+            send(clip, "scrollToPoint:", void, .{o.Point{}});
+            send(other.strip_scroll, "reflectScrolledClipView:", void, .{clip});
+            other.layout();
+            other.revealSelectedTab();
+            if (other.input != null and other.dialog == null) try other.search();
+        }
     }
     fn contentBackground(self: *Window) Id {
         if (self.mode == .private) return privateColor(0.30);
@@ -843,7 +869,7 @@ const Window = struct {
         }
         const destination = a.interpret(text);
         if (destination) |d| if (d.kind == .navigation or d.force_search) try self.suggestion(d.text, d.url, d.kind == .search);
-        const rows = try self.store.search(if (destination) |d| d.text else text);
+        const rows = try self.store.searchWithTabMode(if (destination) |d| d.text else text, self.vertical_tabs);
         defer rows.deinit();
         while (try rows.next()) try self.results.append(alloc, .{ .title = o.retain(str(rows.text(1))), .subtitle = o.retain(str(rows.text(2))), .symbol = o.retain(str(rows.text(3))), .action = o.retain(str(rows.text(4))), .address = if (rows.isNull(5)) null else o.retain(str(rows.text(5))), .tab = if (rows.isNull(6)) null else o.retain(str(rows.text(6))), .window = if (rows.isNull(7)) null else o.retain(str(rows.text(7))), .source_visit = if (std.mem.startsWith(u8, rows.text(0), "history-")) std.fmt.parseInt(i64, rows.text(0)[8..], 10) catch null else null });
         if (destination) |d| if (d.kind == .search and !d.force_search) try self.suggestion(d.text, d.url, true);
@@ -927,7 +953,7 @@ const Window = struct {
             const action = o.retain(r.action);
             defer o.release(action);
             if (!self.palette_embedded) self.dismissPalette();
-            inline for (.{ .{ "newTab", Action.new_tab }, .{ "newWindow", Action.new_window }, .{ "newPrivateWindow", Action.new_private_window }, .{ "history", Action.history }, .{ "downloads", Action.downloads }, .{ "settings", Action.settings }, .{ "extensions", Action.extensions }, .{ "reload", Action.reload }, .{ "back", Action.back }, .{ "forward", Action.forward }, .{ "reopen", Action.reopen }, .{ "reopenTab", Action.reopen_tab }, .{ "reopenWindow", Action.reopen_window }, .{ "find", Action.find }, .{ "openFile", Action.open_file }, .{ "savePage", Action.save_page }, .{ "print", Action.print_page }, .{ "fullscreen", Action.fullscreen }, .{ "minimize", Action.minimize }, .{ "inspector", Action.inspector }, .{ "quit", Action.quit } }) |entry| {
+            inline for (.{ .{ "newTab", Action.new_tab }, .{ "newWindow", Action.new_window }, .{ "newPrivateWindow", Action.new_private_window }, .{ "history", Action.history }, .{ "downloads", Action.downloads }, .{ "settings", Action.settings }, .{ "extensions", Action.extensions }, .{ "toggleTabOrientation", Action.toggle_tab_orientation }, .{ "reload", Action.reload }, .{ "back", Action.back }, .{ "forward", Action.forward }, .{ "reopen", Action.reopen }, .{ "reopenTab", Action.reopen_tab }, .{ "reopenWindow", Action.reopen_window }, .{ "find", Action.find }, .{ "openFile", Action.open_file }, .{ "savePage", Action.save_page }, .{ "print", Action.print_page }, .{ "fullscreen", Action.fullscreen }, .{ "minimize", Action.minimize }, .{ "inspector", Action.inspector }, .{ "quit", Action.quit } }) |entry| {
                 if (eqText(action, entry[0])) {
                     try perform(self, entry[1]);
                     return;
@@ -1601,6 +1627,7 @@ fn perform(w: *Window, action: Action) !void {
         },
         .address => try w.presentPalette(true),
         .palette => try w.presentPalette(false),
+        .toggle_tab_orientation => try w.setVerticalTabs(!w.vertical_tabs),
         .close_tab => {
             if (w.tabs.items.len == 1) send(w.native, "performClose:", void, .{@as(Id, null)}) else if (w.selected()) |tab| {
                 try w.store.close(tab.id);
@@ -1845,26 +1872,8 @@ fn tabBarExtensions(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
 
 fn toggleVerticalTabs(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
     const w = tabBarMenuWindow(sender) orelse return;
-    const vertical = !w.vertical_tabs;
-    w.store.db.setSetting("tabs.vertical", if (vertical) "1" else "0") catch |err| {
-        report(err);
-        return;
-    };
-    // Private sessions use their own in-memory preference and never write it
-    // back to the regular profile.
-    for (windows.items) |other| {
-        if (other.closed or other.store.db.handle != w.store.db.handle) continue;
-        broder_tab_drag_exit(other.strip_doc);
-        other.vertical_tabs = vertical;
-        send(other.strip_doc, "setVertical:", void, .{vertical});
-        other.configureTabScroller();
-        const clip = send(other.strip_scroll, "contentView", Id, .{});
-        send(clip, "scrollToPoint:", void, .{o.Point{}});
-        send(other.strip_scroll, "reflectScrolledClipView:", void, .{clip});
-        other.layout();
-        other.revealSelectedTab();
-    }
-    send(sender, "setState:", void, .{@as(isize, if (vertical) 1 else 0)});
+    perform(w, .toggle_tab_orientation) catch |err| report(err);
+    send(sender, "setState:", void, .{@as(isize, if (w.vertical_tabs) 1 else 0)});
 }
 
 fn contextHit(element: Id) Id {
@@ -2133,6 +2142,17 @@ fn installMenu() void {
 
 fn windowEvent(self: Id, _: o.Sel, event: Id) callconv(.c) void {
     const kind = send(event, "type", usize, .{});
+    if (kind == 3 or (kind == 1 and send(event, "modifierFlags", usize, .{}) & control != 0)) {
+        if (forNative(self)) |w| {
+            const point = send(w.root, "convertPoint:fromView:", o.Point, .{ send(event, "locationInWindow", o.Point, .{}), @as(Id, null) });
+            if (w.verticalHeaderMenu(point)) |menu| {
+                _ = o.retain(menu);
+                defer o.release(menu);
+                send(o.cls("NSMenu"), "popUpContextMenu:withEvent:forView:", void, .{ menu, event, w.root });
+                return;
+            }
+        }
+    }
     // Normalize Command-wheel and physical/remapped pinches into one WebKit
     // magnification stream, including page cancellation and native fallback.
     if (kind == 30 or (kind == 22 and send(event, "modifierFlags", usize, .{}) & command != 0)) {
@@ -2495,32 +2515,30 @@ fn tabCloseCallback(w: *Window, sender: ui.Button) void {
     }
 }
 fn closeItem(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
-    const w = active() orelse return;
-    const i = send(sender, "tag", usize, .{});
-    if (i >= w.tabs.items.len) return;
+    const target = tabForDrag(send(sender, "representedObject", Id, .{})) orelse return;
+    const w = target.window;
+    const i = target.index;
     w.store.close(w.tabs.items[i].id) catch |e| report(e);
     w.sync() catch |e| report(e);
 }
 fn closeOthersItem(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
-    const w = active() orelse return;
-    const i = send(sender, "tag", usize, .{});
-    if (i >= w.tabs.items.len) return;
+    const target = tabForDrag(send(sender, "representedObject", Id, .{})) orelse return;
+    const w = target.window;
+    const i = target.index;
     w.store.select(w.tabs.items[i].id) catch |e| report(e);
     perform(w, .close_others) catch |e| report(e);
 }
 fn copyItem(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
-    const w = active() orelse return;
-    const i = send(sender, "tag", usize, .{});
-    if (i >= w.tabs.items.len) return;
+    const target = tabForDrag(send(sender, "representedObject", Id, .{})) orelse return;
+    const w = target.window;
+    const i = target.index;
     const pasteboard = send(o.cls("NSPasteboard"), "generalPasteboard", Id, .{});
     _ = send(pasteboard, "clearContents", isize, .{});
     _ = send(pasteboard, "setString:forType:", bool, .{ w.tabs.items[i].url, str("public.utf8-plain-text") });
 }
 fn moveItem(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
-    const w = active() orelse return;
-    const i = send(sender, "tag", usize, .{});
-    if (i >= w.tabs.items.len) return;
-    moveTab(w, i) catch |e| report(e);
+    const target = tabForDrag(send(sender, "representedObject", Id, .{})) orelse return;
+    moveTab(target.window, target.index) catch |e| report(e);
 }
 fn moveTab(w: *Window, i: usize) !void {
     const other = try w.childWindow(null, false);
@@ -8183,6 +8201,75 @@ test "internal pages history checkbox ranges delete only selected session visits
     try std.testing.expectEqual(@as(i64, 0), try private.store.db.scalar("SELECT count(*) FROM visits WHERE id IN (2,3)", &.{}));
     try std.testing.expectEqual(@as(i64, 4), try regular.store.db.scalar("SELECT count(*) FROM visits", &.{}));
     try testWaitScript(web, "[...document.querySelectorAll('.history-url, .history-info button')].every(e=>getComputedStyle(e).whiteSpace === 'nowrap')");
+}
+
+test "vertical tabs header shares the selected tab menu and palette switches both orientations" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    try std.testing.expect(w.verticalHeaderMenu(.{ .x = 100, .y = 20 }) == null);
+    ui.native.textField(w.input).setText("Switch to Vertical Tabs");
+    try w.search();
+    var found = false;
+    for (w.results.items, 0..) |result, i| if (eqText(result.action, "toggleTabOrientation")) {
+        try std.testing.expectEqualStrings("Switch to Vertical Tabs", o.text(result.title));
+        w.selection = i;
+        found = true;
+        break;
+    };
+    try std.testing.expect(found);
+    try w.activateResult(0);
+    try std.testing.expect(w.vertical_tabs);
+    try std.testing.expectEqualStrings("1", o.text(try w.store.db.setting("tabs.vertical")));
+    const tab_menu = send(ui.native.id(w.selected().?.cell.?.button), "menu", Id, .{});
+    try std.testing.expectEqual(tab_menu, w.verticalHeaderMenu(.{ .x = 100, .y = 20 }));
+    try std.testing.expect(w.verticalHeaderMenu(.{ .x = 300, .y = 20 }) == null);
+    try std.testing.expect(w.verticalHeaderMenu(.{ .x = 100, .y = content_top + 15 }) == null);
+
+    const other = try makeWindow(null, null);
+    const target_id = o.retain(try other.store.add(.web, null, true));
+    defer o.release(target_id);
+    try other.sync();
+    const header_menu = other.verticalHeaderMenu(.{ .x = 100, .y = 20 });
+    const close = o.retain(send(header_menu, "itemWithTitle:", Id, .{str("Close Tab")}));
+    defer o.release(close);
+    _ = try other.store.add(.web, null, true);
+    try other.store.dropTab(target_id, 0);
+    try other.sync();
+    try std.testing.expect(header_menu != other.verticalHeaderMenu(.{ .x = 100, .y = 20 }));
+    closeItem(delegate, o.sel("closeTabItem:"), close);
+    try std.testing.expectEqual(@as(usize, 2), other.tabs.items.len);
+    try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+    try std.testing.expect(tabForDrag(target_id) == null);
+
+    ui.native.textField(w.input).setText("horizontal");
+    try w.search();
+    found = false;
+    for (w.results.items, 0..) |result, i| if (eqText(result.action, "toggleTabOrientation")) {
+        try std.testing.expectEqualStrings("Switch to Horizontal Tabs", o.text(result.title));
+        w.selection = i;
+        found = true;
+        break;
+    };
+    try std.testing.expect(found);
+    try w.activateResult(0);
+    try std.testing.expect(!w.vertical_tabs and !other.vertical_tabs);
+    try std.testing.expect(w.verticalHeaderMenu(.{ .x = 100, .y = 20 }) == null);
+    try std.testing.expectEqualStrings("0", o.text(try w.store.db.setting("tabs.vertical")));
+    ui.native.textField(w.input).setText("horizontal");
+    try w.search();
+    for (w.results.items) |result| try std.testing.expect(!eqText(result.action, "toggleTabOrientation"));
+    ui.native.textField(w.input).setText("vertical");
+    try w.search();
+    found = false;
+    for (w.results.items) |result| if (eqText(result.action, "toggleTabOrientation")) {
+        try std.testing.expectEqualStrings("Switch to Vertical Tabs", o.text(result.title));
+        found = true;
+    };
+    try std.testing.expect(found);
+    try std.testing.expect(broder_test_desktop_isolated());
 }
 
 test "vertical tabs menu toggles layout scrolling drag axis and isolated preferences" {
