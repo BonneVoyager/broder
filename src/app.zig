@@ -3057,21 +3057,48 @@ fn webChanged(_: ?*anyopaque, web: Id, changes: c_uint) callconv(.c) void {
         found.window.layout();
     }
 }
+fn websiteURL(url: Id) bool {
+    const scheme = o.text(send(url, "scheme", Id, .{}));
+    inline for (.{ "https", "http", "file", "about", "data", "blob" }) |allowed| {
+        if (std.ascii.eqlIgnoreCase(scheme, allowed)) return true;
+    }
+    return false;
+}
+fn openExternalNavigation(tab: *Tab, action: Id, url: Id) void {
+    const scheme = o.text(send(url, "scheme", Id, .{}));
+    if (tab.kind != .web or scheme.len == 0 or std.ascii.eqlIgnoreCase(scheme, "broder") or std.ascii.eqlIgnoreCase(scheme, "webkit-extension")) return;
+    const frame = send(action, "targetFrame", Id, .{});
+    if ((frame != null and !send(frame, "isMainFrame", bool, .{})) or send(action, "shouldPerformDownload", bool, .{})) return;
+    const workspace = send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{});
+    if (send(workspace, "URLForApplicationToOpenURL:", Id, .{url}) != null) {
+        _ = send(workspace, "openURL:", bool, .{url});
+    }
+}
 fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
         broder_policy(handler, 0);
         return;
     };
     const url = send(send(action, "request", Id, .{}), "URL", Id, .{});
-    if (eqText(send(url, "scheme", Id, .{}), "broder")) {
+    const scheme = o.text(send(url, "scheme", Id, .{}));
+    if (std.ascii.eqlIgnoreCase(scheme, "broder")) {
         broder_policy(handler, 0);
         return;
     }
-    if (eqText(send(url, "scheme", Id, .{}), "webkit-extension")) {
+    if (std.ascii.eqlIgnoreCase(scheme, "webkit-extension")) {
         const frame = send(action, "targetFrame", Id, .{});
         const allowed = found.window.mode == .regular and extension_manager != null and frame != null and
             !send(frame, "isMainFrame", bool, .{}) and broder_extensions_allows_subframe(extension_manager, web, url);
         broder_policy(handler, if (allowed) 3 else 0);
+        return;
+    }
+    if (!websiteURL(url)) {
+        // Resolve app callbacks for links, script navigation and HTTP redirects
+        // alike. Cancel WebKit's load before handing off the original URL.
+        _ = o.retain(url);
+        defer o.release(url);
+        broder_policy(handler, 0);
+        openExternalNavigation(found.tab, action, url);
         return;
     }
     const flags = send(action, "modifierFlags", usize, .{});
@@ -3090,14 +3117,17 @@ fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(.c) 
         broder_policy(handler, 0);
         return;
     }
-    const scheme = o.text(send(url, "scheme", Id, .{}));
-    const allowed = std.mem.eql(u8, scheme, "https") or std.mem.eql(u8, scheme, "http") or std.mem.eql(u8, scheme, "file") or std.mem.eql(u8, scheme, "about") or std.mem.eql(u8, scheme, "data") or std.mem.eql(u8, scheme, "blob");
-    broder_policy(handler, if (!allowed) 0 else if (send(action, "shouldPerformDownload", bool, .{})) 2 else 3);
+    broder_policy(handler, if (send(action, "shouldPerformDownload", bool, .{})) 2 else 3);
 }
 fn createWeb(_: Id, _: o.Sel, web: Id, configuration: Id, action: Id, _: Id) callconv(.c) Id {
     const requested = send(send(action, "request", Id, .{}), "URL", Id, .{});
-    if (eqText(send(requested, "scheme", Id, .{}), "broder")) return null;
     const found = forWeb(web) orelse return null;
+    if (requested != null and a.absolute(requested).len != 0 and !websiteURL(requested)) {
+        // New-window requests can reach the UI delegate before navigation
+        // policy. Hand off app URLs here without allocating an empty tab.
+        openExternalNavigation(found.tab, action, requested);
+        return null;
+    }
     const id = found.window.addLinkTab(found.tab.id, null, false) catch |e| {
         report(e);
         return null;
@@ -5596,6 +5626,134 @@ fn testNavigationMenu(web: Id, back: bool, forward: bool) !Id {
 extern "c" fn broder_test_menu_action_while_tracking(Id, usize) bool;
 extern "c" fn broder_test_presented_window() Id;
 extern "c" fn broder_test_window_presentation_count() usize;
+extern "c" fn broder_test_external_urls_install(bool) void;
+extern "c" fn broder_test_external_url_count() usize;
+extern "c" fn broder_test_external_url() Id;
+extern "c" fn broder_test_external_lookup_count() usize;
+extern "c" fn broder_test_navigation_policy(Id, Id, bool, bool) isize;
+
+test "OAuth app callback routing preserves frame and popup boundaries" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    broder_test_external_urls_install(true);
+    defer broder_test_external_urls_install(false);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer closeWindow(w);
+        const tab = w.selected().?;
+        try waitForPath(tab.web, "");
+        try testWaitScript(tab.web, "document.readyState === 'complete'");
+        const callback = a.url("broder-oauth-test://callback?code=fixture%2Btoken%2F%3D&state=roundtrip#done");
+        const before = broder_test_external_url_count();
+        const lookups = broder_test_external_lookup_count();
+        try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, callback, false, false));
+        try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, callback, true, true));
+        for ([_][]const u8{ "broder://settings/", "BRODER://history/", "webkit-extension://fixture/page.html", "WEBKIT-EXTENSION://fixture/page.html" }) |blocked| {
+            try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, a.url(blocked), true, false));
+        }
+        try std.testing.expectEqual(lookups, broder_test_external_lookup_count());
+        try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, a.url("broder-unregistered-test://callback"), true, false));
+        try std.testing.expectEqual(lookups + 1, broder_test_external_lookup_count());
+        try std.testing.expectEqual(before, broder_test_external_url_count());
+        for ([_]usize{ command, command | shift, command | option }) |flags| {
+            try std.testing.expect(broder_test_link_policy(tab.web, callback, flags));
+        }
+        try std.testing.expectEqual(before + 3, broder_test_external_url_count());
+        try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+
+        const preferences = send(send(tab.web, "configuration", Id, .{}), "preferences", Id, .{});
+        send(preferences, "setJavaScriptCanOpenWindowsAutomatically:", void, .{true});
+        o.release(try testJavaScript(tab.web, "window.open('broder-oauth-test://callback?state=popup'); true"));
+        const deadline = model.now() + 8;
+        while (broder_test_external_url_count() == before + 3 and model.now() < deadline) pump();
+        try std.testing.expectEqual(before + 4, broder_test_external_url_count());
+        try std.testing.expectEqualStrings("broder-oauth-test://callback?state=popup", a.absolute(broder_test_external_url()));
+        try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+
+        const opened = try testJavaScript(tab.web, "window.popup=window.open('', 'oauth-popup'); String(!!popup)");
+        defer o.release(opened);
+        try std.testing.expectEqualStrings("true", o.text(opened));
+        try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+        o.release(try testJavaScript(tab.web, "popup.location.href='broder-oauth-test://callback?state=blank-popup'; true"));
+        const popup_deadline = model.now() + 8;
+        while (broder_test_external_url_count() == before + 4 and model.now() < popup_deadline) pump();
+        try std.testing.expectEqual(before + 5, broder_test_external_url_count());
+        try std.testing.expectEqualStrings("broder-oauth-test://callback?state=blank-popup", a.absolute(broder_test_external_url()));
+        try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+        try std.testing.expect(w.selected() == tab);
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "OAuth HTTP and JavaScript redirects hand off app callbacks" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    broder_test_external_urls_install(true);
+    defer broder_test_external_urls_install(false);
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer closeWindow(w);
+        const tab = w.selected().?;
+        for ([_][]const u8{ "http?status=302", "http?status=307", "javascript?method=assign", "javascript?method=replace", "javascript?method=href" }) |redirect| {
+            const before = broder_test_external_url_count();
+            var buffer: [512]u8 = undefined;
+            const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/oauth/{s}&target=broder-oauth-test%3A%2F%2Fcallback%3Fcode%3Dfixture%252Btoken%252F%253D%26state%3Droundtrip%23done", .{ port, redirect }));
+            try load(w, tab, url);
+            const deadline = model.now() + 8;
+            while (broder_test_external_url_count() == before and model.now() < deadline) pump();
+            errdefer std.debug.print("App callback failed ({s}): {s}\n", .{ @tagName(mode), redirect });
+            try std.testing.expectEqual(before + 1, broder_test_external_url_count());
+            try std.testing.expectEqualStrings("broder-oauth-test://callback?code=fixture%2Btoken%2F%3D&state=roundtrip#done", a.absolute(broder_test_external_url()));
+            try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+        }
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "OAuth HTTP and JavaScript redirects reach local callbacks" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    var callback_port: c_int = 0;
+    const callback_server = broder_test_private_server_start(&callback_port);
+    try std.testing.expect(callback_server != null);
+    defer broder_test_private_server_stop(callback_server);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer closeWindow(w);
+        const tab = w.selected().?;
+        for ([_][]const u8{
+            "http?status=301",          "http?status=302",           "http?status=303",        "http?status=307", "http?status=308",
+            "javascript?method=assign", "javascript?method=replace", "javascript?method=href",
+        }) |redirect| {
+            errdefer std.debug.print("OAuth redirect failed ({s}): {s}; URL={s}\n", .{ @tagName(mode), redirect, a.absolute(send(tab.web, "URL", Id, .{})) });
+            var buffer: [512]u8 = undefined;
+            const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/oauth/{s}&target=http%3A%2F%2Flocalhost%3A{d}%2Foauth%2Fcallback%3Fcode%3Dfixture%252Btoken%252F%253D%26state%3Droundtrip%23done", .{ port, redirect, callback_port }));
+            try load(w, tab, url);
+            try waitForPath(tab.web, "/oauth/callback");
+            try testWaitScript(tab.web, "document.title === 'OAuth callback'");
+            const expected = try std.fmt.bufPrint(&buffer, "http://localhost:{d}/oauth/callback?code=fixture%2Btoken%2F%3D&state=roundtrip#done", .{callback_port});
+            try std.testing.expectEqualStrings(expected, a.absolute(send(tab.web, "URL", Id, .{})));
+            try std.testing.expectEqualStrings(expected, o.text(tab.url));
+            try std.testing.expectEqualStrings("OAuth callback", o.text(send(tab.web, "title", Id, .{})));
+            try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+        }
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
 
 test "context menu new windows request foreground after tracking ends" {
     const p = o.pool();

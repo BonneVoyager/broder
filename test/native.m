@@ -325,15 +325,53 @@ void broder_test_clipboard_install(bool enabled) {
 @property(nonatomic) BOOL isMainFrame;
 @end
 @implementation BroderTestFrame @end
-NSInteger broder_test_frame_policy(void *webValue, void *url, BOOL mainFrame) {
+
+// Capture external callback handoffs without launching apps or touching the
+// user's URL registrations. Only the fixture scheme has an installed handler.
+static IMP originalWorkspaceOpenURL;
+static IMP originalWorkspaceApplicationURL;
+static NSMutableArray<NSURL *> *externalURLs;
+static NSUInteger externalLookups;
+static BOOL testWorkspaceOpenURL(id workspace, SEL selector, NSURL *url) {
+    [externalURLs addObject:url];
+    return YES;
+}
+static NSURL *testWorkspaceApplicationURL(id workspace, SEL selector, NSURL *url) {
+    externalLookups++;
+    return [url.scheme isEqual:@"broder-oauth-test"] ? [NSURL fileURLWithPath:@"/BroderOAuthFixture.app"] : nil;
+}
+void broder_test_external_urls_install(BOOL enabled) {
+    Method open = class_getInstanceMethod(NSWorkspace.class, @selector(openURL:));
+    Method application = class_getInstanceMethod(NSWorkspace.class, @selector(URLForApplicationToOpenURL:));
+    if (enabled) {
+        externalURLs = [NSMutableArray new];
+        externalLookups = 0;
+        originalWorkspaceOpenURL = method_setImplementation(open, (IMP)testWorkspaceOpenURL);
+        originalWorkspaceApplicationURL = method_setImplementation(application, (IMP)testWorkspaceApplicationURL);
+    } else {
+        method_setImplementation(open, originalWorkspaceOpenURL);
+        method_setImplementation(application, originalWorkspaceApplicationURL);
+        externalURLs = nil;
+    }
+}
+NSUInteger broder_test_external_url_count(void) { return externalURLs.count; }
+void *broder_test_external_url(void) { return (__bridge void *)externalURLs.lastObject; }
+NSUInteger broder_test_external_lookup_count(void) { return externalLookups; }
+
+NSInteger broder_test_navigation_policy(void *webValue, void *url, BOOL mainFrame, BOOL download) {
     WKWebView *web = (__bridge WKWebView *)webValue;
     BroderTestNavigationAction *action = [BroderTestNavigationAction new];
     action.request = [NSURLRequest requestWithURL:(__bridge NSURL *)url];
     action.navigationType = WKNavigationTypeOther;
+    action.shouldPerformDownload = download;
     BroderTestFrame *frame = [BroderTestFrame new]; frame.isMainFrame = mainFrame; action.targetFrame = frame;
     __block NSInteger result = -1;
-    [web.navigationDelegate webView:web decidePolicyForNavigationAction:(id)action decisionHandler:^(WKNavigationActionPolicy policy) { result = policy; }];
-    return result;
+    __block NSUInteger calls = 0;
+    [web.navigationDelegate webView:web decidePolicyForNavigationAction:(id)action decisionHandler:^(WKNavigationActionPolicy policy) { result = policy; calls++; }];
+    return calls == 1 ? result : -1;
+}
+NSInteger broder_test_frame_policy(void *webValue, void *url, BOOL mainFrame) {
+    return broder_test_navigation_policy(webValue, url, mainFrame, NO);
 }
 bool broder_test_link_policy(void *webValue, void *url, NSUInteger modifiers) {
     WKWebView *web = (__bridge WKWebView *)webValue;

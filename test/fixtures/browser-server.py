@@ -4,7 +4,9 @@ import time
 import threading
 import struct
 import zlib
+import json
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 
 def sample_pdf():
@@ -34,7 +36,31 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path == "/playback":
+        route = urlsplit(self.path)
+        if route.path.startswith("/oauth/"):
+            params = parse_qs(route.query)
+            target = params.get("target", ["/oauth/callback"])[0]
+            if route.path == "/oauth/http":
+                self.send_response(int(params.get("status", ["302"])[0]))
+                self.send_header("Location", target)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if route.path == "/oauth/javascript":
+                method = params.get("method", ["assign"])[0]
+                if method in ("assign", "replace"):
+                    script = f"location.{method}({json.dumps(target)})"
+                else:
+                    script = f"location.href={json.dumps(target)}"
+                payload = f"<!doctype html><title>OAuth redirect</title><script>{script}</script>".encode()
+            else:
+                payload = b"<!doctype html><title>OAuth callback</title><h1>Callback reached</h1>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        elif self.path == "/playback":
             payload = b'''<!doctype html><title>Playback fixture</title>
               <video id="video" src="/playback.mp4" loop playsinline controls></video>
               <script>setInterval(() => window.webkit.messageHandlers.playbackProbe.postMessage('tick'), 50)</script>'''

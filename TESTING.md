@@ -304,6 +304,17 @@ presentation is queued must stay closed and leave a later request in front.
 These checks verify native presentation requests and ordering; actual desktop
 focus and mouse-driven menu dismissal still need a visible-session check.
 
+The `OAuth` native tests use loopback servers and real WebKit views in regular
+and private windows. HTTP 301/302/303/307/308 redirects and JavaScript
+`location.href`, `assign`, and `replace` reach a callback on a different host
+and port, preserving encoded query values and fragments. App callback tests
+exercise HTTP and JavaScript redirects, modifier-clicks, direct popups and
+initially blank popups. A temporary NSWorkspace override records handoffs and
+supplies one fixture app handler without launching an app or changing URL
+registrations. Policy checks reject app launches for subframe navigations,
+downloads, internal URLs and extension URLs; unregistered schemes never launch an app.
+These fixtures do not sign into a live OAuth provider.
+
 The Develop-menu shortcut loads and connects WebKit's real inspector frontend.
 A test-only guard on its native window suppresses presentation; the test refuses
 to open the inspector unless that guard is installed. It checks a separate
