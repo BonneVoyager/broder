@@ -5,6 +5,11 @@ import threading
 import struct
 import zlib
 import json
+import ssl
+import subprocess
+import sys
+import tempfile
+import signal
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -32,12 +37,44 @@ def sample_pdf():
 class Handler(BaseHTTPRequestHandler):
     icon_requests = 0
     tab_loading = threading.Event()
+    oauth_callbacks = []
+    oauth_retry = False
     def log_message(self, *_):
         pass
 
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        self.do_GET()
+
     def do_GET(self):
         route = urlsplit(self.path)
-        if route.path.startswith("/oauth/"):
+        if route.path == "/callback":
+            Handler.oauth_callbacks.append({"path": self.path, "method": self.command})
+            params = parse_qs(route.query)
+            response = params.get("response", ["200"])[0]
+            if response == "disconnect" or (response == "retry" and not Handler.oauth_retry):
+                self.close_connection = True
+                return
+            if response == "retry":
+                response = "200"
+            payload = b"<!doctype html><title>Loopback callback</title><h1>Signed in</h1>" if response == "200" else b""
+            self.send_response(int(response))
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        elif route.path == "/oauth/retry":
+            Handler.oauth_retry = parse_qs(route.query).get("enabled", ["1"])[0] == "1"
+            self.send_response(204)
+            self.end_headers()
+        elif route.path == "/oauth/received":
+            payload = json.dumps(Handler.oauth_callbacks).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        elif route.path.startswith("/oauth/"):
             params = parse_qs(route.query)
             target = params.get("target", ["/oauth/callback"])[0]
             if route.path == "/oauth/http":
@@ -303,5 +340,25 @@ class Handler(BaseHTTPRequestHandler):
 
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+tls_directory = None
+if "--tls" in sys.argv:
+    tls_directory = tempfile.TemporaryDirectory(prefix="broder-oauth-tls-")
+    certificate = Path(tls_directory.name) / "certificate.pem"
+    key = Path(tls_directory.name) / "key.pem"
+    subprocess.run([
+        "/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+        "-days", "1", "-subj", "/CN=localhost",
+        "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1",
+        "-keyout", str(key), "-out", str(certificate),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certificate, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
 print(server.server_address[1], flush=True)
-server.serve_forever()
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+try:
+    server.serve_forever()
+finally:
+    server.server_close()
+    if tls_directory is not None:
+        tls_directory.cleanup()

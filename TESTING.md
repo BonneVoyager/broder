@@ -315,6 +315,16 @@ registrations. Policy checks reject app launches for subframe navigations,
 downloads, internal URLs and extension URLs; unregistered schemes never launch an app.
 These fixtures do not sign into a live OAuth provider.
 
+The 303 fixtures also start on an already loaded HTTP or HTTPS provider page,
+redirect GET and POST requests to `http://127.0.0.1:<port>/callback`, and verify
+the callback receives a GET with the original encoded `state`, `iss`, and `code`
+values. The TLS fixture uses a temporary certificate trusted only by its test
+delegate; it never changes system trust. Connection refusal and dropped responses
+must replace the provider document with an error page at the callback URL,
+preserve the provider's history entry, and let Reload retry the callback.
+Cancellation and download-policy interruptions do not produce error pages.
+String-only error URLs and HTML in error descriptions are covered as well.
+
 The Develop-menu shortcut loads and connects WebKit's real inspector frontend.
 A test-only guard on its native window suppresses presentation; the test refuses
 to open the inspector unless that guard is installed. It checks a separate

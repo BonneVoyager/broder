@@ -202,6 +202,9 @@ macOS app with the original callback URL. Subframe navigations and download
 requests cannot launch apps; internal and extension URLs keep their separate
 navigation rules.
 
+If an HTTP(S) destination fails to load, an error page keeps that destination
+in Open Location. Reload retries the failed address, including after a redirect.
+
 Both palettes use frosted Liquid Glass on the supported macOS versions. A slim scrollbar has a dedicated gutter beside the results.
 The window shell and capsule-shaped tabs share the glass finish, with a stronger
 selected tab and subdued inactive tabs. Their sizing, spacing, and hit targets stay the same.

@@ -795,10 +795,40 @@ void *broder_test_resume_web(void *download) {
     return (__bridge_retained void *)web;
 }
 
-void *broder_test_private_server_start(int *port) {
+// This proxy trusts only the ephemeral loopback TLS fixture. It forwards every
+// navigation callback to the real browser delegate without changing system trust.
+@interface BroderTestTLSDelegate : NSObject <WKNavigationDelegate>
+@property(strong) id<WKNavigationDelegate> next;
+@property NSInteger port;
+@end
+@implementation BroderTestTLSDelegate
+- (BOOL)respondsToSelector:(SEL)selector {
+    return [super respondsToSelector:selector] || [self.next respondsToSelector:selector];
+}
+- (id)forwardingTargetForSelector:(SEL)selector { return self.next; }
+- (void)webView:(WKWebView *)web didReceiveAuthenticationChallenge:(NSURLAuthenticationChallenge *)challenge completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential *))completion {
+    NSURLProtectionSpace *space = challenge.protectionSpace;
+    if ([space.authenticationMethod isEqual:NSURLAuthenticationMethodServerTrust]
+        && space.port == self.port && ([@[@"localhost", @"127.0.0.1"] containsObject:space.host])) {
+        completion(NSURLSessionAuthChallengeUseCredential, [NSURLCredential credentialForTrust:space.serverTrust]);
+    } else {
+        completion(NSURLSessionAuthChallengePerformDefaultHandling, nil);
+    }
+}
+@end
+void *broder_test_tls_delegate(void *value, int port) {
+    WKWebView *web = (__bridge WKWebView *)value;
+    BroderTestTLSDelegate *delegate = [BroderTestTLSDelegate new];
+    delegate.next = web.navigationDelegate;
+    delegate.port = port;
+    web.navigationDelegate = delegate;
+    return (__bridge_retained void *)delegate;
+}
+
+static void *startBrowserServer(int *port, BOOL tls) {
     NSTask *task = [NSTask new];
     task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/python3"];
-    task.arguments = @[@"test/fixtures/browser-server.py"];
+    task.arguments = tls ? @[@"test/fixtures/browser-server.py", @"--tls"] : @[@"test/fixtures/browser-server.py"];
     NSPipe *output = [NSPipe pipe];
     task.standardOutput = output;
     NSError *error = nil;
@@ -808,6 +838,8 @@ void *broder_test_private_server_start(int *port) {
     if (*port <= 0) { if (task.running) [task terminate]; [task waitUntilExit]; return NULL; }
     return (__bridge_retained void *)task;
 }
+void *broder_test_private_server_start(int *port) { return startBrowserServer(port, NO); }
+void *broder_test_https_server_start(int *port) { return startBrowserServer(port, YES); }
 void broder_test_private_server_stop(void *value) {
     NSTask *task = (__bridge_transfer NSTask *)value;
     if (task.running) [task terminate];

@@ -2899,9 +2899,10 @@ fn didCommit(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
     if (found.tab.navigation_recorded or navigation != found.tab.navigation) return;
     commitVisit(found.window, found.tab) catch |e| report(e);
 }
-fn didFailNavigation(_: Id, _: o.Sel, web: Id, navigation: Id, _: Id) callconv(.c) void {
+fn didFailNavigation(_: Id, _: o.Sel, web: Id, navigation: Id, failure: Id) callconv(.c) void {
     const found = forWeb(web) orelse return;
     if (navigation != found.tab.navigation) return;
+    if (found.tab.kind == .web and web_host.showFailure(web, failure)) return;
     found.tab.navigation_pending = false;
     found.tab.navigation_source = null;
     updateMetadata(found.window, found.tab) catch |e| report(e);
@@ -3004,18 +3005,21 @@ fn updateMetadata(w: *Window, tab: *Tab) !void {
     const title_changed = o.text(title).len > 0 and !eq(tab.title, title);
     if (!url_changed and !title_changed) return;
     const next_title = if (title_changed) title else tab.title;
+    // URL KVO can arrive before didStart marks a new load pending. Only the
+    // committed document may update an existing visit during that interval.
+    const update_visit = !tab.navigation_pending and eq(url, send(tab.web, "_committedURL", Id, .{}));
     // Commit tab and history together before updating the cached state. A failed
     // write must remain eligible for the next callback, even if values repeat.
     const db = w.store.db;
     try db.exec("BEGIN IMMEDIATE");
     errdefer db.exec("ROLLBACK") catch {};
     try db.execute("UPDATE tabs SET url=?,title=? WHERE id=?", &.{ value(text), value(next_title), value(tab.id) });
-    if (!tab.navigation_pending) if (tab.visit) |id| {
+    if (update_visit) if (tab.visit) |id| {
         try db.execute("UPDATE visits SET title=? WHERE id=? AND title IS NOT ?", &.{ value(next_title), .{ .integer = id }, value(next_title) });
         if (url_changed) try db.execute("UPDATE visits SET url=? WHERE id=? AND url IS NOT ?", &.{ value(text), .{ .integer = id }, value(text) });
     };
     try db.exec("COMMIT");
-    if (!tab.navigation_pending and tab.visit != null) notifyInternal(.history, db);
+    if (update_visit and tab.visit != null) notifyInternal(.history, db);
     if (url_changed) {
         tab.icon_generation += 1;
         o.release(tab.icon_candidates);
@@ -5752,6 +5756,143 @@ test "OAuth HTTP and JavaScript redirects reach local callbacks" {
             try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
         }
     }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn broder_test_https_server_start(*c_int) Id;
+extern "c" fn broder_test_tls_delegate(Id, c_int) Id;
+
+test "OAuth 303 redirects from a loaded provider page reach IPv4 callbacks" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    var tls_port: c_int = 0;
+    const tls_server = broder_test_https_server_start(&tls_port);
+    try std.testing.expect(tls_server != null);
+    defer broder_test_private_server_stop(tls_server);
+    var callback_port: c_int = 0;
+    const callbacks = broder_test_private_server_start(&callback_port);
+    try std.testing.expect(callbacks != null);
+    defer broder_test_private_server_stop(callbacks);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer closeWindow(w);
+        const tab = w.selected().?;
+        const tls_delegate = broder_test_tls_delegate(tab.web, tls_port);
+        defer {
+            send(tab.web, "setNavigationDelegate:", void, .{delegate});
+            o.release(tls_delegate);
+        }
+        for ([_][]const u8{ "http", "https" }) |scheme| {
+            const source_port = if (std.mem.eql(u8, scheme, "https")) tls_port else port;
+            for ([_][]const u8{ "GET", "POST" }) |method| {
+                var buffer: [1024]u8 = undefined;
+                try load(w, tab, a.url(try std.fmt.bufPrint(&buffer, "{s}://localhost:{d}/oauth/provider", .{ scheme, source_port })));
+                try waitForPath(tab.web, "/oauth/provider");
+                const redirect = a.url(try std.fmt.bufPrint(&buffer, "{s}://localhost:{d}/oauth/http?status=303&target=http%3A%2F%2F127.0.0.1%3A{d}%2Fcallback%3Fstate%3Dabc%26iss%3Dhttps%253A%252F%252Fadex.page%26code%3Dfixture%252Btoken%252F%253D", .{ scheme, source_port, callback_port }));
+                const request = send(o.cls("NSMutableURLRequest"), "requestWithURL:", Id, .{redirect});
+                send(request, "setHTTPMethod:", void, .{str(method)});
+                if (std.mem.eql(u8, method, "POST")) send(request, "setHTTPBody:", void, .{send(str("login=fixture"), "dataUsingEncoding:", Id, .{@as(usize, 4)})});
+                _ = send(tab.web, "loadRequest:", Id, .{request});
+                try waitForPath(tab.web, "/callback");
+                try testWaitScript(tab.web, "document.title === 'Loopback callback'");
+                const expected = try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/callback?state=abc&iss=https%3A%2F%2Fadex.page&code=fixture%2Btoken%2F%3D", .{callback_port});
+                try std.testing.expectEqualStrings(expected, a.absolute(send(tab.web, "URL", Id, .{})));
+                try std.testing.expectEqualStrings(expected, o.text(tab.url));
+                try w.presentPalette(true);
+                try std.testing.expectEqualStrings(expected, ui.native.textField(w.input).text());
+                w.dismissPalette();
+            }
+        }
+    }
+    var buffer: [128]u8 = undefined;
+    const data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/oauth/received", .{callback_port}))});
+    const received = send(o.cls("NSJSONSerialization"), "JSONObjectWithData:options:error:", Id, .{ data, @as(usize, 0), @as(Id, null) });
+    try std.testing.expectEqual(@as(usize, 8), send(received, "count", usize, .{}));
+    for (0..send(received, "count", usize, .{})) |i| {
+        try std.testing.expectEqualStrings("GET", o.text(send(send(received, "objectAtIndex:", Id, .{i}), "objectForKey:", Id, .{str("method")})));
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "OAuth 303 redirects keep the callback destination when its connection fails" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    var unavailable_port: c_int = 0;
+    const unavailable = broder_test_private_server_start(&unavailable_port);
+    try std.testing.expect(unavailable != null);
+    broder_test_private_server_stop(unavailable);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer closeWindow(w);
+        const tab = w.selected().?;
+        for ([_][]const u8{ "disconnect", "refused", "retry" }) |response| {
+            var buffer: [1024]u8 = undefined;
+            _ = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/oauth/retry?enabled=0", .{port}))});
+            try load(w, tab, a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/oauth/provider", .{port})));
+            try waitForPath(tab.web, "/oauth/provider");
+            const provider_visit = tab.visit.?;
+            const callback_port = if (std.mem.eql(u8, response, "refused")) unavailable_port else port;
+            const redirect = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/oauth/http?status=303&target=http%3A%2F%2F127.0.0.1%3A{d}%2Fcallback%3Fstate%3Dabc%26iss%3Dhttps%253A%252F%252Fadex.page%26code%3Dfixture%26response%3D{s}", .{ port, callback_port, response }));
+            _ = send(tab.web, "loadRequest:", Id, .{send(o.cls("NSURLRequest"), "requestWithURL:", Id, .{redirect})});
+            try testWaitScript(tab.web, "document.title === 'Unable to open this page' && document.readyState === 'complete'");
+            const expected = try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/callback?state=abc&iss=https%3A%2F%2Fadex.page&code=fixture&response={s}", .{ callback_port, response });
+            try std.testing.expectEqualStrings(expected, a.absolute(send(tab.web, "URL", Id, .{})));
+            try std.testing.expectEqualStrings(expected, o.text(tab.url));
+            try w.presentPalette(true);
+            try std.testing.expectEqualStrings(expected, ui.native.textField(w.input).text());
+            w.dismissPalette();
+            try std.testing.expect(!tab.navigation_pending);
+            try std.testing.expectEqualStrings(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/oauth/provider", .{port}), o.text(try w.store.db.string("SELECT url FROM visits WHERE id=?", &.{.{ .integer = provider_visit }})));
+            if (std.mem.eql(u8, response, "retry")) {
+                _ = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/oauth/retry?enabled=1", .{port}))});
+                try perform(w, .reload);
+                try testWaitScript(tab.web, "document.title === 'Loopback callback'");
+                try std.testing.expectEqualStrings("/callback", o.text(send(send(tab.web, "URL", Id, .{}), "path", Id, .{})));
+                try std.testing.expectEqualStrings("state=abc&iss=https%3A%2F%2Fadex.page&code=fixture&response=retry", o.text(send(send(tab.web, "URL", Id, .{}), "query", Id, .{})));
+            }
+        }
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "OAuth failure pages preserve error addresses without replacing canceled navigation" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, a.url("about:blank"));
+    const tab = w.selected().?;
+    try waitForPath(tab.web, "");
+    try std.testing.expect(!web_host.showFailure(tab.web, null));
+    const missing_url = send(o.cls("NSError"), "errorWithDomain:code:userInfo:", Id, .{ str("NSURLErrorDomain"), @as(isize, -1004), @as(Id, null) });
+    try std.testing.expect(!web_host.showFailure(tab.web, missing_url));
+    const info = j.object();
+    j.set(info, "NSErrorFailingURLStringKey", str("http://127.0.0.1:4455/callback?state=abc&iss=https%3A%2F%2Fadex.page&code=fixture"));
+    j.set(info, "NSLocalizedDescription", str("Connection failed <script>window.injected=true</script> & closed."));
+    for ([_]struct { domain: []const u8, code: isize }{
+        .{ .domain = "NSURLErrorDomain", .code = -999 },
+        .{ .domain = "WebKitErrorDomain", .code = 102 },
+    }) |ignored| {
+        const failure = send(o.cls("NSError"), "errorWithDomain:code:userInfo:", Id, .{ str(ignored.domain), ignored.code, info });
+        try std.testing.expect(!web_host.showFailure(tab.web, failure));
+    }
+    const failure = send(o.cls("NSError"), "errorWithDomain:code:userInfo:", Id, .{ str("NSURLErrorDomain"), @as(isize, -1004), info });
+    try std.testing.expect(web_host.showFailure(tab.web, failure));
+    try testWaitScript(tab.web, "document.title === 'Unable to open this page' && document.readyState === 'complete'");
+    try std.testing.expectEqualStrings("http://127.0.0.1:4455/callback?state=abc&iss=https%3A%2F%2Fadex.page&code=fixture", o.text(tab.url));
+    try testWaitScript(tab.web, "!window.injected && !document.querySelector('script') && document.querySelector('p').textContent === 'Connection failed <script>window.injected=true</script> & closed.'");
     try std.testing.expect(broder_test_desktop_isolated());
 }
 
