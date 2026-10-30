@@ -27,6 +27,7 @@ pub fn register() void {
     registered = true;
     const strip = o.cls("BroderTabStrip");
     inline for (.{
+        .{ "mouseDown:", &backgroundMouseDown, "v@:@" },
         .{ "sourceTab:", &sourceTab, "@@:@" },
         .{ "operation:", &operation, "Q@:@" },
         .{ "draggingEntered:", &updated, "Q@:@" },
@@ -187,6 +188,12 @@ fn drop(strip: Id, selector: o.Sel, sender: Id) callconv(.c) bool {
     }
     clear(strip, selector);
     return result;
+}
+
+fn backgroundMouseDown(strip: Id, _: o.Sel, event: Id) callconv(.c) void {
+    if (send(strip, "vertical", bool, .{})) {
+        send(send(strip, "window", Id, .{}), "performWindowDragWithEvent:", void, .{event});
+    } else o.superVoid(strip, "NSView", "mouseDown:", event);
 }
 
 fn mouseDown(button: Id, _: o.Sel, event: Id) callconv(.c) void {
