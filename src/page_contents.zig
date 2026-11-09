@@ -1,0 +1,266 @@
+//! Favicon, title/address, loading and audio indicators shared by page surfaces.
+//! The host owns its background, selection, hover, close and drag behavior.
+const std = @import("std");
+const ui = @import("ui.zig");
+const o = @import("objc.zig");
+const n = @import("ui_native.zig");
+const motion = @import("tab_animation.zig");
+extern "c" fn CGPathCreateWithEllipseInRect(o.Rect, ?*const anyopaque) o.Id;
+extern "c" fn CGPathRelease(o.Id) void;
+extern "c" fn CGPathRetain(o.Id) o.Id;
+
+pub const glyph_size: f64 = 24;
+pub const icon_size: f64 = 16;
+pub const loading_icon_size: f64 = 12;
+pub const spinner_diameter: f64 = 18;
+pub const spinner_stroke: f64 = 1.5;
+pub const spinner_gap: f64 = 1;
+pub const loading_scale = loading_icon_size / icon_size;
+// Express the spinner's inner clearance in the unscaled 16-point image space.
+pub const loading_clip_diameter = (spinner_diameter - spinner_stroke - spinner_gap * 2) / loading_scale;
+const leading: f64 = 8;
+const title_x: f64 = 36;
+
+fn iconClipPath(loading: bool) o.Id {
+    const diameter = if (loading) loading_clip_diameter else glyph_size;
+    const inset_ = (icon_size - diameter) / 2;
+    return CGPathCreateWithEllipseInRect(o.rect(inset_, inset_, diameter, diameter), null);
+}
+
+pub const Contents = struct {
+    root: ui.View, // Borrowed host; the contents never style or replace it.
+    icon: o.Id, // Owned by glyph's layer, with a fixed center and anchor.
+    picture: o.Id,
+    icon_clip: o.Id,
+    glyph: ui.View,
+    audio: ui.View,
+    audio_icon: ui.Image,
+    playing_audio: bool = false,
+    popup_button: ?ui.Button = null,
+    popup_icon: ?ui.Image = null,
+    popup_decoration: ?ui.View = null,
+    popup_hover: ?ui.View = null,
+    popup_blocked: bool = false,
+    popup_notice: bool = false,
+    loading_ring: o.Id,
+    title_mask: o.Id,
+    loading: bool = false,
+    laid_out: bool = false,
+    title: ui.Label,
+    image: o.Id = null, // Borrowed from picture.contents.
+    pub fn init(parent: ui.View, symbol: []const u8) Contents {
+        const audio = ui.native.view(n.view("BroderDecoration", o.rect(210, 7, 16, 16)));
+        n.add(ui.native.id(parent), ui.native.id(audio));
+        o.release(ui.native.id(audio));
+        const audio_icon = ui.image(audio, .{ .symbol = "speaker.wave.2.fill", .point_size = 13, .frame = o.rect(0, 0, 16, 16) });
+        audio.setHidden(true);
+        const glyph = ui.native.view(n.view("BroderDecoration", o.rect(leading, 3, glyph_size, glyph_size)));
+        n.add(ui.native.id(parent), ui.native.id(glyph));
+        o.release(ui.native.id(glyph));
+        o.send(ui.native.id(glyph), "setWantsLayer:", void, .{true});
+        const icon = o.new("CALayer");
+        o.send(icon, "setBounds:", void, .{o.rect(0, 0, icon_size, icon_size)});
+        o.send(icon, "setAnchorPoint:", void, .{o.Point{ .x = 0.5, .y = 0.5 }});
+        o.send(icon, "setPosition:", void, .{o.Point{ .x = glyph_size / 2, .y = glyph_size / 2 }});
+        o.send(o.send(ui.native.id(glyph), "layer", o.Id, .{}), "addSublayer:", void, .{icon});
+        o.release(icon);
+        const picture = o.new("CALayer");
+        o.send(picture, "setFrame:", void, .{o.rect(0, 0, icon_size, icon_size)});
+        o.send(picture, "setContentsGravity:", void, .{o.string("resizeAspect")});
+        o.send(icon, "addSublayer:", void, .{picture});
+        o.release(picture);
+        const icon_clip = o.new("CAShapeLayer");
+        o.send(icon_clip, "setFrame:", void, .{o.rect(0, 0, icon_size, icon_size)});
+        const full_icon = iconClipPath(false);
+        defer CGPathRelease(full_icon);
+        o.send(icon_clip, "setPath:", void, .{full_icon});
+        o.send(icon_clip, "setFillColor:", void, .{o.send(n.color("blackColor"), "CGColor", o.Id, .{})});
+        o.send(icon, "setMask:", void, .{icon_clip});
+        o.release(icon_clip);
+        const ring = o.new("CAShapeLayer");
+        const spinner_box = spinner_diameter + 2;
+        const spinner_inset = (glyph_size - spinner_box) / 2;
+        o.send(ring, "setFrame:", void, .{o.rect(spinner_inset, spinner_inset, spinner_box, spinner_box)});
+        const path = CGPathCreateWithEllipseInRect(o.rect(1, 1, spinner_diameter, spinner_diameter), null);
+        defer CGPathRelease(path);
+        o.send(ring, "setPath:", void, .{path});
+        o.send(ring, "setFillColor:", void, .{@as(o.Id, null)});
+        o.send(ring, "setLineWidth:", void, .{spinner_stroke});
+        o.send(ring, "setLineCap:", void, .{o.string("round")});
+        o.send(ring, "setStrokeEnd:", void, .{@as(f64, 0.72)});
+        o.send(ring, "setOpacity:", void, .{@as(f32, 0)});
+        o.send(o.send(ui.native.id(glyph), "layer", o.Id, .{}), "addSublayer:", void, .{ring});
+        o.release(ring);
+        const title = ui.label(parent, .{ .frame = o.rect(title_x, 6, 188, 18), .font_size = 13 });
+        o.send(ui.native.id(title), "setWantsLayer:", void, .{true});
+        const title_mask = o.new("CAGradientLayer");
+        o.send(title_mask, "setAnchorPoint:", void, .{o.Point{}});
+        o.send(title_mask, "setStartPoint:", void, .{o.Point{ .x = 0, .y = 0.5 }});
+        o.send(title_mask, "setEndPoint:", void, .{o.Point{ .x = 1, .y = 0.5 }});
+        const solid = o.send(n.color("blackColor"), "CGColor", o.Id, .{});
+        const clear = o.send(n.color("clearColor"), "CGColor", o.Id, .{});
+        const colors = [_]o.Id{ solid, solid, clear };
+        const stops = [_]o.Id{ motion.number(0), motion.number(0.85), motion.number(1) };
+        o.send(title_mask, "setColors:", void, .{o.send(o.cls("NSArray"), "arrayWithObjects:count:", o.Id, .{ &colors, @as(usize, colors.len) })});
+        o.send(title_mask, "setLocations:", void, .{o.send(o.cls("NSArray"), "arrayWithObjects:count:", o.Id, .{ &stops, @as(usize, stops.len) })});
+        // Retain via the label's layer, with the feather beyond the final text.
+        o.send(o.send(ui.native.id(title), "layer", o.Id, .{}), "setMask:", void, .{title_mask});
+        o.release(title_mask);
+        var contents = Contents{ .root = parent, .icon = icon, .picture = picture, .icon_clip = icon_clip, .glyph = glyph, .audio = audio, .audio_icon = audio_icon, .loading_ring = ring, .title_mask = title_mask, .title = title };
+        contents.setPicture(null, symbol);
+        contents.setAppearance(n.color("labelColor"), n.color("systemBlueColor"), 0);
+        return contents;
+    }
+    pub fn configurePopupAction(self: *Contents, scope: *ui.Scope, parent: ui.View, context: anytype, comptime callback: anytype) void {
+        const button = ui.native.button(scope, parent, "BroderUIHoverButton", .{ .frame = o.rect(200, 0, 28, 30), .accessibility_label = "Open Blocked Pop-up", .tooltip = "Open Blocked Pop-up", .on_click = ui.onClick(context, callback) });
+        const hover = ui.native.view(n.view("BroderDecoration", o.rect(0, 3, 24, 24)));
+        n.add(ui.native.id(button), ui.native.id(hover));
+        o.release(ui.native.id(hover));
+        n.background(ui.native.id(hover), n.alpha(n.color("labelColor"), 0.12), 5);
+        hover.setHidden(true);
+        o.send(ui.native.id(button), "setHoverBackground:", void, .{ui.native.id(hover)});
+        self.popup_hover = hover;
+        const decoration = ui.native.view(n.view("BroderDecoration", o.rect(0, 0, 28, 30)));
+        n.add(ui.native.id(button), ui.native.id(decoration));
+        o.release(ui.native.id(decoration));
+        self.popup_decoration = decoration;
+        self.popup_icon = ui.image(decoration, .{ .symbol = "macwindow.on.rectangle", .point_size = 14, .frame = o.rect(6, 7, 16, 16) });
+        // Fill the same 16-point image box as the favicon; SF Symbols' natural
+        // image size otherwise leaves this action noticeably smaller.
+        o.send(ui.native.id(self.popup_icon.?), "setImageScaling:", void, .{@as(usize, 3)});
+        button.view().setHidden(true);
+        self.popup_button = button;
+    }
+    pub fn setPopupBlocked(self: *Contents, blocked: bool, notice: bool) void {
+        if (self.popup_blocked == blocked and self.popup_notice == notice) return;
+        self.popup_blocked = blocked;
+        self.popup_notice = notice;
+        if (self.popup_button) |button| button.view().setHidden(!blocked);
+        self.layout(self.root.frame().size.width);
+    }
+    fn setPicture(self: *Contents, image: o.Id, symbol: []const u8) void {
+        o.send(o.cls("CATransaction"), "begin", void, .{});
+        defer o.send(o.cls("CATransaction"), "commit", void, .{});
+        o.send(o.cls("CATransaction"), "setDisableActions:", void, .{true});
+        o.send(self.picture, "setContents:", void, .{image});
+        o.send(self.picture, "setBackgroundColor:", void, .{@as(o.Id, null)});
+        if (image != null) {
+            o.send(self.picture, "setMask:", void, .{@as(o.Id, null)});
+        } else {
+            const template = o.send(o.cls("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:", o.Id, .{ o.string(symbol), @as(o.Id, null) });
+            const mask = o.new("CALayer");
+            o.send(mask, "setFrame:", void, .{o.rect(0, 0, icon_size, icon_size)});
+            o.send(mask, "setContentsGravity:", void, .{o.string("resizeAspect")});
+            o.send(mask, "setContentsScale:", void, .{o.send(self.picture, "contentsScale", f64, .{})});
+            o.send(mask, "setContents:", void, .{template});
+            o.send(self.picture, "setMask:", void, .{mask});
+            o.release(mask);
+            o.send(self.picture, "setBackgroundColor:", void, .{o.send(o.send(ui.native.id(self.title), "textColor", o.Id, .{}), "CGColor", o.Id, .{})});
+        }
+        self.image = image;
+    }
+
+    pub fn setAppearance(self: *Contents, foreground: o.Id, accent: o.Id, weight: f64) void {
+        o.send(ui.native.id(self.title), "setTextColor:", void, .{foreground});
+        o.send(ui.native.id(self.audio_icon), "setContentTintColor:", void, .{foreground});
+        if (self.popup_icon) |icon| o.send(ui.native.id(icon), "setContentTintColor:", void, .{foreground});
+        if (self.popup_hover) |hover| n.background(ui.native.id(hover), n.alpha(foreground, 0.12), 5);
+        o.send(self.loading_ring, "setStrokeColor:", void, .{o.send(accent, "CGColor", o.Id, .{})});
+        if (self.image == null) o.send(self.picture, "setBackgroundColor:", void, .{o.send(foreground, "CGColor", o.Id, .{})});
+        o.send(ui.native.id(self.title), "setFont:", void, .{o.send(o.cls("NSFont"), "systemFontOfSize:weight:", o.Id, .{ @as(f64, 13), weight })});
+    }
+    pub fn layout(self: *Contents, width: f64) void {
+        o.send(o.cls("CATransaction"), "begin", void, .{});
+        defer o.send(o.cls("CATransaction"), "commit", void, .{});
+        o.send(o.cls("CATransaction"), "setDisableActions:", void, .{true});
+        self.laid_out = true;
+        const backing_scale = @max(1, o.send(o.send(ui.native.id(self.glyph), "window", o.Id, .{}), "backingScaleFactor", f64, .{}));
+        o.send(self.picture, "setContentsScale:", void, .{backing_scale});
+        o.send(self.icon_clip, "setContentsScale:", void, .{backing_scale});
+        o.send(self.loading_ring, "setContentsScale:", void, .{backing_scale});
+        const template = o.send(self.picture, "mask", o.Id, .{});
+        if (template != null) o.send(template, "setContentsScale:", void, .{backing_scale});
+        const compact = width < 56;
+        const paired = compact and (self.playing_audio or self.popup_blocked);
+        const slot = @min(glyph_size, @max(0, if (paired) (width - 6) / 2 else width - 4));
+        const glyph_x = if (paired) @min(2, width / 4) else if (compact) (width - slot) / 2 else leading;
+        self.glyph.setFrame(o.rect(glyph_x, (30 - slot) / 2, slot, slot));
+        o.send(ui.native.id(self.glyph), "setBounds:", void, .{o.rect(0, 0, glyph_size, glyph_size)});
+        const audio_size = @min(16, @max(0, if (compact) (width - 6) / 2 else 16));
+        self.audio.setFrame(o.rect(@max(0, width - (if (compact) @min(2, width / 4) else @as(f64, 8)) - audio_size - (if (self.popup_blocked and !compact) glyph_size + leading else 0)), (30 - audio_size) / 2, audio_size, audio_size));
+        self.audio_icon.view().setFrame(o.rect(0, 0, audio_size, audio_size));
+        self.audio.setHidden(!self.playing_audio or (compact and self.popup_blocked));
+        if (self.popup_button) |button| {
+            const slot_width = if (compact) width / 2 else glyph_size;
+            const inset = if (compact) @as(f64, 0) else leading;
+            button.view().setFrame(o.rect(@max(0, width - inset - slot_width), 0, slot_width, 30));
+            if (self.popup_hover) |hover| hover.setFrame(o.rect(0, 3, slot_width, 24));
+            if (self.popup_decoration) |decoration| decoration.setFrame(o.rect(0, 0, slot_width, 30));
+            if (self.popup_icon) |icon| {
+                const size = @min(16, @max(0, slot_width - 2));
+                icon.view().setFrame(o.rect((slot_width - size) / 2, (30 - size) / 2, size, size));
+            }
+        }
+        self.title.view().setFrame(o.rect(title_x, 6, @max(0, width - title_x - (if (self.playing_audio) @as(f64, 32) else 10) - (if (self.popup_blocked) glyph_size + leading else 0)), 18));
+        self.title.view().setHidden(compact);
+        o.send(self.title_mask, "setFrame:", void, .{o.rect(0, 0, self.title.view().frame().size.width + 40, 18)});
+    }
+
+    fn updateAccessibilityValue(self: *Contents) void {
+        const value = if (self.loading and self.playing_audio) "Loading, Playing audio" else if (self.loading) "Loading" else if (self.playing_audio) "Playing audio" else "";
+        o.send(ui.native.id(self.root), "setAccessibilityValue:", void, .{o.string(value)});
+    }
+
+    pub fn setPlayingAudio(self: *Contents, playing: bool) void {
+        if (self.playing_audio == playing) return;
+        self.playing_audio = playing;
+        self.updateAccessibilityValue();
+        self.layout(self.root.frame().size.width);
+    }
+
+    pub fn setLoading(self: *Contents, loading: bool) void {
+        if (self.loading == loading) return;
+        self.loading = loading;
+        o.send(o.cls("CATransaction"), "begin", void, .{});
+        defer o.send(o.cls("CATransaction"), "commit", void, .{});
+        o.send(o.cls("CATransaction"), "setDisableActions:", void, .{true});
+        self.updateAccessibilityValue();
+        const previous_clip = CGPathRetain(o.send(self.icon_clip, "path", o.Id, .{}));
+        defer CGPathRelease(previous_clip);
+        const path = iconClipPath(loading);
+        defer CGPathRelease(path);
+        o.send(self.icon_clip, "removeAllAnimations", void, .{});
+        o.send(self.icon_clip, "setPath:", void, .{path});
+        o.send(self.icon, "setValue:forKeyPath:", void, .{ motion.number(if (loading) loading_scale else 1), o.string("transform.scale") });
+        o.send(self.icon, "removeAnimationForKey:", void, .{o.string("broder.favicon-pop")});
+        o.send(self.loading_ring, "setOpacity:", void, .{@as(f32, if (loading) 1 else 0)});
+        o.send(self.loading_ring, "removeAllAnimations", void, .{});
+        if (!motion.enabled()) return;
+        if (loading) {
+            const spin = o.send(o.cls("CABasicAnimation"), "animationWithKeyPath:", o.Id, .{o.string("transform.rotation.z")});
+            o.send(spin, "setFromValue:", void, .{motion.number(0)});
+            o.send(spin, "setToValue:", void, .{motion.number(std.math.pi * 2)});
+            o.send(spin, "setDuration:", void, .{@as(f64, 0.9)});
+            o.send(spin, "setRepeatCount:", void, .{std.math.inf(f32)});
+            o.send(self.loading_ring, "addAnimation:forKey:", void, .{ spin, o.string("broder.loading-spin") });
+        } else {
+            // Keep the clearance mask and loading size until the stroke is gone.
+            const fade = 0.06;
+            motion.scalar(self.loading_ring, "opacity", "broder.loading-fade", 1, 0, fade, 0);
+            _ = motion.basic(self.icon_clip, "path", "broder.favicon-unclip", previous_clip, path, 0.14, fade);
+            motion.pop(self.icon, loading_scale, fade);
+        }
+    }
+    pub fn update(self: *Contents, page_title: []const u8, image: o.Id, symbol: []const u8) void {
+        const title = if (self.popup_notice) "Pop-up Window Blocked" else page_title;
+        if (!std.mem.eql(u8, self.title.text(), title)) {
+            self.title.setText(title);
+            o.send(ui.native.id(self.root), "setAccessibilityLabel:", void, .{o.string(title)});
+            o.send(ui.native.id(self.root), "setToolTip:", void, .{o.string(title)});
+        }
+        if (self.image != image) {
+            self.setPicture(image, symbol);
+            if (image != null and !self.loading and self.laid_out and motion.enabled() and o.send(self.icon, "animationForKey:", o.Id, .{o.string("broder.favicon-pop")}) == null) motion.pop(self.icon, loading_scale, 0);
+        }
+    }
+};

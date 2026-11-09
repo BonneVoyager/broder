@@ -77,6 +77,7 @@ static BOOL BRSidebarAvailable(void) {
 @property(copy) NSString *identifier;
 @property(weak) BREManager *manager;
 @property(weak) NSWindow *native;
+@property BOOL popup;
 @property(strong) NSArray<BRETab *> *tabs;
 @property(weak) BRETab *active;
 @end
@@ -234,6 +235,7 @@ static BOOL BRSidebarAvailable(void) {
 - (void)goForwardForWebExtensionContext:(WKWebExtensionContext *)context completionHandler:(void (^)(NSError *))completion { completion(BRError(@"Extension-driven forward navigation is not supported.")); }
 @end
 @implementation BREWindow
+- (WKWebExtensionWindowType)windowTypeForWebExtensionContext:(WKWebExtensionContext *)context { return self.popup ? WKWebExtensionWindowTypePopup : WKWebExtensionWindowTypeNormal; }
 - (NSArray<id<WKWebExtensionTab>> *)tabsForWebExtensionContext:(WKWebExtensionContext *)context { return self.tabs ?: @[]; }
 - (id<WKWebExtensionTab>)activeTabForWebExtensionContext:(WKWebExtensionContext *)context { return self.active; }
 - (BOOL)isPrivateForWebExtensionContext:(WKWebExtensionContext *)context { return NO; }
@@ -735,6 +737,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
 - (id<WKWebExtensionWindow>)webExtensionController:(WKWebExtensionController *)controller focusedWindowForExtensionContext:(WKWebExtensionContext *)context { return self.focused; }
 - (void)webExtensionController:(WKWebExtensionController *)controller openNewTabUsingConfiguration:(WKWebExtensionTabConfiguration *)configuration forExtensionContext:(WKWebExtensionContext *)context completionHandler:(void (^)(id<WKWebExtensionTab>,NSError *))completion {
     BREWindow *window=[configuration.window isKindOfClass:BREWindow.class] ? (BREWindow *)configuration.window : self.focused ?: self.orderedWindows.firstObject;
+    if (window.popup) { completion(nil,BRError(@"Popup windows cannot contain additional tabs.")); return; }
     NSURL *url=configuration.url ?: [NSURL URLWithString:@"about:blank"];
     if (!window || self.windows[window.identifier]!=window || !BRWebsite(url) || configuration.shouldBePinned || configuration.shouldBeMuted) { completion(nil,BRError(@"Requested tab configuration is unsupported.")); return; }
     WKWebView *web=(__bridge WKWebView *)self.navigate(configuration.shouldBeActive ? 1 : 6,(__bridge void *)window.native,NULL,(__bridge void *)url);
@@ -874,6 +877,7 @@ void broder_extensions_sync(void *pointer, void *snapshot) {
     for (id record in (__bridge NSArray *)snapshot) {
         if (![record isKindOfClass:NSDictionary.class] || ![record[@"id"] isKindOfClass:NSString.class] || ![record[@"native"] isKindOfClass:NSWindow.class] || ![record[@"tabs"] isKindOfClass:NSArray.class] || windows[record[@"id"]]) continue;
         BREWindow *window=oldWindows[record[@"id"]] ?: [BREWindow new]; window.identifier=record[@"id"]; window.manager=manager; window.native=record[@"native"];
+        window.popup=[record[@"popup"] boolValue];
         NSMutableArray *children=[NSMutableArray new];
         for (id child in record[@"tabs"]) {
             if (![child isKindOfClass:NSDictionary.class] || ![child[@"id"] isKindOfClass:NSString.class] || ![child[@"url"] isKindOfClass:NSString.class] || tabs[child[@"id"]]) continue;

@@ -49,6 +49,9 @@ pub fn configure(config: o.Id, website_data: o.Id, blocker: ?*adblock.Blocker) v
     o.send(config, "_setMediaCaptureEnabled:", void, .{true});
     if (website_data != null) o.send(config, "setWebsiteDataStore:", void, .{website_data});
     const preferences = o.send(config, "preferences", o.Id, .{});
+    // Capture unsolicited requests in our UI delegate so the source tab can
+    // offer an explicit open action. The delegate blocks before allocating UI.
+    o.send(preferences, "setJavaScriptCanOpenWindowsAutomatically:", void, .{true});
     o.send(preferences, "setElementFullscreenEnabled:", void, .{true});
     _ = inspector.configure(preferences);
     if (blocker) |b| b.apply(o.send(config, "userContentController", o.Id, .{}));

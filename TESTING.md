@@ -1,5 +1,42 @@
 # Testing without desktop interruptions
 
+Blocked popups display a four-second “Pop-up Window Blocked” notice in the
+source tab, followed by a persistent Open Blocked Pop-up button. Broder receives
+automatic window requests and rejects requests without WebKit's user-gesture
+indicator before creating any UI. One pending request is retained per document;
+opening it once uses its original request and related WebView configuration.
+Navigation and tab closure discard it. Hidden native tests cover real on-load
+blocking, the native button starting an attachment download, tab switching,
+repeat-open prevention, notice expiration, narrow-tab hit testing, moving the
+source tab between windows, and navigation cleanup in regular/private windows.
+
+Popup window regressions: `zig build test -Doptimize=debug -Dtest-filter=popup`
+exercises real WebKit `window.open()` classification, requested viewport size,
+compact layout under vertical tabs, named-window reuse, opener messaging,
+session storage inheritance, regular/private data-store identity, script close,
+reopening, and permanent single-page presentation. Popup commands, keyboard
+shortcuts, menus, links, file opens, drag targets and extension tab requests
+cannot add a second page or forward a tab action to another window. Store tests
+verify rejected insertions leave selection, source tabs and closed tabs intact.
+Popup header tests exercise the shared contents component with live favicon loading,
+pending-resource spinners, playback/pause/mute transitions and website URL
+changes. Header clicks, location/palette shortcuts, menu actions and direct
+palette calls cannot open an editor, including in restored blank popups.
+The popup container has no capsule background, border, rounded corners, glass
+or tab controls; normal tabs retain their own presentation around the contents.
+Geometry tests cover zero/negative
+coordinates, secondary displays, tiny and oversized windows, and default sizes.
+Adversarial coverage includes NaN, infinities, maximum finite floats, negative
+dimensions, overflowing feature strings, and work areas smaller than the UI
+minimum. Native tests verify the final frames and controls, stale/malformed
+saved-frame recovery, rejection of page-load popups in regular/private sessions,
+and permitted opens under WebKit's user-gesture indicator. Browser minimums are
+sized for Broder's chrome; the bounds policy follows WebCore's
+`LocalDOMWindow::adjustWindowRect`, not an asserted pixel-for-pixel Safari UI match.
+The profile migration test upgrades version 8 and verifies existing windows and
+closed-window records remain intact. These tests use hidden native windows;
+they do not claim a visible desktop interaction check.
+
 Tests require macOS 27 with its SDK and Zig 0.17.0. Run from the repository root:
 
 ```sh

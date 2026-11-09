@@ -158,10 +158,11 @@ measured behavior and unresolved probes. See the
 Broder uses the existing **`~/Library/Application Support/Broder/Broder.sqlite`**
 and WebKit's default persistent website data store. `BRODER_PROFILE_DIRECTORY`
 selects an alternate profile. The former `Broder Zig` development profile is
-left alone. Older schemas migrate to version 8, preserving existing history IDs and data.
+left alone. Older schemas migrate to version 9, preserving existing history IDs and data.
 Version 6 adds tab source tracking; version 7 adds recently closed window
 snapshots; version 8 adds visit origins, focus/blur events, and retained tab
-opening/closing timestamps.
+opening/closing timestamps. Version 9 preserves popup window presentation across
+restart and reopening a closed window.
 
 The palette reuses native rows and controls during filtering. SQLite filters
 history through a pure Zig Unicode matcher with SIMD fast paths; no FTS index
@@ -244,8 +245,36 @@ Website file inputs open a native macOS picker attached to their browser window,
 including multiple-file and folder uploads, with native file-type filters from
 the input's `accept` hints. Changing tabs or closing/navigating
 the page cancels an unfinished picker.
-Pages opened by `window.open()` can close their own tab with `window.close()`,
-including after moving to another window.
+Pages requesting a popup through `window.open()` open in a separate compact
+native window with a read-only address and no tab strip. Tabs and popups share
+the contents component for the favicon, address, loading indicator and playing
+audio icon. The popup displays these directly in its plain header; capsule,
+selection and hover styling belong to tabs. Popups have no command palette or URL editing: header clicks,
+Open Location (`⌘L`) and Command Palette (`⌘K`) cannot open an editor.
+WebKit distinguishes
+explicit `popup` and legacy feature requests from ordinary new tabs, including
+`noopener`, `noreferrer` and `popup=no`. Requested viewport size and screen
+position are honored within the display's available area; popups remain
+resizable and keep native window controls. All requested or restored popup
+frames are validated before reaching AppKit: invalid numbers use safe defaults,
+dimensions are bounded by a 240×160-point minimum viewport and the display's
+usable area, and the entire window stays clear of the menu bar and Dock. A
+display smaller than the UI minimum takes precedence. Off-screen saved frames
+are fitted to a connected display when restored. Website feature flags cannot
+hide the address/close controls or enter native fullscreen. New script-created
+windows require WebKit's user-gesture authorization; page-load scripts cannot
+open unsolicited windows. A blocked request briefly shows “Pop-up Window Blocked”
+in its source tab, then leaves an Open Blocked Pop-up icon. Clicking it opens the
+most recent blocked request once, including download requests. Navigating away
+or closing the source tab discards that request; switching or moving the tab
+preserves it. Named windows, `window.opener`,
+`postMessage` and script-driven closing retain their WebKit browsing context.
+Private popups share the opener's private session. Popup presentation and size
+survive restart and Reopen Last Closed Window. Popups remain single-page and
+tabless: New Tab (`⌘T`) and other tab-adding actions are disabled, without
+forwarding them to another window. Tab and file drops and extension requests
+cannot add a second page. Pages opened by `window.open()` can close their own tab or
+popup with `window.close()`, including after moving to another window.
 
 Use **File → Open File…** (`⌘O`) to open one or more local files in tabs.
 **Save Page As…** (`⌘S`) captures the current page as a self-contained

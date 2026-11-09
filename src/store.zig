@@ -72,10 +72,15 @@ pub const Store = struct {
         if (source == null) return error.TabNotFound;
         return self.insert(.web, url, select_tab, source);
     }
+    fn ensurePageCapacity(self: Store, added: usize) !void {
+        if (try self.db.scalar("SELECT popup FROM windows WHERE id=?", &.{obj(self.window)}) == 0) return;
+        if (added > 1 or try self.count() > 1 - added) return error.PopupWindowFull;
+    }
     fn insert(self: *Store, kind: Kind, url: o.Id, select_tab: bool, source: o.Id) !o.Id {
         const id = uuid();
         try self.db.exec("BEGIN IMMEDIATE");
         errdefer self.db.exec("ROLLBACK") catch {};
+        try self.ensurePageCapacity(1);
         const position = if (source != null) position: {
             if (try self.db.scalar("SELECT count(*) FROM tabs WHERE id=? AND window_id=?", &.{ obj(source), obj(self.window) }) == 0) return error.TabNotFound;
             // Keep repeated opens in creation order, including nested link tabs.
@@ -187,7 +192,7 @@ pub const Store = struct {
         if (try self.count() == 0) return false;
         try self.db.exec("BEGIN IMMEDIATE");
         errdefer self.db.exec("ROLLBACK") catch {};
-        try self.db.execute("INSERT INTO closed_windows(frame,selected_tab_id,closed_at) SELECT frame,selected_tab_id,? FROM windows WHERE id=?", &.{ .{ .real = now() }, obj(self.window) });
+        try self.db.execute("INSERT INTO closed_windows(frame,selected_tab_id,closed_at,popup) SELECT frame,selected_tab_id,?,popup FROM windows WHERE id=?", &.{ .{ .real = now() }, obj(self.window) });
         const sequence = try self.db.scalar("SELECT last_insert_rowid()", &.{});
         try self.db.execute(
             "INSERT INTO closed_window_tabs(window_sequence,id,position,kind,url,title,source_tab_id) SELECT ?,tabs.id,tabs.position,tabs.kind,tabs.url,tabs.title,tab_sources.source_tab_id FROM tabs LEFT JOIN tab_sources ON tab_sources.tab_id=tabs.id WHERE tabs.window_id=?",
@@ -207,7 +212,7 @@ pub const Store = struct {
         errdefer o.release(id);
         try db.exec("BEGIN IMMEDIATE");
         errdefer db.exec("ROLLBACK") catch {};
-        try db.execute("INSERT INTO windows(id,position,selected_tab_id,frame) SELECT ?,(SELECT COALESCE(MAX(position),-1)+1 FROM windows),selected_tab_id,frame FROM closed_windows WHERE sequence=?", &.{ obj(id), .{ .integer = sequence } });
+        try db.execute("INSERT INTO windows(id,position,selected_tab_id,frame,popup) SELECT ?,(SELECT COALESCE(MAX(position),-1)+1 FROM windows),selected_tab_id,frame,popup FROM closed_windows WHERE sequence=?", &.{ obj(id), .{ .integer = sequence } });
         try db.execute("INSERT INTO tabs(id,window_id,position,kind,url,title) SELECT id,?,position,kind,url,title FROM closed_window_tabs WHERE window_sequence=? ORDER BY position", &.{ obj(id), .{ .integer = sequence } });
         try db.execute("INSERT INTO tab_sources(tab_id,source_tab_id) SELECT id,source_tab_id FROM closed_window_tabs WHERE window_sequence=? AND source_tab_id IS NOT NULL", &.{.{ .integer = sequence }});
         try db.execute("INSERT INTO tab_focus(tab_id,window_id,sequence,last_active_at) SELECT selected_tab_id,?,(SELECT COALESCE(MAX(sequence),0)+1 FROM tab_focus),? FROM closed_windows WHERE sequence=? AND selected_tab_id IS NOT NULL", &.{ obj(id), .{ .real = now() }, .{ .integer = sequence } });
@@ -226,6 +231,7 @@ pub const Store = struct {
         if (try self.db.scalar("SELECT count(*) FROM tabs WHERE id=? AND window_id=?", &.{ obj(id), obj(self.window) }) == 0) return error.TabNotFound;
         try self.db.exec("BEGIN IMMEDIATE");
         errdefer self.db.exec("ROLLBACK") catch {};
+        try destination.ensurePageCapacity(1);
         const count_ = try destination.count();
         const position = if (slot < count_)
             try self.db.scalar("SELECT position FROM tabs WHERE window_id=? ORDER BY position LIMIT 1 OFFSET ?", &.{ obj(destination.window), .{ .integer = @intCast(slot) } })
@@ -278,6 +284,7 @@ pub const Store = struct {
         if (count_ == 0) return;
         try self.db.exec("BEGIN IMMEDIATE");
         errdefer self.db.exec("ROLLBACK") catch {};
+        try self.ensurePageCapacity(count_);
         const boundary = @min(slot, try self.count());
         const position = if (boundary < try self.count())
             try self.db.scalar("SELECT position FROM tabs WHERE window_id=? ORDER BY position LIMIT 1 OFFSET ?", &.{ obj(self.window), .{ .integer = @intCast(boundary) } })
@@ -408,6 +415,46 @@ test "new tabs exist before navigation; native reuse; MRU close; reorder and reo
     try std.testing.expectEqualStrings(o.text(settings), o.text(try s.selected()));
     _ = try s.reopen();
     try std.testing.expectEqualStrings("https://example.test/original", o.text(try db.string("SELECT url FROM tabs WHERE id=?", &.{obj(try s.selected())})));
+}
+
+test "popup stores reject additional pages without consuming or moving tabs" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var popup = try Store.init(db, null);
+    defer popup.deinit();
+    try db.execute("UPDATE windows SET popup=1 WHERE id=?", &.{obj(popup.window)});
+    const urls = [_]o.Id{ a.resolve("/tmp/first.html"), a.resolve("/tmp/second.html") };
+    const files = o.send(o.cls("NSArray"), "arrayWithObjects:count:", o.Id, .{ &urls, urls.len });
+    try std.testing.expectError(error.PopupWindowFull, popup.dropFiles(files, 0));
+    try std.testing.expectEqual(@as(usize, 0), try popup.count());
+    const page = try popup.add(.web, a.url("about:blank#popup"), true);
+    var regular = try Store.init(db, null);
+    defer regular.deinit();
+    const source = try regular.add(.web, a.url("about:blank#source"), true);
+    const sibling = try regular.addFrom(source, a.url("about:blank#sibling"), false);
+    const closed = try regular.add(.web, a.url("about:blank#closed"), false);
+    try regular.close(closed);
+
+    try std.testing.expectError(error.PopupWindowFull, popup.add(.web, null, true));
+    try std.testing.expectError(error.PopupWindowFull, popup.addFrom(page, a.url("about:blank#link"), false));
+    try std.testing.expectError(error.PopupWindowFull, popup.native(.settings));
+    try std.testing.expectError(error.PopupWindowFull, popup.reopen());
+    try std.testing.expectError(error.PopupWindowFull, regular.moveTo(sibling, &popup, 0, false));
+    try std.testing.expectError(error.PopupWindowFull, popup.dropFiles(files, 0));
+
+    try expectTabOrder(popup, &.{page});
+    try expectTabOrder(regular, &.{ source, sibling });
+    try std.testing.expectEqualStrings(o.text(page), o.text(try popup.selected()));
+    try std.testing.expectEqualStrings(o.text(source), o.text(try regular.selected()));
+    try std.testing.expectEqualStrings(o.text(source), o.text(try db.string("SELECT source_tab_id FROM tab_sources WHERE tab_id=?", &.{obj(sibling)})));
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM closed_tabs", &.{}));
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT popup FROM windows WHERE id=?", &.{obj(popup.window)}));
+    // Rejecting additions must not prevent navigation within the popup's page.
+    try std.testing.expectEqualStrings(o.text(page), o.text(try popup.navigate(a.url("about:blank#navigated"))));
+    _ = try regular.reopen();
+    try std.testing.expectEqual(@as(usize, 3), try regular.count());
 }
 
 test "closed window restores its tabs, selection, frame, and source links" {

@@ -1,6 +1,7 @@
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS windows (
-  id TEXT PRIMARY KEY, position INTEGER NOT NULL, selected_tab_id TEXT, frame TEXT
+  id TEXT PRIMARY KEY, position INTEGER NOT NULL, selected_tab_id TEXT, frame TEXT,
+  popup INTEGER NOT NULL DEFAULT 0 CHECK(popup IN (0,1))
 );
 CREATE TABLE IF NOT EXISTS tabs (
   id TEXT PRIMARY KEY, window_id TEXT NOT NULL REFERENCES windows(id) ON DELETE CASCADE,
@@ -24,7 +25,7 @@ CREATE TABLE IF NOT EXISTS closed_tabs (
 );
 CREATE TABLE IF NOT EXISTS closed_windows (
   sequence INTEGER PRIMARY KEY, frame TEXT, selected_tab_id TEXT,
-  closed_at REAL NOT NULL
+  closed_at REAL NOT NULL, popup INTEGER NOT NULL DEFAULT 0 CHECK(popup IN (0,1))
 );
 CREATE TABLE IF NOT EXISTS closed_window_tabs (
   window_sequence INTEGER NOT NULL REFERENCES closed_windows(sequence) ON DELETE CASCADE,
