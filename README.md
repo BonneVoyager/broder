@@ -311,8 +311,10 @@ If the website does not cancel the gesture, WebKit magnifies around the pointer
 
 **⌘+ / ⌘− / ⌘0** also reach the website first. Unhandled **⌘+ / ⌘−** changes
 the saved website zoom; unhandled **⌘0** resets both website zoom and the current
-page's magnification. Zoom routing uses AppKit/WebKit APIs without injecting
-JavaScript into websites.
+page's magnification. Local HTML files and other documents without a website
+origin zoom within their own tab, without changing saved website or default
+zoom. Zoom routing uses AppKit/WebKit APIs without injecting JavaScript into
+websites.
 
 ## Visit history and activity
 

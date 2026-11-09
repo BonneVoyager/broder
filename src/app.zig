@@ -1864,12 +1864,21 @@ fn perform(w: *Window, action: Action) !void {
                     broder_web_zoom_reset(tab.web);
                 }
                 const level = send(tab.web, "pageZoom", f64, .{});
-                try model.setZoom(w.store.db, a.url(o.text(tab.url)), if (action == .zoom_reset) 1 else level + @as(f64, if (action == .zoom_in) 0.1 else -0.1));
+                const next = model.clampZoom(if (action == .zoom_reset) 1 else level + @as(f64, if (action == .zoom_in) 0.1 else -0.1));
+                const url = a.url(o.text(tab.url));
+                if (a.origin(url) == null) {
+                    // Local files and other originless documents have no site
+                    // preference. Apply zoom to this WebView directly.
+                    send(tab.web, "setPageZoom:", void, .{next});
+                    return;
+                }
+                try model.setZoom(w.store.db, url, next);
                 notifyInternal(.settings, w.store.db);
                 for (windows.items) |other| {
                     if (other.closed or other.store.db.handle != w.store.db.handle) continue;
                     for (other.tabs.items) |t| if (t.kind == .web and t.web != null) {
-                        send(t.web, "setPageZoom:", void, .{try model.zoom(w.store.db, a.url(o.text(t.url)))});
+                        const site_url = a.url(o.text(t.url));
+                        if (a.origin(site_url) != null) send(t.web, "setPageZoom:", void, .{try model.zoom(w.store.db, site_url)});
                     };
                 }
             }
@@ -5364,6 +5373,65 @@ test "zoom input keyboard page cancellation and browser fallback" {
             try std.testing.expect(broder_test_desktop_isolated());
         }
     }
+}
+
+test "zoom input local HTML shortcuts use document zoom without site settings" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const files = try TestFiles.init();
+    defer files.deinit();
+    const url = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("Local zoom # 100%.html")});
+    try std.testing.expect(send(str(@embedFile("fixtures/zoom-input.html")), "writeToURL:atomically:encoding:error:", bool, .{ url, true, @as(usize, 4), @as(Id, null) }));
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, url, true, mode, null);
+        defer closeWindow(w);
+        const source = w.selected().?;
+        const web = source.web;
+        try testWaitScript(web, "document.title === 'Zoom input regression' && document.readyState === 'complete'");
+        try std.testing.expect(send(send(web, "URL", Id, .{}), "isFileURL", bool, .{}));
+        try std.testing.expect(send(w.native, "makeFirstResponder:", bool, .{web}));
+        for ([_]bool{ false, true }) |claimed| {
+            o.release(try testJavaScript(web, if (claimed) "keys=[];claimZoom=true;true" else "keys=[];claimZoom=false;true"));
+            inline for (.{
+                .{ "=", @as(u16, 24), command, @as(f64, 1.1) },
+                .{ "+", @as(u16, 24), command | shift, @as(f64, 1.2) },
+                .{ "-", @as(u16, 27), command, @as(f64, 1.1) },
+                .{ "0", @as(u16, 29), command, @as(f64, 1) },
+            }, 0..) |key, index| {
+                try std.testing.expect(broder_test_key(w.native, key[0], key[2], key[1]));
+                try std.testing.expect(broder_test_key_up(w.native, key[0], key[2], key[1]));
+                try expectZoomEventCount(web, "keys.length", index + 1);
+                try expectPageZoom(web, if (claimed) 1 else key[3]);
+                try expectZoomNumber(web, "appZoom", if (claimed) key[3] else 1);
+            }
+        }
+        try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM site_zoom", &.{}));
+        try std.testing.expectEqual(@as(f64, 1), try model.zoom(w.store.db, null));
+        o.release(try testJavaScript(web, "claimZoom=false;true"));
+        try testUnhandledZoomShortcut(w, "=", 24);
+        const other_id = try w.store.add(.web, url, true);
+        try w.sync();
+        const other_web = w.web();
+        try testWaitScript(other_web, "document.title === 'Zoom input regression' && document.readyState === 'complete'");
+        try expectPageZoom(other_web, 1);
+        try std.testing.expect(send(w.native, "makeFirstResponder:", bool, .{other_web}));
+        try testUnhandledZoomShortcut(w, "-", 27);
+        try expectPageZoom(web, 1.1);
+        _ = try w.store.add(.web, a.url("about:blank"), true);
+        try w.sync();
+        _ = try loadZoomInput(w, false);
+        try testUnhandledZoomShortcut(w, "=", 24);
+        try expectPageZoom(web, 1.1);
+        try expectPageZoom(other_web, 0.9);
+        try w.store.select(other_id);
+        try w.sync();
+        try perform(w, .zoom_reset);
+        try expectPageZoom(other_web, 1);
+        try expectPageZoom(web, 1.1);
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
 }
 
 fn sendZoomInput(w: *Window, web: Id, point: o.Point, source: usize, direction: f64) !void {

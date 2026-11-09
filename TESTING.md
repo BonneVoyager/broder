@@ -415,6 +415,12 @@ Trusted DOM events, application zoom, browser zoom, saved preferences and render
 pointer anchoring are checked independently. The original implementation fails
 both the keyboard and raw-wheel cases in this matrix.
 
+The same keyboard shortcuts also run against an actual local HTML file, including
+page cancellation, in regular and private windows. Local document zoom must not
+write website preferences or affect another local tab. Zooming a website must
+preserve the local tabs' independent zoom levels, and Actual Size resets only
+the targeted local document.
+
 The input harness preserves the target NSWindow on key events so WebKit's real
 asynchronous resend through NSApp reaches the hidden window. It never manually
 replays a shortcut or invokes a zoom fallback. For wheel events, BroderWindow's
