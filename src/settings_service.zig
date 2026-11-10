@@ -20,6 +20,7 @@ pub const Status = struct {
     passkeys_available: bool,
     adblock_installed: bool,
     adblock_enabled: bool,
+    high_refresh_rate: bool,
     adblock_updating: bool,
     adblock_status: []const u8,
     adblock_summary: Id,
@@ -53,6 +54,7 @@ pub fn snapshot(db: sql.Database, status: Status) !Id {
     }
     j.set(values, "permissions.sites", sites);
     j.set(values, "adblock.enabled", j.boolean(status.adblock_enabled));
+    j.set(values, "display.highRefreshRate", j.boolean(status.high_refresh_rate));
     const expanded = o.send(status.download_directory orelse o.string("~/Downloads"), "stringByExpandingTildeInPath", Id, .{});
     var resolved: [max_text + 1]u8 = undefined;
     const directory = resolveDirectory(o.text(expanded), &resolved) catch o.text(o.send(expanded, "stringByStandardizingPath", Id, .{}));
@@ -89,6 +91,8 @@ pub const Mutation = union(enum) {
     permission_default: struct { kind: Kind, value: Update(Decision) },
     permission_site: struct { origin: []const u8, values: ?PermissionValues },
     adblock_enabled: Update(bool),
+    /// Application-wide; WebKit reads it only when a web view is created.
+    high_refresh_rate: Update(bool),
     /// Absolute resolved directory; persisted as a file URL by apply.
     download_directory: Update([]const u8),
 
@@ -122,6 +126,7 @@ pub const Changes = struct {
     permissions: bool = false,
     location: bool = false,
     adblock: bool = false,
+    display: bool = false,
     downloads: bool = false,
 
     fn permission(self: *Changes, kind: Kind) void {
@@ -201,6 +206,11 @@ fn resolveDirectory(path: []const u8, buffer: *[max_text + 1]u8) ![]const u8 {
     return std.mem.span(resolved);
 }
 
+/// Application-wide values are stored in the regular profile even from private windows.
+fn globalKey(name: []const u8) bool {
+    return std.mem.eql(u8, name, "adblock.enabled") or std.mem.eql(u8, name, "display.highRefreshRate");
+}
+
 fn append(allocator: std.mem.Allocator, list: *std.ArrayList(Mutation), operation: Mutation) !void {
     errdefer operation.deinit(allocator);
     try list.append(allocator, operation);
@@ -209,7 +219,7 @@ fn append(allocator: std.mem.Allocator, list: *std.ArrayList(Mutation), operatio
 /// Own every string and validate the whole object before mutation. Null means
 /// reset; optional permission fields distinguish omitted keys from resets.
 pub fn parsePatch(allocator: std.mem.Allocator, params: Id) !Patch {
-    const fields = try keys(params, 8);
+    const fields = try keys(params, 9);
     var list: std.ArrayList(Mutation) = .empty;
     var profile_scope = false;
     errdefer {
@@ -219,7 +229,7 @@ pub fn parsePatch(allocator: std.mem.Allocator, params: Id) !Patch {
     for (0..o.send(fields, "count", usize, .{})) |i| {
         const name = try keyAt(fields, i);
         const value = j.get(params, name);
-        if (!std.mem.eql(u8, name, "adblock.enabled")) profile_scope = true;
+        if (!globalKey(name)) profile_scope = true;
         if (std.mem.eql(u8, name, "zoom.default")) {
             try append(allocator, &list, .{ .zoom_default = try parseZoom(value) });
         } else if (std.mem.eql(u8, name, "zoom.sites")) {
@@ -261,6 +271,8 @@ pub fn parsePatch(allocator: std.mem.Allocator, params: Id) !Patch {
             try append(allocator, &list, .{ .permission_default = .{ .kind = kind, .value = try parseDecision(value) } });
         } else if (std.mem.eql(u8, name, "adblock.enabled")) {
             try append(allocator, &list, .{ .adblock_enabled = if (value == j.nullValue()) .reset else .{ .set = try j.boolValue(value) } });
+        } else if (std.mem.eql(u8, name, "display.highRefreshRate")) {
+            try append(allocator, &list, .{ .high_refresh_rate = if (value == j.nullValue()) .reset else .{ .set = try j.boolValue(value) } });
         } else if (std.mem.eql(u8, name, "downloads.directory")) {
             var path: Update([]const u8) = .reset;
             if (value != j.nullValue()) {
@@ -284,7 +296,7 @@ fn sameTarget(first: Mutation, second: Mutation) bool {
 }
 
 fn validatePatch(patch: Patch) !void {
-    if (patch.operations.len > 2 * max_entries + 6) return error.InvalidParameters;
+    if (patch.operations.len > 2 * max_entries + 7) return error.InvalidParameters;
     for (patch.operations, 0..) |operation, index|
         for (patch.operations[0..index]) |previous| {
             if (sameTarget(operation, previous)) return error.InvalidParameters;
@@ -342,6 +354,7 @@ pub fn apply(db: sql.Database, global_db: sql.Database, patch: Patch) !Changes {
             global = true;
             if (value == .set and value.set) enabling = true;
         },
+        .high_refresh_rate => global = true,
         else => profile = true,
     };
     if (global and profile and db.handle != global_db.handle) return error.MixedScopes;
@@ -394,6 +407,10 @@ pub fn apply(db: sql.Database, global_db: sql.Database, patch: Patch) !Changes {
             try target.setSetting("adblock.enabled", if (value == .set and value.set) "1" else "0");
             changes.adblock = true;
         },
+        .high_refresh_rate => |value| {
+            try target.setSetting("display.highRefreshRate", if (value == .set and value.set) "1" else "0");
+            changes.display = true;
+        },
         .download_directory => |value| {
             var buffer: [3 * max_text + 8]u8 = undefined;
             try target.setSetting("downloads.directory", switch (value) {
@@ -426,6 +443,7 @@ fn testStatus() Status {
         .passkeys_available = true,
         .adblock_installed = true,
         .adblock_enabled = false,
+        .high_refresh_rate = false,
         .adblock_updating = false,
         .adblock_status = "",
         .adblock_summary = null,
@@ -443,18 +461,19 @@ test "settings mutations reject unknown keys wrong types and malformed entire pa
     defer db.deinit();
     try db.setSetting("zoom.default", "1.25");
     const cases = [_][]const u8{
-        "null",                                                                                                "[]",                                                                                           "1",
-        "{\"zoom.default\":2,\"unknown\":true}",                                                               "{\"zoom.default\":true}",                                                                      "{\"zoom.default\":\"2\"}",
-        "{\"zoom.default\":0.49}",                                                                             "{\"zoom.default\":3.01}",                                                                      "{\"zoom.default\":2,\"zoom.sites\":null}",
-        "{\"zoom.default\":2,\"permissions.sites\":null}",                                                     "{\"zoom.default\":2,\"zoom.sites\":{\"https://example.test\":true}}",                          "{\"zoom.default\":2,\"permissions.sites\":{\"https://example.test\":true}}",
-        "{\"zoom.default\":2,\"permissions.sites\":{\"https://example.test\":{\"notifications\":\"allow\"}}}", "{\"zoom.default\":2,\"permissions.sites\":{\"https://example.test\":{\"camera\":true}}}",      "{\"zoom.default\":2,\"permissions.camera\":\"yes\"}",
-        "{\"zoom.default\":2,\"permissions.camera\":\"allow\\u0000ignored\"}",                                 "{\"zoom.default\":2,\"permissions.camera\":false}",                                            "{\"zoom.default\":2,\"adblock.enabled\":1}",
-        "{\"zoom.default\":2,\"adblock.enabled\":\"false\"}",                                                  "{\"zoom.default\":2,\"downloads.directory\":\"\"}",                                            "{\"zoom.default\":2,\"downloads.directory\":\"~/Downloads\"}",
-        "{\"zoom.default\":2,\"downloads.directory\":\"file:///tmp\"}",                                        "{\"zoom.default\":2,\"downloads.directory\":\"https://example.test\"}",                        "{\"zoom.default\":2,\"downloads.directory\":\"/etc/hosts\"}",
-        "{\"zoom.default\":2,\"downloads.directory\":\"/tmp\\u0000ignored\"}",                                 "{\"zoom.default\":2,\"downloads.directory\":\"/broder-nonexistent-directory-fixture/child\"}", "{\"zoom.default\":2,\"zoom.sites\":{\"https://example.test/path\":1}}",
-        "{\"zoom.default\":2,\"zoom.sites\":{\"https://example.test\\u0000evil\":1}}",                         "{\"zoom.default\":2,\"zoom.sites\":{\"HTTPS://example.test\":1}}",                             "{\"zoom.default\":2,\"zoom.sites\":{\"https://Example.test\":1}}",
-        "{\"zoom.default\":2,\"zoom.sites\":{\"https://example.test:443\":1}}",                                "{\"zoom.default\":2,\"zoom.sites\":{\"https://example.test:0443\":1}}",                        "{\"zoom.default\":2,\"zoom.sites\":{\"https://example.test:65536\":1}}",
-        "{\"zoom.default\":2,\"zoom.sites\":{\"https://user@example.test\":1}}",                               "{\"zoom.default\":2,\"zoom.sites\":{\"broder://settings\":1}}",                                "{\"zoom.default\":2,\"zoom.sites\":{\"https://[::gg]\":1}}",
+        "null",                                                                                                "[]",                                                                                      "1",
+        "{\"zoom.default\":2,\"unknown\":true}",                                                               "{\"zoom.default\":true}",                                                                 "{\"zoom.default\":\"2\"}",
+        "{\"zoom.default\":0.49}",                                                                             "{\"zoom.default\":3.01}",                                                                 "{\"zoom.default\":2,\"zoom.sites\":null}",
+        "{\"zoom.default\":2,\"permissions.sites\":null}",                                                     "{\"zoom.default\":2,\"zoom.sites\":{\"https://example.test\":true}}",                     "{\"zoom.default\":2,\"permissions.sites\":{\"https://example.test\":true}}",
+        "{\"zoom.default\":2,\"permissions.sites\":{\"https://example.test\":{\"notifications\":\"allow\"}}}", "{\"zoom.default\":2,\"permissions.sites\":{\"https://example.test\":{\"camera\":true}}}", "{\"zoom.default\":2,\"permissions.camera\":\"yes\"}",
+        "{\"zoom.default\":2,\"permissions.camera\":\"allow\\u0000ignored\"}",                                 "{\"zoom.default\":2,\"permissions.camera\":false}",                                       "{\"zoom.default\":2,\"adblock.enabled\":1}",
+        "{\"zoom.default\":2,\"adblock.enabled\":\"false\"}",                                                  "{\"zoom.default\":2,\"display.highRefreshRate\":1}",                                      "{\"zoom.default\":2,\"downloads.directory\":\"\"}",
+        "{\"zoom.default\":2,\"downloads.directory\":\"~/Downloads\"}",                                        "{\"zoom.default\":2,\"downloads.directory\":\"file:///tmp\"}",                            "{\"zoom.default\":2,\"downloads.directory\":\"https://example.test\"}",
+        "{\"zoom.default\":2,\"downloads.directory\":\"/etc/hosts\"}",                                         "{\"zoom.default\":2,\"downloads.directory\":\"/tmp\\u0000ignored\"}",                     "{\"zoom.default\":2,\"downloads.directory\":\"/broder-nonexistent-directory-fixture/child\"}",
+        "{\"zoom.default\":2,\"zoom.sites\":{\"https://example.test/path\":1}}",                               "{\"zoom.default\":2,\"zoom.sites\":{\"https://example.test\\u0000evil\":1}}",             "{\"zoom.default\":2,\"zoom.sites\":{\"HTTPS://example.test\":1}}",
+        "{\"zoom.default\":2,\"zoom.sites\":{\"https://Example.test\":1}}",                                    "{\"zoom.default\":2,\"zoom.sites\":{\"https://example.test:443\":1}}",                    "{\"zoom.default\":2,\"zoom.sites\":{\"https://example.test:0443\":1}}",
+        "{\"zoom.default\":2,\"zoom.sites\":{\"https://example.test:65536\":1}}",                              "{\"zoom.default\":2,\"zoom.sites\":{\"https://user@example.test\":1}}",                   "{\"zoom.default\":2,\"zoom.sites\":{\"broder://settings\":1}}",
+        "{\"zoom.default\":2,\"zoom.sites\":{\"https://[::gg]\":1}}",
     };
     for (cases) |text| {
         errdefer std.debug.print("invalid settings patch accepted: {s}\n", .{text});
@@ -498,6 +517,7 @@ test "settings mutations revalidate native typed values and reject duplicate tar
         .{ .permission_default = .{ .kind = .camera, .value = .{ .set = .block } } },
         .{ .permission_site = .{ .origin = "https://example.test", .values = .{} } },
         .{ .adblock_enabled = .{ .set = false } },
+        .{ .high_refresh_rate = .{ .set = true } },
         .{ .download_directory = .reset },
     };
     for (targets) |operation| {
@@ -518,9 +538,10 @@ test "settings mutations merge maps reset fields and preserve omitted values and
     defer db.deinit();
     try db.setSetting("adblock.identifier", "installed-fixture");
     const initial = try testApply(db, db,
-        \\{"zoom.default":1.25,"zoom.sites":{"https://a.test":1.5,"https://b.test":2},"permissions.camera":"block","permissions.location":"allow","permissions.microphone":"ask","permissions.sites":{"https://a.test":{"camera":"allow","microphone":"block"},"https://b.test":{}},"adblock.enabled":true,"downloads.directory":"/tmp"}
+        \\{"zoom.default":1.25,"zoom.sites":{"https://a.test":1.5,"https://b.test":2},"permissions.camera":"block","permissions.location":"allow","permissions.microphone":"ask","permissions.sites":{"https://a.test":{"camera":"allow","microphone":"block"},"https://b.test":{}},"adblock.enabled":true,"display.highRefreshRate":true,"downloads.directory":"/tmp"}
     );
-    try std.testing.expect(initial.zoom and initial.camera and initial.microphone and initial.location and initial.permissions and initial.adblock and initial.downloads);
+    try std.testing.expect(initial.zoom and initial.camera and initial.microphone and initial.location and initial.permissions and initial.adblock and initial.display and initial.downloads);
+    try std.testing.expectEqualStrings("1", o.text(try db.setting("display.highRefreshRate")));
     try std.testing.expectEqual(Decision.allow, try policies.get(db, .camera, "https://a.test"));
     const before = try snapshot(db, testStatus());
     const before_values = j.get(before, "values");
@@ -531,8 +552,9 @@ test "settings mutations merge maps reset fields and preserve omitted values and
     try std.testing.expect(j.get(before, "private") == null);
 
     _ = try testApply(db, db,
-        \\{"zoom.default":null,"zoom.sites":{"https://a.test":null,"https://c.test":0.75},"permissions.camera":null,"permissions.sites":{"https://a.test":{"camera":null,"location":"allow"},"https://b.test":null,"https://c.test":{}},"adblock.enabled":null,"downloads.directory":null}
+        \\{"zoom.default":null,"zoom.sites":{"https://a.test":null,"https://c.test":0.75},"permissions.camera":null,"permissions.sites":{"https://a.test":{"camera":null,"location":"allow"},"https://b.test":null,"https://c.test":{}},"adblock.enabled":null,"display.highRefreshRate":null,"downloads.directory":null}
     );
+    try std.testing.expectEqualStrings("0", o.text(try db.setting("display.highRefreshRate")));
     try std.testing.expectEqual(@as(f64, 1), try model.zoom(db, null));
     try std.testing.expectEqual(Decision.ask, try policies.get(db, .camera, null));
     try std.testing.expectEqual(Decision.allow, try policies.get(db, .location, null));
@@ -576,6 +598,11 @@ test "settings mutations private patches route global values and reject mixed sc
     try std.testing.expectError(error.MixedScopes, testApply(private, regular, "{\"adblock.enabled\":true,\"zoom.default\":2}"));
     try std.testing.expectError(error.MixedScopes, testApply(private, regular, "{\"adblock.enabled\":true,\"zoom.sites\":{}}"));
     try std.testing.expectError(error.MixedScopes, testApply(private, regular, "{\"adblock.enabled\":null,\"permissions.sites\":{}}"));
+    const display = try testApply(private, regular, "{\"display.highRefreshRate\":true,\"adblock.enabled\":false}");
+    try std.testing.expect(display.display and display.adblock and !display.zoom);
+    try std.testing.expectEqualStrings("1", o.text(try regular.setting("display.highRefreshRate")));
+    try std.testing.expect(try private.setting("display.highRefreshRate") == null);
+    try std.testing.expectError(error.MixedScopes, testApply(private, regular, "{\"display.highRefreshRate\":false,\"zoom.default\":2}"));
     try testZoom(regular, "1.25");
     try testZoom(private, "1.5");
     try std.testing.expectEqualStrings("0", o.text(try regular.setting("adblock.enabled")));

@@ -8,6 +8,7 @@ export function settingsFixture() {
       'permissions.camera': 'ask',
       'permissions.sites': { 'https://example.com': { microphone: 'block', camera: 'allow' } },
       'adblock.enabled': true,
+      'display.highRefreshRate': false,
       'downloads.directory': '/Users/example/Downloads',
     },
     status: {

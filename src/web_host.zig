@@ -44,7 +44,31 @@ pub fn showFailure(web: o.Id, failure: o.Id) bool {
     return true;
 }
 
-pub fn configure(config: o.Id, website_data: o.Id, blocker: ?*adblock.Blocker) void {
+/// WebKit throttles page rendering to ~60fps on ProMotion displays unless this
+/// feature is off. It is read only when a web view is created; later changes
+/// to an existing view's preferences do not alter its rendering cadence.
+pub fn near60FPSFeature() o.Id {
+    const Cache = struct {
+        var resolved = false;
+        var feature: o.Id = null;
+    };
+    if (Cache.resolved) return Cache.feature;
+    Cache.resolved = true;
+    const preferences = o.cls("WKPreferences");
+    if (!o.send(preferences, "respondsToSelector:", bool, .{o.sel("_features")})) return null;
+    if (!o.send(preferences, "instancesRespondToSelector:", bool, .{o.sel("_setEnabled:forFeature:")})) return null;
+    const features = o.send(preferences, "_features", o.Id, .{});
+    for (0..o.send(features, "count", usize, .{})) |i| {
+        const feature = o.send(features, "objectAtIndex:", o.Id, .{i});
+        if (!o.send(feature, "respondsToSelector:", bool, .{o.sel("key")})) continue;
+        if (o.send(o.send(feature, "key", o.Id, .{}), "isEqualToString:", bool, .{o.string("PreferPageRenderingUpdatesNear60FPSEnabled")})) {
+            Cache.feature = o.retain(feature);
+            break;
+        }
+    }
+    return Cache.feature;
+}
+pub fn configure(config: o.Id, website_data: o.Id, blocker: ?*adblock.Blocker, high_refresh_rate: bool) void {
     broder_geolocation_configure(config);
     o.send(config, "_setMediaCaptureEnabled:", void, .{true});
     if (website_data != null) o.send(config, "setWebsiteDataStore:", void, .{website_data});
@@ -54,6 +78,7 @@ pub fn configure(config: o.Id, website_data: o.Id, blocker: ?*adblock.Blocker) v
     o.send(preferences, "setJavaScriptCanOpenWindowsAutomatically:", void, .{true});
     o.send(preferences, "setElementFullscreenEnabled:", void, .{true});
     _ = inspector.configure(preferences);
+    if (near60FPSFeature()) |feature| o.send(preferences, "_setEnabled:forFeature:", void, .{ !high_refresh_rate, feature });
     if (blocker) |b| b.apply(o.send(config, "userContentController", o.Id, .{}));
 }
 pub fn create(frame: o.Rect, config: o.Id, delegate: o.Id, private: bool, user_agent: o.Id) o.Id {

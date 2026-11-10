@@ -212,6 +212,9 @@ test('settings controls send only changed dotted keys, scoped map entries and re
   zoom.children[1].click(); await tick();
   env.get('adblock-enabled').checked = false;
   env.get('adblock-enabled').dispatchEvent(new Event('change')); await tick();
+  assert.equal(env.get('high-refresh-rate').checked, false);
+  env.get('high-refresh-rate').checked = true;
+  env.get('high-refresh-rate').dispatchEvent(new Event('change')); await tick();
   const patches = messages.filter(message => message.method === 'settings.patch').map(message => JSON.parse(JSON.stringify(message.params)));
   assert.deepEqual(patches, [
     { 'permissions.location': 'block' },
@@ -220,6 +223,7 @@ test('settings controls send only changed dotted keys, scoped map entries and re
     { 'zoom.sites': { 'https://example.com': 1.5 } },
     { 'zoom.sites': { 'https://example.com': null } },
     { 'adblock.enabled': false },
+    { 'display.highRefreshRate': true },
   ]);
   assert.deepEqual([...new Set(messages.map(message => message.method))].sort(), ['settings.get', 'settings.patch']);
 });

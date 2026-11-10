@@ -155,6 +155,8 @@ function render(data) {
     zoomOptions(row.select, entry.level);
     disabled(row.reset);
   });
+  if (!busy.has(element('high-refresh-rate'))) element('high-refresh-rate').checked = values['display.highRefreshRate'];
+  disabled(element('high-refresh-rate'));
   const adblock = status.adblock;
   if (!busy.has(element('adblock-enabled'))) element('adblock-enabled').checked = values['adblock.enabled'];
   disabled(element('adblock-enabled'), !adblock.installed);
@@ -205,6 +207,7 @@ for (const [id, [command, timeout]] of Object.entries(actions)) {
   element(id).addEventListener('click', () => perform(element(id), () => request('commands.execute', { command }, { timeout })));
 }
 element('default-zoom').addEventListener('change', event => patch(event.target, { 'zoom.default': Number(event.target.value) }));
+element('high-refresh-rate').addEventListener('change', event => patch(event.target, { 'display.highRefreshRate': event.target.checked }));
 element('adblock-enabled').addEventListener('change', event => patch(event.target, { 'adblock.enabled': event.target.checked }));
 element('retry').addEventListener('click', () => { element('error').textContent = ''; refresh(); });
 subscribe('settings', refresh);

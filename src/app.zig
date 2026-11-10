@@ -315,7 +315,7 @@ const Window = struct {
     }
     fn configureWeb(self: *Window, config: Id) void {
         std.debug.assert(!self.closed);
-        web_host.configure(config, if (self.session) |session| session.website_data else null, if (blocker) |*b| b else null);
+        web_host.configure(config, if (self.session) |session| session.website_data else null, if (blocker) |*b| b else null, highRefreshRate());
         // Explicitly clear inherited controllers in private popup configurations.
         send(config, "setWebExtensionController:", void, .{if (self.mode == .regular and extension_manager != null) broder_extensions_controller(extension_manager) else @as(Id, null)});
     }
@@ -1359,11 +1359,18 @@ fn settingsSnapshot(w: *Window) !Id {
         .passkeys_available = passkeys.available(),
         .adblock_installed = if (blocker) |*b| try b.db.setting("adblock.identifier") != null else false,
         .adblock_enabled = if (blocker) |*b| b.enabled() else false,
+        .high_refresh_rate = highRefreshRate(),
         .adblock_updating = if (blocker) |b| b.updating else false,
         .adblock_status = if (blocker) |b| if (b.updating) b.status() else o.text(b.failure) else "",
         .adblock_summary = if (blocker) |b| try b.summary() else null,
         .download_directory = if (w.downloadManager()) |m| send(m.directory(), "path", Id, .{}) else send(str("~/Downloads"), "stringByExpandingTildeInPath", Id, .{}),
     });
+}
+/// Application-wide, stored in the regular profile like ad blocking. Only web
+/// views created after a change pick it up.
+fn highRefreshRate() bool {
+    const db = database orelse return false;
+    return std.mem.eql(u8, o.text(db.setting("display.highRefreshRate") catch null), "1");
 }
 fn applySettingsChanges(db: sql.Database, changes: settings_service.Changes) void {
     for (windows.items) |w| {
@@ -1376,6 +1383,7 @@ fn applySettingsChanges(db: sql.Database, changes: settings_service.Changes) voi
         }
     }
     if (changes.adblock) blockerChanged();
+    if (changes.display) notifyInternal(.settings, null);
     if (changes.zoom or changes.camera or changes.microphone or changes.permissions or changes.location or changes.downloads) notifyInternal(.settings, db);
 }
 fn patchSettings(w: *Window, params: Id) !void {
@@ -4078,6 +4086,11 @@ test "AppKit window palette and live WebKit tab identity" {
     try testWaitScript(settings_web, "document.getElementById('adblock-enabled').disabled === false && document.getElementById('adblock-enabled').checked === false");
     try std.testing.expect(!blocker.?.enabled());
     try testWaitScript(settings_web, "window.savedControl === document.getElementById('adblock-enabled') && scrollY === 300");
+    // WebKit fixes rendering cadence when it creates a view; new tabs below check it.
+    try std.testing.expect(!highRefreshRate());
+    o.release(try testJavaScript(settings_web, "document.getElementById('high-refresh-rate').click();true"));
+    try testWaitScript(settings_web, "document.getElementById('high-refresh-rate').disabled === false && document.getElementById('high-refresh-rate').checked === true");
+    try std.testing.expect(highRefreshRate());
     try std.testing.expect(w.web() == settings_web and w.native_page == null);
     // LaunchServices can deliver URL events both before and after startup.
     const count_before = w.tabs.items.len;
@@ -4095,8 +4108,11 @@ test "AppKit window palette and live WebKit tab identity" {
     try deliverURLs();
     try std.testing.expectEqual(count_before + 1, w.tabs.items.len);
     try std.testing.expectEqualStrings("about:blank", o.text(w.selected().?.url));
+    try std.testing.expect(!testPrefersNear60FPS(w.selected().?.web));
+    try database.?.setSetting("display.highRefreshRate", null);
     send(delegate, "application:openURLs:", void, .{ application, incoming });
     try std.testing.expectEqual(count_before + 2, w.tabs.items.len);
+    try std.testing.expect(testPrefersNear60FPS(w.selected().?.web));
     try testNativeNewTabs();
     try testNewWindowPalette(w);
     try testWebMenus(w);
@@ -4120,6 +4136,12 @@ test "AppKit window palette and live WebKit tab identity" {
 }
 
 extern "c" fn CGColorGetAlpha(Id) f64;
+
+fn testPrefersNear60FPS(web: Id) bool {
+    std.debug.assert(web != null);
+    const preferences = send(send(web, "configuration", Id, .{}), "preferences", Id, .{});
+    return send(preferences, "_isEnabledForFeature:", bool, .{web_host.near60FPSFeature().?});
+}
 
 // Inspect the native caret without scrolling it from the test: only key events
 // may move the viewport. A correct selectedRange alone misses this regression.

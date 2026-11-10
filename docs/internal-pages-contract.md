@@ -33,6 +33,7 @@ The shared client exports `settings.get()` and `settings.patch({...})`.
     "permissions.camera": "ask",
     "permissions.sites": {"https://example.com": {"microphone": "block"}},
     "adblock.enabled": false,
+    "display.highRefreshRate": false,
     "downloads.directory": "/Users/example/Downloads"
   },
   "status": {
@@ -62,6 +63,7 @@ await settings.patch({
 | `permissions.location`, `permissions.microphone`, `permissions.camera` | `"ask"`, `"allow"`, `"block"`; `null` resets to `"ask"` |
 | `permissions.sites` | Object merging origins to partial permission objects; a permission's `null` removes that override; an origin's `null` removes all its overrides |
 | `adblock.enabled` | Boolean; `null` resets to false; enabling requires an installed filter |
+| `display.highRefreshRate` | Boolean; `null` resets to false; true lets pages render at the display's full refresh rate (e.g. 120 fps) instead of ~60 fps, for web views created afterwards |
 | `downloads.directory` | Existing absolute directory path; `null` resets to the default Downloads directory |
 
 The two site maps cannot themselves be null. Origins must be canonical HTTP(S)
@@ -77,8 +79,9 @@ any validation or storage failure leaves settings unchanged. Live-view changes a
 invalidation events occur only after commit. An empty patch succeeds without
 invalidating pages. Successful patches return `{}`. Forms retain focus and scroll.
 
-Profile values use the native caller's session. `adblock.enabled` is application-wide.
-In private browsing, a patch mixing that global key with profile keys is rejected
+Profile values use the native caller's session. `adblock.enabled` and
+`display.highRefreshRate` are application-wide. In private browsing, a patch
+mixing these global keys with profile keys is rejected
 with `MixedScopes` before writes; send separate patches for the separate scopes.
 This avoids claiming atomicity across independent SQLite databases. Regular-profile
 patches can combine these keys because they share a database.
