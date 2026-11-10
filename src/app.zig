@@ -837,6 +837,14 @@ const Window = struct {
         self.results.clearRetainingCapacity();
         if (!webFullscreen(self.web())) _ = send(self.native, "makeFirstResponder:", bool, .{self.web()});
     }
+    fn blocksWebResponder(self: *Window, responder: Id) bool {
+        if (responder == null or !send(responder, "isKindOfClass:", bool, .{o.cls("NSView")})) return false;
+        for (self.tabs.items) |tab| {
+            if (tab.web == null or !send(responder, "isDescendantOf:", bool, .{tab.web})) continue;
+            return self.input != null or self.dialog != null or send(tab.web, "isHiddenOrHasHiddenAncestor", bool, .{});
+        }
+        return false;
+    }
     fn cancelPalette(self: *Window) void {
         if (!self.palette_embedded) {
             self.dismissPalette();
@@ -2333,6 +2341,15 @@ fn windowEvent(self: Id, _: o.Sel, event: Id) callconv(.c) void {
     }
     o.superVoid(self, "NSWindow", "sendEvent:", event);
 }
+// WebKit asks the window for first responder whenever a page focuses an
+// element, including autofocus in a hidden background tab and pages that
+// finish loading beneath the command palette. Those requests must not take
+// keyboard focus from Broder's palette or dialogs. The page keeps its DOM focus
+// and WebKit restores it once Broder focuses the visible web view again.
+fn windowMakeFirstResponder(self: Id, _: o.Sel, responder: Id) callconv(.c) bool {
+    if (forNative(self)) |w| if (w.blocksWebResponder(responder)) return false;
+    return o.superBool(self, "NSWindow", "makeFirstResponder:", responder);
+}
 fn windowBack(self: Id, _: o.Sel, _: Id) callconv(.c) void {
     if (forNative(self)) |w| perform(w, .back) catch |e| report(e);
 }
@@ -3701,6 +3718,7 @@ pub fn register() void {
     o.method(window, "sendEvent:", &windowEvent, "v@:@");
     o.method(window, "performKeyEquivalent:", &keyEquivalent, "B@:@");
     o.method(window, "keyDown:", &windowKeyDown, "v@:@");
+    o.method(window, "makeFirstResponder:", &windowMakeFirstResponder, "B@:@");
     o.method(window, "goBack:", &windowBack, "v@:@");
     o.method(window, "goForward:", &windowForward, "v@:@");
     o.method(window, "swipeWithEvent:", &swipe, "v@:@");
@@ -5102,6 +5120,52 @@ fn testOpenHistory(w: *Window, visit: i64) !void {
     try perform(w, .history);
     var buffer: [64]u8 = undefined;
     o.release(try testInternalRequest(w.web(), "history.open", try std.fmt.bufPrint(&buffer, "{{\"id\":\"{d}\"}}", .{visit})));
+}
+
+test "page focus after loading keeps the command palette focused" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    const tab = w.selected().?;
+    const pages = [_][]const u8{
+        // Autofocus processed once the document finishes parsing.
+        "<!doctype html><title>Loaded</title><input id=field autofocus>",
+        // A script focusing a field after the load event.
+        "<!doctype html><title>Loaded</title><input id=field><script>addEventListener('load',()=>setTimeout(()=>field.focus(),200))</script>",
+        // window.focus() before focusing the field, as some sign-in pages do.
+        "<!doctype html><title>Loaded</title><input id=field><script>addEventListener('load',()=>setTimeout(()=>{window.focus();field.focus()},200))</script>",
+    };
+    const focused = "document.readyState === 'complete' && document.activeElement && document.activeElement.id === 'field'";
+    for (pages) |page| for ([_]bool{ true, false }) |new_tab| {
+        w.ensureWebView(tab);
+        const web = tab.web;
+        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(page), a.url("https://focus.broder.test/") });
+        try w.sync();
+        _ = send(w.native, "makeFirstResponder:", bool, .{web});
+        // Use the real shortcuts while the page is still loading: Command-T
+        // hides this tab behind a new one, Command-K covers the visible page.
+        try std.testing.expect(try testShortcut(w, if (new_tab) "t" else "k", command, if (new_tab) 17 else 40));
+        try std.testing.expect(w.input != null and w.palette_embedded == new_tab);
+        const editor = send(w.input, "currentEditor", Id, .{});
+        try std.testing.expect(editor != null and send(w.native, "firstResponder", Id, .{}) == editor);
+        try testWaitScript(web, focused);
+        const deadline = model.now() + 0.5;
+        while (model.now() < deadline) pump();
+        try std.testing.expect(send(w.native, "firstResponder", Id, .{}) == editor);
+        try std.testing.expect(send(w.input, "currentEditor", Id, .{}) == editor);
+        if (new_tab) {
+            try w.store.close(try w.store.selected());
+            try w.store.select(tab.id);
+            try w.sync();
+        } else w.dismissPalette();
+        // Returning to the page gives its focused field the keyboard again.
+        try std.testing.expect(w.input == null and w.web() == web);
+        try std.testing.expect(send(w.native, "firstResponder", Id, .{}) == web);
+        try testWaitScript(web, focused);
+    };
+    try std.testing.expect(broder_test_desktop_isolated());
 }
 
 fn testJavaScript(web: Id, script: []const u8) !Id {

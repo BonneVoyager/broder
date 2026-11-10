@@ -1,5 +1,11 @@
 # Testing without desktop interruptions
 
+`zig build test -Doptimize=debug -Dtest-filter='page focus after loading'`
+starts loading a page, opens a new tab with Command-T or the palette with
+Command-K, and lets the page focus a field after it loads. It covers autofocus,
+script focus and `window.focus()`. The palette must keep the keyboard, and the
+page's field must get the keyboard back when you return to the page.
+
 Blocked popups display a four-second “Pop-up Window Blocked” notice in the
 source tab, followed by a persistent Open Blocked Pop-up button. Broder receives
 automatic window requests and rejects requests without WebKit's user-gesture
