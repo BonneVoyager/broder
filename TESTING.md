@@ -1,5 +1,14 @@
 # Testing without desktop interruptions
 
+`zig build test -Doptimize=debug -Dtest-filter='page controls relinquish'`
+checks that select and datalist controls relinquish DOM focus when switching
+tabs or opening the command palette, without changing their values or replacing
+the web view. It also checks a datalist inside an opaque-origin iframe. These
+hidden checks exercise the blur path WebKit uses to dismiss form popups; visible
+native popup dismissal still needs a desktop check: open each dropdown, switch
+tabs or invoke Command-K/Command-L, and verify the dropdown closes and can be
+opened again after returning to the page.
+
 `zig build test -Doptimize=debug -Dtest-filter='page focus after loading'`
 starts loading a page, opens a new tab with Command-T or the palette with
 Command-K, and lets the page focus a field after it loads. It covers autofocus,

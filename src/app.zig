@@ -55,6 +55,7 @@ extern "c" fn broder_tab_drag_indicator(Id, f64, bool) void;
 extern "c" fn broder_permission(Id, isize) void;
 extern "c" fn broder_web_zoom_event(Id, Id) void;
 extern "c" fn broder_web_zoom_cancel(Id) void;
+extern "c" fn broder_web_dismiss_transient_ui(Id) void;
 extern "c" fn broder_web_zoom_discard(Id) void;
 extern "c" fn broder_web_zoom_reset(Id) void;
 extern "c" fn broder_web_zoom_is_pinching(Id) bool;
@@ -477,6 +478,7 @@ const Window = struct {
             if (current != tab) {
                 passkeys.cancel(tab.web);
                 broder_web_zoom_cancel(tab.web);
+                if (!send(tab.web, "isHidden", bool, .{})) broder_web_dismiss_transient_ui(tab.web);
             }
             // WebKit temporarily replaces this view with a placeholder and owns
             // its parent/frame throughout entry, presentation and exit.
@@ -859,6 +861,7 @@ const Window = struct {
         if (self.popup or self.dialog != null) return;
         self.ensurePanelSpace();
         broder_web_zoom_cancel(self.web());
+        broder_web_dismiss_transient_ui(self.web());
         self.cancelFilePanel();
         if (self.palette_embedded and self.input != null and self.showingStartPage()) {
             _ = send(self.native, "makeFirstResponder:", bool, .{self.input});
@@ -5120,6 +5123,54 @@ fn testOpenHistory(w: *Window, visit: i64) !void {
     try perform(w, .history);
     var buffer: [64]u8 = undefined;
     o.release(try testInternalRequest(w.web(), "history.open", try std.fmt.bufPrint(&buffer, "{{\"id\":\"{d}\"}}", .{visit})));
+}
+
+test "page controls relinquish focus for tab switches and the command palette" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    const tab = w.selected().?;
+    w.ensureWebView(tab);
+    w.dismissPalette();
+    const web = tab.web;
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Transient controls</title>" ++
+        "<select id=select><option>Original</option><option>Other</option></select>" ++
+        "<input id=input list=choices value=Original><datalist id=choices><option value=Original><option value=Other></datalist>" ++
+        "<iframe sandbox=allow-scripts srcdoc=\"<input id=child list=choices value=Original><datalist id=choices><option value=Original></datalist><script>onmessage=()=>{child.focus();parent.postMessage('focused','*')};child.onblur=()=>parent.postMessage('blurred','*')</script>\"></iframe>" ++
+        "<script>window.events=[];addEventListener('message',e=>events.push(e.data));</script>"), a.url("https://controls.broder.test/") });
+    try testWaitScript(web, "document.title === 'Transient controls' && document.readyState === 'complete'");
+    try w.sync();
+    for ([_][]const u8{ "select", "input" }) |id| {
+        var buffer: [512]u8 = undefined;
+        const focus = try std.fmt.bufPrint(&buffer, "document.getElementById('{s}').focus(); document.activeElement.id === '{s}'", .{ id, id });
+        const focused = try testJavaScript(web, focus);
+        defer o.release(focused);
+        try std.testing.expect(send(focused, "boolValue", bool, .{}));
+        try w.presentPalette(false);
+        try testWaitScript(web, "document.activeElement === document.body");
+        try std.testing.expect(w.input != null and w.overlay != null);
+        try std.testing.expect(send(w.native, "firstResponder", Id, .{}) != web);
+        w.dismissPalette();
+
+        o.release(try testJavaScript(web, focus));
+        const other = try w.store.add(.web, null, true);
+        try w.sync();
+        try testWaitScript(web, "document.activeElement === document.body");
+        try std.testing.expect(send(web, "isHidden", bool, .{}));
+        try w.store.select(tab.id);
+        try w.store.close(other);
+        try w.sync();
+        try std.testing.expect(w.web() == web);
+        try testWaitScript(web, "select.value === 'Original' && input.value === 'Original'");
+    }
+    // An opaque-origin frame cannot be reached through the main document's JS.
+    o.release(try testJavaScript(web, "document.querySelector('iframe').contentWindow.postMessage('focus','*'); true"));
+    try testWaitScript(web, "events.includes('focused')");
+    try w.presentPalette(false);
+    try testWaitScript(web, "events.includes('blurred')");
+    try std.testing.expect(broder_test_desktop_isolated());
 }
 
 test "page focus after loading keeps the command palette focused" {
