@@ -5055,16 +5055,23 @@ test "recycling the GPU process keeps pages and playback running" {
     defer views.deinit(alloc);
     collectWebViews(&views);
     try std.testing.expect(std.mem.indexOfScalar(Id, views.items, tab.web) != null);
-    const state = gpu_process.snapshot(views.items);
-    try std.testing.expect(state.live >= 1);
-    try std.testing.expect(state.media_playing);
+    try std.testing.expect(gpu_process.busy(views.items));
 
+    // Without a leak, every connection belongs to a web process WebKit counts.
+    // Pages closed by earlier tests may take a moment to disconnect.
     var count = ConnectionCount{};
-    broder_gpu_connection_count(tab.web, &count, ConnectionCount.counted);
-    const counted_by = model.now() + 5;
-    while (!count.done and model.now() < counted_by) pump();
-    try std.testing.expect(count.done);
+    const settled_by = model.now() + 10;
+    while (model.now() < settled_by) {
+        count = .{};
+        broder_gpu_connection_count(tab.web, &count, ConnectionCount.counted);
+        const counted_by = model.now() + 5;
+        while (!count.done and model.now() < counted_by) pump();
+        try std.testing.expect(count.done);
+        if (count.value >= 1 and count.value <= gpu_process.webProcesses().?) break;
+        pump();
+    }
     try std.testing.expect(count.value >= 1);
+    try std.testing.expect(count.value <= gpu_process.webProcesses().?);
 
     const page_process = send(tab.web, "_webProcessIdentifier", c_int, .{});
     const before = gpu_process.gpuProcess(tab.web) orelse return error.NoGPUProcess;
@@ -5092,22 +5099,26 @@ test "recycling the GPU process keeps pages and playback running" {
     try std.testing.expect(broder_test_desktop_isolated());
 }
 
-test "closing a tab checks the GPU process and recycles it when connections are stale" {
+test "closing a tab recycles a leaking GPU process once playback stops" {
     const pool = o.pool();
     defer o.release(pool);
     try prepareTestApplication();
     defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
     const saved = gpu_process.policy;
     defer gpu_process.policy = saved;
     defer gpu_process.enabled = false;
-    // Without YouTube, treat every connection as stale.
-    gpu_process.policy = .{ .soft = 0, .hard = 0, .cooldown = 0 };
+    // Without YouTube, treat every connection as stale. Only a busy tab defers.
+    gpu_process.policy = .{ .soft = 0, .hard = std.math.maxInt(usize), .cooldown = 0, .recheck = 0.2 };
     gpu_process.enabled = true;
     const w = try makeWindowMode(null, null, true, .regular, null);
     defer closeWindow(w);
+    const probe = try testPlayingVideo(w, port);
+    defer o.release(probe);
     const survivor = w.selected().?;
-    try load(w, survivor, a.url("about:blank#survivor"));
-    try w.sync();
     const closing_id = try w.store.add(.web, a.url("about:blank#closing"), true);
     try w.sync();
     const closing_tab = w.selected().?;
@@ -5115,13 +5126,19 @@ test "closing a tab checks the GPU process and recycles it when connections are 
     w.ensureWebView(closing_tab);
     const rendered = try testJavaScript(closing_tab.web, "document.body.style.background='red'; 1");
     o.release(rendered);
-    const ready_by = model.now() + 10;
-    while (gpu_process.gpuProcess(survivor.web) == null and model.now() < ready_by) pump();
     const before = gpu_process.gpuProcess(survivor.web) orelse return error.NoGPUProcess;
     try w.store.close(closing_id);
     try w.sync();
     try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
-    const recycled_by = model.now() + gpu_process.check_delay + 10;
+    // The check runs, but waits while the surviving tab plays audio.
+    try std.testing.expect(send(survivor.web, "_isPlayingAudio", bool, .{}));
+    const deferred_until = model.now() + gpu_process.check_delay + 1.5;
+    while (model.now() < deferred_until) pump();
+    try std.testing.expect(send(survivor.web, "_isPlayingAudio", bool, .{}));
+    try std.testing.expectEqual(before, gpu_process.gpuProcess(survivor.web).?);
+    // Once playback stops, a recheck recycles without another tab closing.
+    o.release(try testJavaScript(survivor.web, "video.pause(); true"));
+    const recycled_by = model.now() + 10;
     while (model.now() < recycled_by) {
         if (gpu_process.gpuProcess(survivor.web)) |pid| if (pid != before) break;
         pump();
