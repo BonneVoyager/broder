@@ -25,6 +25,19 @@ blocking, the native button starting an attachment download, tab switching,
 repeat-open prevention, notice expiration, narrow-tab hit testing, moving the
 source tab between windows, and navigation cleanup in regular/private windows.
 
+`zig build test -Doptimize=debug -Dtest-filter='GPU process'` covers recycling
+WebKit's GPU process. On macOS 27 the GPU process can keep a closed page's
+connection, and all of its IOSurfaces, after the web process exits. Closing
+YouTube watch pages leaves about 200 surfaces each. At the per-client limit of
+16384, video fails to decode and layers stop allocating in every tab. Broder
+compares the GPU process's connection count with its live web processes a few
+seconds after a tab closes, and terminates the GPU process when stale
+connections accumulate. It waits until no tab plays audio, unless the count
+nears the hard limit. The tests check the policy, that a recycle mid-playback
+keeps the page's web process and the video playing, and that closing a tab
+reaches the recycle path. Reproducing the leak itself needs YouTube, so the
+tests use lowered limits.
+
 Popup window regressions: `zig build test -Doptimize=debug -Dtest-filter=popup`
 exercises real WebKit `window.open()` classification, requested viewport size,
 compact layout under vertical tabs, named-window reuse, opener messaging,

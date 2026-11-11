@@ -75,6 +75,21 @@ void broder_download_start(void *web, void *request, void *resume, void *context
     if (resume) [(__bridge WKWebView *)web resumeDownloadFromResumeData:(__bridge NSData *)resume completionHandler:completion];
     else [(__bridge WKWebView *)web startDownloadUsingRequest:(__bridge NSURLRequest *)request completionHandler:completion];
 }
+@interface WKWebView (BroderGPUProcessSPI)
+- (void)_gpuToWebProcessConnectionCountForTesting:(void (^)(NSUInteger))completionHandler;
+@end
+// Reports -1 when this WebKit cannot count GPU process connections.
+void broder_gpu_connection_count(void *web, void *context, void (*done)(void *, long)) {
+    WKWebView *view = (__bridge WKWebView *)web;
+    if (![view respondsToSelector:@selector(_gpuToWebProcessConnectionCountForTesting:)]) {
+        done(context, -1);
+        return;
+    }
+    [view _gpuToWebProcessConnectionCountForTesting:^(NSUInteger count) { done(context, (long)count); }];
+}
+void broder_after(double seconds, void *context, void (*fire)(void *)) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ fire(context); });
+}
 void broder_fetch(void *url, void *context, void (*done)(void *, void *, void *)) {
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:(__bridge NSURL *)url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:60];
     [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {

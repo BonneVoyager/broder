@@ -13,6 +13,7 @@ const tab_drag = @import("tab_drag.zig");
 const favicons = @import("favicons.zig");
 const browser_session = @import("browser_session.zig");
 const web_host = @import("web_host.zig");
+const gpu_process = @import("gpu_process.zig");
 const window_features = @import("window_features.zig");
 const internal_pages = @import("internal_pages.zig");
 const internal_bridge = @import("internal_bridge.zig");
@@ -171,6 +172,8 @@ const Tab = struct {
             // native event, inspector, or pending snapshot still retains its view.
             send(self.web, "_close", void, .{});
             o.release(self.web);
+            // WebKit's GPU process can keep a closed page's surfaces.
+            gpu_process.scheduleCheck(collectWebViews);
         }
         o.release(self.id);
         o.release(self.url);
@@ -1555,6 +1558,11 @@ fn forWeb(web: Id) ?struct { window: *Window, tab: *Tab } {
         };
     }
     return null;
+}
+fn collectWebViews(views: *std.ArrayList(Id)) void {
+    for (windows.items) |w| if (!w.closed) {
+        for (w.tabs.items) |tab| if (tab.web != null) views.append(alloc, tab.web) catch return;
+    };
 }
 fn forNative(native: Id) ?*Window {
     for (windows.items) |w| if (!w.closed and w.native == native) {
@@ -5010,6 +5018,119 @@ test "closing playing tabs and windows stops media and renderer activity" {
             try std.testing.expect(evaluation.done and evaluation.failed);
         }
     }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn broder_gpu_connection_count(Id, ?*anyopaque, *const fn (?*anyopaque, isize) callconv(.c) void) void;
+const ConnectionCount = struct {
+    done: bool = false,
+    value: isize = -1,
+    fn counted(context: ?*anyopaque, connections: isize) callconv(.c) void {
+        const self: *ConnectionCount = @ptrCast(@alignCast(context.?));
+        self.* = .{ .done = true, .value = connections };
+    }
+};
+fn testVideoTime(web: Id) !f64 {
+    const result = try testJavaScript(web, "video.error ? -1 : video.currentTime");
+    defer o.release(result);
+    return send(result, "doubleValue", f64, .{});
+}
+
+test "recycling the GPU process keeps pages and playback running" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    const w = try makeWindowMode(null, null, true, .regular, null);
+    defer closeWindow(w);
+    const probe = try testPlayingVideo(w, port);
+    defer o.release(probe);
+    const tab = w.selected().?;
+
+    var views: std.ArrayList(Id) = .empty;
+    defer views.deinit(alloc);
+    collectWebViews(&views);
+    try std.testing.expect(std.mem.indexOfScalar(Id, views.items, tab.web) != null);
+    const state = gpu_process.snapshot(views.items);
+    try std.testing.expect(state.live >= 1);
+    try std.testing.expect(state.media_playing);
+
+    var count = ConnectionCount{};
+    broder_gpu_connection_count(tab.web, &count, ConnectionCount.counted);
+    const counted_by = model.now() + 5;
+    while (!count.done and model.now() < counted_by) pump();
+    try std.testing.expect(count.done);
+    try std.testing.expect(count.value >= 1);
+
+    const page_process = send(tab.web, "_webProcessIdentifier", c_int, .{});
+    const before = gpu_process.gpuProcess(tab.web) orelse return error.NoGPUProcess;
+    try std.testing.expect(gpu_process.recycle(tab.web));
+    const relaunched_by = model.now() + 10;
+    while (model.now() < relaunched_by) {
+        if (gpu_process.gpuProcess(tab.web)) |pid| if (pid != before) break;
+        pump();
+    }
+    const after = gpu_process.gpuProcess(tab.web) orelse return error.NoGPUProcess;
+    try std.testing.expect(after != before);
+    // The page keeps its web process and its media element recovers.
+    try std.testing.expectEqual(page_process, send(tab.web, "_webProcessIdentifier", c_int, .{}));
+    // The fixture loops, so require playback to advance rather than grow.
+    const settle = model.now() + 2;
+    while (model.now() < settle) pump();
+    const resumed = try testVideoTime(tab.web);
+    const later_by = model.now() + 0.5;
+    while (model.now() < later_by) pump();
+    const later = try testVideoTime(tab.web);
+    try std.testing.expect(resumed >= 0 and later >= 0 and later != resumed);
+    const playing = try testJavaScript(tab.web, "!video.paused && !video.error");
+    defer o.release(playing);
+    try std.testing.expect(send(playing, "boolValue", bool, .{}));
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "closing a tab checks the GPU process and recycles it when connections are stale" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const saved = gpu_process.policy;
+    defer gpu_process.policy = saved;
+    defer gpu_process.enabled = false;
+    // Without YouTube, treat every connection as stale.
+    gpu_process.policy = .{ .soft = 0, .hard = 0, .cooldown = 0 };
+    gpu_process.enabled = true;
+    const w = try makeWindowMode(null, null, true, .regular, null);
+    defer closeWindow(w);
+    const survivor = w.selected().?;
+    try load(w, survivor, a.url("about:blank#survivor"));
+    try w.sync();
+    const closing_id = try w.store.add(.web, a.url("about:blank#closing"), true);
+    try w.sync();
+    const closing_tab = w.selected().?;
+    try std.testing.expect(eq(closing_tab.id, closing_id));
+    w.ensureWebView(closing_tab);
+    const rendered = try testJavaScript(closing_tab.web, "document.body.style.background='red'; 1");
+    o.release(rendered);
+    const ready_by = model.now() + 10;
+    while (gpu_process.gpuProcess(survivor.web) == null and model.now() < ready_by) pump();
+    const before = gpu_process.gpuProcess(survivor.web) orelse return error.NoGPUProcess;
+    try w.store.close(closing_id);
+    try w.sync();
+    try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+    const recycled_by = model.now() + gpu_process.check_delay + 10;
+    while (model.now() < recycled_by) {
+        if (gpu_process.gpuProcess(survivor.web)) |pid| if (pid != before) break;
+        pump();
+    }
+    const after = gpu_process.gpuProcess(survivor.web) orelse return error.NoGPUProcess;
+    try std.testing.expect(after != before);
+    const alive = try testJavaScript(survivor.web, "'alive'");
+    defer o.release(alive);
+    try std.testing.expectEqualStrings("alive", o.text(alive));
     try std.testing.expect(broder_test_desktop_isolated());
 }
 
