@@ -979,16 +979,23 @@ const Window = struct {
         if (destination) |d| if (d.kind == .navigation or d.force_search) try self.suggestion(d.text, d.url, d.kind == .search);
         const rows = try self.store.searchWithTabMode(if (destination) |d| d.text else text, self.vertical_tabs);
         defer rows.deinit();
+        // Typed queries return matching commands first; searching outranks
+        // switching to an open tab or reopening history.
+        var search_at: ?usize = null;
         while (try rows.next()) {
+            if (search_at == null and !std.mem.startsWith(u8, rows.text(0), "command-")) search_at = self.results.items.len;
             if (commandAction(rows.text(4))) |action| if (!self.supportsAction(action)) continue;
             try self.results.append(alloc, .{ .title = o.retain(str(rows.text(1))), .subtitle = o.retain(str(rows.text(2))), .symbol = o.retain(str(rows.text(3))), .action = o.retain(str(rows.text(4))), .address = if (rows.isNull(5)) null else o.retain(str(rows.text(5))), .tab = if (rows.isNull(6)) null else o.retain(str(rows.text(6))), .window = if (rows.isNull(7)) null else o.retain(str(rows.text(7))), .source_visit = if (std.mem.startsWith(u8, rows.text(0), "history-")) std.fmt.parseInt(i64, rows.text(0)[8..], 10) catch null else null });
         }
-        if (destination) |d| if (d.kind == .search and !d.force_search) try self.suggestion(d.text, d.url, true);
+        if (destination) |d| if (d.kind == .search and !d.force_search) try self.suggestionAt(search_at orelse self.results.items.len, d.text, d.url, true);
     }
     fn suggestion(self: *Window, text: []const u8, url: Id, search_: bool) !void {
+        try self.suggestionAt(self.results.items.len, text, url, search_);
+    }
+    fn suggestionAt(self: *Window, index: usize, text: []const u8, url: Id, search_: bool) !void {
         var buf: [8192]u8 = undefined;
         const title = try std.fmt.bufPrint(&buf, "{s}{s}{s}", .{ if (search_) "Search for “" else "Go to ", text, if (search_) "”" else "" });
-        try self.results.append(alloc, .{ .title = o.retain(str(title)), .subtitle = o.retain(str(if (search_) "DuckDuckGo" else a.absolute(url))), .symbol = o.retain(str(if (search_) "magnifyingglass" else "arrow.right")), .action = o.retain(str("navigate")), .address = o.retain(str(a.absolute(url))), .tab = null, .window = null });
+        try self.results.insert(alloc, index, .{ .title = o.retain(str(title)), .subtitle = o.retain(str(if (search_) "DuckDuckGo" else a.absolute(url))), .symbol = o.retain(str(if (search_) "magnifyingglass" else "arrow.right")), .action = o.retain(str("navigate")), .address = o.retain(str(a.absolute(url))), .tab = null, .window = null });
     }
     fn renderResults(self: *Window) void {
         const rows = if (self.palette_rows) |*rows| rows else return;
@@ -3895,7 +3902,10 @@ test "AppKit window palette and live WebKit tab identity" {
     try std.testing.expect(broder_test_key(w.native, "x", 0, 7));
     try std.testing.expectEqualStrings("x", ui.native.textField(w.input).text());
     // Text editing must notify the real delegate and filter without calling search here.
-    try std.testing.expectEqualStrings("Search for “x”", o.text(w.results.items[w.results.items.len - 1].title));
+    // Searching follows matching commands and precedes tabs and history.
+    var leading_commands: usize = 0;
+    while (w.results.items[leading_commands].address == null and w.results.items[leading_commands].tab == null) leading_commands += 1;
+    try std.testing.expectEqualStrings("Search for “x”", o.text(w.results.items[leading_commands].title));
     try std.testing.expect(send(w.input, "currentEditor", Id, .{}) == editor);
     // Real editing updates both the destination and its visible action.
     for ([_][3][]const u8{
@@ -9132,6 +9142,20 @@ test "internal pages history checkbox ranges delete only selected session visits
     try testWaitScript(web, "[...document.querySelectorAll('.history-url, .history-info button')].every(e=>getComputedStyle(e).whiteSpace === 'nowrap')");
 }
 
+test "typing an open tab's title searches before offering to switch to it" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    const video = try w.store.add(.web, a.url("https://video.test/steve"), false);
+    try w.store.db.execute("UPDATE tabs SET title='Steve Jobs interview' WHERE id=?", &.{value(video)});
+    ui.native.textField(w.input).setText("steve jobs");
+    try w.search();
+    try std.testing.expectEqualStrings("Search for “steve jobs”", o.text(w.results.items[0].title));
+    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
+    try std.testing.expect(eqText(w.results.items[1].action, "tab") and eq(w.results.items[1].tab, video));
+}
 test "vertical tabs header shares the selected tab menu and palette switches both orientations" {
     const pool = o.pool();
     defer o.release(pool);

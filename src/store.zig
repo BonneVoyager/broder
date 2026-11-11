@@ -752,6 +752,8 @@ test "Zig SQLite matching sees writes immediately and preserves literal Unicode 
     try std.testing.expectEqual(@as(i64, 1), replacement.integer(0));
     const id = try store.add(.web, a.url("https://tab.test"), true);
     try db.execute("UPDATE tabs SET title='Unique needle' WHERE id=?", &.{obj(id)});
+    // The selected tab never matches itself.
+    _ = try store.add(.web, null, true);
     const found = try store.search("unique needle");
     defer found.deinit();
     try std.testing.expect(try found.next());
@@ -765,6 +767,42 @@ test "Zig SQLite matching sees writes immediately and preserves literal Unicode 
     defer command.deinit();
     try std.testing.expect(try command.next());
     try std.testing.expectEqualStrings("quit", command.text(4));
+}
+
+test "palette lists typed commands first, hides the current tab and demotes the tab just left" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var store = try Store.init(db, null);
+    defer store.deinit();
+    const left = try store.add(.web, a.url("https://left.test"), true);
+    const other = try store.add(.web, a.url("https://other.test"), false);
+    const current = try store.add(.web, a.url("https://current.test"), true);
+    try db.exec("UPDATE tabs SET title='Needle tab' WHERE url IS NOT NULL; UPDATE commands SET title='Needle command' WHERE id='quit'");
+    const typed = try store.search("needle");
+    defer typed.deinit();
+    try std.testing.expect(try typed.next());
+    try std.testing.expectEqualStrings("quit", typed.text(4));
+    try std.testing.expect(try typed.next());
+    try std.testing.expectEqualStrings(o.text(other), typed.text(6));
+    try std.testing.expect(try typed.next());
+    try std.testing.expectEqualStrings(o.text(left), typed.text(6));
+    try std.testing.expect(!try typed.next());
+    const empty = try store.search("");
+    defer empty.deinit();
+    var saw_left = false;
+    var last_action: [64]u8 = undefined;
+    var last_len: usize = 0;
+    while (try empty.next()) {
+        try std.testing.expect(!std.mem.eql(u8, empty.text(6), o.text(current)));
+        if (std.mem.eql(u8, empty.text(6), o.text(left))) saw_left = true;
+        last_len = empty.text(4).len;
+        @memcpy(last_action[0..last_len], empty.text(4));
+    }
+    try std.testing.expect(saw_left);
+    // With nothing typed, commands stay below tabs.
+    try std.testing.expect(!std.mem.eql(u8, last_action[0..last_len], "tab"));
 }
 
 test "palette history is latest per URL suppresses open tabs and is bounded in recency order" {
