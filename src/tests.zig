@@ -24,6 +24,7 @@ test {
     _ = @import("activity.zig");
     _ = @import("app.zig");
     _ = @import("policies.zig");
+    _ = @import("app_links.zig");
     _ = @import("adblock.zig");
     _ = @import("downloads.zig");
     _ = @import("gpu_process.zig");
