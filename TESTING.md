@@ -314,6 +314,14 @@ is covered by the service, host and frontend checks above. WebKit still loads
 local HTML, evaluates JavaScript, and fetches
 favicon fixtures through the production URL session.
 
+The direct-video regression opens `/playback.mp4` as the top-level document in
+regular and private windows. It checks native video controls, decoded frames and
+automatic playback, then downloads the same MP4 through the context-menu download
+delegate and compares the saved bytes with the fixture. WebKit's media-document
+handoff (`WebKitErrorDomain` 204, “Plug-in handled load”) must leave the player
+intact; the failure-page regression also explicitly checks that this status is
+ignored alongside canceled loads and navigation-policy interruptions.
+
 The media-close regression streams a local H.264/AAC video through the loopback
 server, verifies advancing video frames and WebKit's audible state, then closes
 the selected tab, a background tab through its close button, or its window in

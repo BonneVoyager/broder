@@ -16,7 +16,9 @@ pub fn showFailure(web: o.Id, failure: o.Id) bool {
     const code = o.send(failure, "code", isize, .{});
     const domain = o.send(failure, "domain", o.Id, .{});
     if (code == -999 and o.send(domain, "isEqualToString:", bool, .{NSURLErrorDomain})) return false; // NSURLErrorCancelled
-    if (code == 102 and o.send(domain, "isEqualToString:", bool, .{o.string("WebKitErrorDomain")})) return false; // Frame load interrupted by download/policy.
+    // WebKit reports a media-document handoff as WebKitErrorPlugInHandledLoad
+    // (204). Replacing that document with an error page destroys its player.
+    if ((code == 102 or code == 204) and o.send(domain, "isEqualToString:", bool, .{o.string("WebKitErrorDomain")})) return false;
     const info = o.send(failure, "userInfo", o.Id, .{});
     var url = o.send(info, "objectForKey:", o.Id, .{NSURLErrorFailingURLErrorKey});
     if (url == null) {

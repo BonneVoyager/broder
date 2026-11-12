@@ -4966,6 +4966,54 @@ fn testPlayingVideo(w: *Window, port: c_int) !Id {
     return error.VideoDidNotStart;
 }
 
+test "direct video URLs play inline and support context downloads" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    download_manager = .{ .db = database.?, .delegate = delegate, .changed = downloadsChanged, .progress_changed = downloadsProgressChanged };
+    defer {
+        download_manager.?.deinit();
+        download_manager = null;
+    }
+    const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const directory = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(files, "removeItemAtURL:error:", bool, .{ directory, @as(Id, null) });
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer closeWindow(w);
+        w.dismissPalette();
+        try w.store.db.setSetting("downloads.directory", a.absolute(directory));
+        var buffer: [160]u8 = undefined;
+        const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/playback.mp4", .{port}));
+        const tab = w.selected().?;
+        try load(w, tab, url);
+        try w.sync();
+        try waitForPath(tab.web, "/playback.mp4");
+        try testWaitScript(tab.web, "!!document.querySelector('video') && document.querySelector('video').videoWidth > 0");
+        try testWaitScript(tab.web, "!document.querySelector('video').paused && document.querySelector('video').currentTime > 0.1");
+        try std.testing.expect(w.selected() == tab);
+        try testWaitScript(tab.web, "document.querySelector('video').controls");
+        // Exercise the same real WKDownload and delegate callback used by
+        // WebKit's preserved Download Video context-menu action.
+        try std.testing.expect(broder_test_context_download(tab.web, url));
+        const deadline = model.now() + 10;
+        while (try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{}) == 0 and model.now() < deadline) pump();
+        try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{}));
+        const destination = a.url(o.text(try w.store.db.string("SELECT destination FROM downloads WHERE status='completed'", &.{})));
+        const saved = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{destination});
+        const original = send(o.cls("NSData"), "dataWithContentsOfFile:", Id, .{str("test/fixtures/playback.mp4")});
+        try std.testing.expect(saved != null and send(saved, "isEqualToData:", bool, .{original}));
+        try std.testing.expectEqualStrings("/playback.mp4", o.text(send(send(tab.web, "URL", Id, .{}), "path", Id, .{})));
+        try w.store.db.execute("DELETE FROM settings WHERE key='downloads.directory'", &.{});
+    }
+}
+
 test "closing playing tabs and windows stops media and renderer activity" {
     const pool = o.pool();
     defer o.release(pool);
@@ -6495,6 +6543,7 @@ test "OAuth failure pages preserve error addresses without replacing canceled na
     for ([_]struct { domain: []const u8, code: isize }{
         .{ .domain = "NSURLErrorDomain", .code = -999 },
         .{ .domain = "WebKitErrorDomain", .code = 102 },
+        .{ .domain = "WebKitErrorDomain", .code = 204 },
     }) |ignored| {
         const failure = send(o.cls("NSError"), "errorWithDomain:code:userInfo:", Id, .{ str(ignored.domain), ignored.code, info });
         try std.testing.expect(!web_host.showFailure(tab.web, failure));
