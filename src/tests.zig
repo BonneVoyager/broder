@@ -12,6 +12,7 @@ test {
     _ = @import("internal_pages.zig");
     _ = @import("internal_bridge.zig");
     _ = @import("settings_service.zig");
+    _ = @import("appearance.zig");
     _ = @import("settings_commands.zig");
     _ = @import("extensions_bridge.zig");
     _ = @import("history_service.zig");

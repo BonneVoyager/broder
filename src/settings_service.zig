@@ -6,6 +6,7 @@ const j = @import("internal_json.zig");
 const sql = @import("database.zig");
 const model = @import("store.zig");
 const policies = @import("policies.zig");
+const appearance = @import("appearance.zig");
 const Id = o.Id;
 pub const Decision = policies.Decision;
 pub const Kind = policies.Kind;
@@ -21,6 +22,7 @@ pub const Status = struct {
     adblock_installed: bool,
     adblock_enabled: bool,
     high_refresh_rate: bool,
+    look: appearance.Look = .{},
     adblock_updating: bool,
     adblock_status: []const u8,
     adblock_summary: Id,
@@ -55,6 +57,7 @@ pub fn snapshot(db: sql.Database, status: Status) !Id {
     j.set(values, "permissions.sites", sites);
     j.set(values, "adblock.enabled", j.boolean(status.adblock_enabled));
     j.set(values, "display.highRefreshRate", j.boolean(status.high_refresh_rate));
+    appearance.snapshot(values, status.look);
     const expanded = o.send(status.download_directory orelse o.string("~/Downloads"), "stringByExpandingTildeInPath", Id, .{});
     var resolved: [max_text + 1]u8 = undefined;
     const directory = resolveDirectory(o.text(expanded), &resolved) catch o.text(o.send(expanded, "stringByStandardizingPath", Id, .{}));
@@ -93,6 +96,8 @@ pub const Mutation = union(enum) {
     adblock_enabled: Update(bool),
     /// Application-wide; WebKit reads it only when a web view is created.
     high_refresh_rate: Update(bool),
+    /// Application-wide window chrome; null resets to the default.
+    appearance: struct { key: appearance.Key, value: ?appearance.Text },
     /// Absolute resolved directory; persisted as a file URL by apply.
     download_directory: Update([]const u8),
 
@@ -127,6 +132,7 @@ pub const Changes = struct {
     location: bool = false,
     adblock: bool = false,
     display: bool = false,
+    appearance: bool = false,
     downloads: bool = false,
 
     fn permission(self: *Changes, kind: Kind) void {
@@ -208,7 +214,7 @@ fn resolveDirectory(path: []const u8, buffer: *[max_text + 1]u8) ![]const u8 {
 
 /// Application-wide values are stored in the regular profile even from private windows.
 fn globalKey(name: []const u8) bool {
-    return std.mem.eql(u8, name, "adblock.enabled") or std.mem.eql(u8, name, "display.highRefreshRate");
+    return std.mem.eql(u8, name, "adblock.enabled") or std.mem.eql(u8, name, "display.highRefreshRate") or appearance.key(name) != null;
 }
 
 fn append(allocator: std.mem.Allocator, list: *std.ArrayList(Mutation), operation: Mutation) !void {
@@ -219,7 +225,7 @@ fn append(allocator: std.mem.Allocator, list: *std.ArrayList(Mutation), operatio
 /// Own every string and validate the whole object before mutation. Null means
 /// reset; optional permission fields distinguish omitted keys from resets.
 pub fn parsePatch(allocator: std.mem.Allocator, params: Id) !Patch {
-    const fields = try keys(params, 9);
+    const fields = try keys(params, 9 + appearance.Key.count);
     var list: std.ArrayList(Mutation) = .empty;
     var profile_scope = false;
     errdefer {
@@ -273,6 +279,8 @@ pub fn parsePatch(allocator: std.mem.Allocator, params: Id) !Patch {
             try append(allocator, &list, .{ .adblock_enabled = if (value == j.nullValue()) .reset else .{ .set = try j.boolValue(value) } });
         } else if (std.mem.eql(u8, name, "display.highRefreshRate")) {
             try append(allocator, &list, .{ .high_refresh_rate = if (value == j.nullValue()) .reset else .{ .set = try j.boolValue(value) } });
+        } else if (appearance.key(name)) |k| {
+            try append(allocator, &list, .{ .appearance = .{ .key = k, .value = try appearance.parse(k, value) } });
         } else if (std.mem.eql(u8, name, "downloads.directory")) {
             var path: Update([]const u8) = .reset;
             if (value != j.nullValue()) {
@@ -291,12 +299,13 @@ fn sameTarget(first: Mutation, second: Mutation) bool {
         .zoom_site => |site| std.mem.eql(u8, site.origin, second.zoom_site.origin),
         .permission_site => |site| std.mem.eql(u8, site.origin, second.permission_site.origin),
         .permission_default => |permission| permission.kind == second.permission_default.kind,
+        .appearance => |value| value.key == second.appearance.key,
         else => true,
     };
 }
 
 fn validatePatch(patch: Patch) !void {
-    if (patch.operations.len > 2 * max_entries + 7) return error.InvalidParameters;
+    if (patch.operations.len > 2 * max_entries + 7 + appearance.Key.count) return error.InvalidParameters;
     for (patch.operations, 0..) |operation, index|
         for (patch.operations[0..index]) |previous| {
             if (sameTarget(operation, previous)) return error.InvalidParameters;
@@ -311,6 +320,9 @@ fn validatePatch(patch: Patch) !void {
             if (site.level) |n| try validateZoom(n);
         },
         .permission_site => |site| try validateOrigin(site.origin),
+        .appearance => |value| if (value.value) |text| {
+            if (!std.mem.eql(u8, (try appearance.canonical(value.key, text.slice())).slice(), text.slice())) return error.InvalidParameters;
+        },
         .download_directory => |value| switch (value) {
             .reset => {},
             .set => |path| {
@@ -354,7 +366,7 @@ pub fn apply(db: sql.Database, global_db: sql.Database, patch: Patch) !Changes {
             global = true;
             if (value == .set and value.set) enabling = true;
         },
-        .high_refresh_rate => global = true,
+        .high_refresh_rate, .appearance => global = true,
         else => profile = true,
     };
     if (global and profile and db.handle != global_db.handle) return error.MixedScopes;
@@ -410,6 +422,11 @@ pub fn apply(db: sql.Database, global_db: sql.Database, patch: Patch) !Changes {
         .high_refresh_rate => |value| {
             try target.setSetting("display.highRefreshRate", if (value == .set and value.set) "1" else "0");
             changes.display = true;
+        },
+        .appearance => |value| {
+            var buffer: [64]u8 = undefined;
+            try target.setSetting(try std.fmt.bufPrint(&buffer, "appearance.{s}", .{@tagName(value.key)}), if (value.value) |text| text.slice() else null);
+            changes.appearance = true;
         },
         .download_directory => |value| {
             var buffer: [3 * max_text + 8]u8 = undefined;
@@ -518,6 +535,7 @@ test "settings mutations revalidate native typed values and reject duplicate tar
         .{ .permission_site = .{ .origin = "https://example.test", .values = .{} } },
         .{ .adblock_enabled = .{ .set = false } },
         .{ .high_refresh_rate = .{ .set = true } },
+        .{ .appearance = .{ .key = .frost, .value = null } },
         .{ .download_directory = .reset },
     };
     for (targets) |operation| {
@@ -743,4 +761,49 @@ test "settings mutations revalidate directory existence before any typed patch w
     try std.testing.expectError(error.InvalidParameters, apply(db, db, patch));
     try std.testing.expect(try db.setting("zoom.default") == null);
     try std.testing.expect(try db.setting("downloads.directory") == null);
+}
+
+test "settings mutations appearance patches are global canonical and validated" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const regular = try sql.Database.openEphemeral();
+    defer regular.deinit();
+    const private = try sql.Database.openEphemeral();
+    defer private.deinit();
+    const changes = try testApply(private, regular,
+        \\{"appearance.glass":"clear","appearance.frost":0.456,"appearance.tint":"#7B5CFF","appearance.tintSecondary":null,"appearance.framePadding":8,"appearance.frameBorder":"gradient","display.highRefreshRate":false}
+    );
+    try std.testing.expect(changes.appearance and changes.display and !changes.zoom);
+    try std.testing.expectEqualStrings("clear", o.text(try regular.setting("appearance.glass")));
+    try std.testing.expectEqualStrings("0.46", o.text(try regular.setting("appearance.frost")));
+    try std.testing.expectEqualStrings("#7b5cff", o.text(try regular.setting("appearance.tint")));
+    try std.testing.expectEqualStrings("8", o.text(try regular.setting("appearance.framePadding")));
+    try std.testing.expect(try private.setting("appearance.glass") == null);
+    const look = appearance.load(regular);
+    try std.testing.expectEqual(appearance.Border.gradient, look.frame_border);
+    var status = testStatus();
+    status.look = look;
+    const values = j.get(try snapshot(regular, status), "values");
+    try std.testing.expectEqualStrings("#7b5cff", try j.string(j.get(values, "appearance.tint")));
+    try std.testing.expect(j.get(values, "appearance.tintSecondary") == j.nullValue());
+    try std.testing.expectEqual(@as(f64, 0.46), try j.numeric(j.get(values, "appearance.frost")));
+    try std.testing.expectEqual(@as(f64, 135), try j.numeric(j.get(values, "appearance.gradientAngle")));
+    _ = try testApply(regular, regular, "{\"appearance.glass\":null,\"appearance.tint\":null}");
+    try std.testing.expect(try regular.setting("appearance.glass") == null);
+    try std.testing.expect(appearance.load(regular).tint == null);
+    try std.testing.expectError(error.MixedScopes, testApply(private, regular, "{\"appearance.frost\":1,\"zoom.default\":2}"));
+    for ([_][]const u8{
+        "{\"appearance.glass\":\"frosted\"}",   "{\"appearance.frost\":1.5}",          "{\"appearance.frost\":\"0.5\"}",
+        "{\"appearance.tint\":\"red\"}",        "{\"appearance.tint\":\"#12345\"}",  "{\"appearance.framePadding\":-1}",
+        "{\"appearance.frameRadius\":40}",       "{\"appearance.frameBorder\":true}",   "{\"appearance.unknown\":1}",
+        "{\"appearance.gradientAngle\":361}",
+    }) |text| {
+        errdefer std.debug.print("invalid appearance patch accepted: {s}\n", .{text});
+        try std.testing.expectError(error.InvalidParameters, testApply(regular, regular, text));
+    }
+    try std.testing.expectEqualStrings("0.46", o.text(try regular.setting("appearance.frost")));
+    var two: appearance.Text = .{ .len = 1 };
+    two.buffer[0] = '2';
+    const forged = [_]Mutation{.{ .appearance = .{ .key = .frost, .value = two } }};
+    try std.testing.expectError(error.InvalidParameters, apply(regular, regular, .{ .allocator = std.testing.allocator, .operations = &forged }));
 }

@@ -34,6 +34,17 @@ The shared client exports `settings.get()` and `settings.patch({...})`.
     "permissions.sites": {"https://example.com": {"microphone": "block"}},
     "adblock.enabled": false,
     "display.highRefreshRate": false,
+    "appearance.glass": "regular",
+    "appearance.frost": 1,
+    "appearance.tint": null,
+    "appearance.tintSecondary": null,
+    "appearance.tintStrength": 0.4,
+    "appearance.gradientAngle": 135,
+    "appearance.grain": 0,
+    "appearance.framePadding": 5,
+    "appearance.frameRadius": 10,
+    "appearance.frameBorder": "subtle",
+    "appearance.frameShadow": 0,
     "downloads.directory": "/Users/example/Downloads"
   },
   "status": {
@@ -64,6 +75,13 @@ await settings.patch({
 | `permissions.sites` | Object merging origins to partial permission objects; a permission's `null` removes that override; an origin's `null` removes all its overrides |
 | `adblock.enabled` | Boolean; `null` resets to false; enabling requires an installed filter |
 | `display.highRefreshRate` | Boolean; `null` resets to false; true lets pages render at the display's full refresh rate (e.g. 120 fps) instead of ~60 fps, for web views created afterwards |
+| `appearance.glass` | `"regular"`, `"clear"` or `"none"` window glass; `null` resets to `"regular"` |
+| `appearance.frost`, `appearance.tintStrength`, `appearance.grain`, `appearance.frameShadow` | Number from 0 through 1, stored to two decimals; `null` resets (frost 1, tint strength 0.4, grain 0, shadow 0) |
+| `appearance.tint`, `appearance.tintSecondary` | `"#rrggbb"` color (stored lowercase) or `null` for no tint / a solid tint without gradient |
+| `appearance.gradientAngle` | Whole degrees from 0 through 360; `null` resets to 135 |
+| `appearance.framePadding` | Whole points from 0 through 20 around the page; `null` resets to 5 |
+| `appearance.frameRadius` | Whole points from 0 through 28; `null` resets to 10 |
+| `appearance.frameBorder` | `"none"`, `"subtle"` (hairline) or `"gradient"` (specular rim); `null` resets to `"subtle"` |
 | `downloads.directory` | Existing absolute directory path; `null` resets to the default Downloads directory |
 
 The two site maps cannot themselves be null. Origins must be canonical HTTP(S)
@@ -79,8 +97,9 @@ any validation or storage failure leaves settings unchanged. Live-view changes a
 invalidation events occur only after commit. An empty patch succeeds without
 invalidating pages. Successful patches return `{}`. Forms retain focus and scroll.
 
-Profile values use the native caller's session. `adblock.enabled` and
-`display.highRefreshRate` are application-wide. In private browsing, a patch
+Profile values use the native caller's session. `adblock.enabled`,
+`display.highRefreshRate` and every `appearance.*` key are application-wide;
+appearance changes restyle all open windows immediately. In private browsing, a patch
 mixing these global keys with profile keys is rejected
 with `MixedScopes` before writes; send separate patches for the separate scopes.
 This avoids claiming atomicity across independent SQLite databases. Regular-profile

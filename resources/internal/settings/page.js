@@ -135,6 +135,120 @@ function createPermissionRow(origin) {
   return { root, reset, selects, controls: [reset, ...Object.values(selects)] };
 }
 
+// Appearance knobs patch live while dragging. One request is in flight per
+// control and only the newest value waits, so slow saves never queue up.
+const dragging = new Set();
+const live = new Map();
+const appearanceDefaults = {
+  'appearance.glass': 'regular', 'appearance.frost': 1, 'appearance.tint': null, 'appearance.tintSecondary': null,
+  'appearance.tintStrength': 0.4, 'appearance.gradientAngle': 135, 'appearance.grain': 0,
+  'appearance.framePadding': 5, 'appearance.frameRadius': 10, 'appearance.frameBorder': 'subtle', 'appearance.frameShadow': 0,
+};
+const presets = [
+  { name: 'Classic', values: {} },
+  { name: 'Aurora', values: { 'appearance.tint': '#6d5dfc', 'appearance.tintSecondary': '#f472b6', 'appearance.tintStrength': 0.55, 'appearance.grain': 0.35, 'appearance.framePadding': 8, 'appearance.frameBorder': 'gradient', 'appearance.frameShadow': 0.45 } },
+  { name: 'Mist', values: { 'appearance.glass': 'clear', 'appearance.tint': '#dbe4f3', 'appearance.tintSecondary': '#efe4fb', 'appearance.tintStrength': 0.5, 'appearance.gradientAngle': 160, 'appearance.grain': 0.15, 'appearance.framePadding': 7, 'appearance.frameRadius': 14, 'appearance.frameBorder': 'gradient', 'appearance.frameShadow': 0.3 } },
+  { name: 'Liquid', values: { 'appearance.glass': 'clear', 'appearance.frost': 0.55, 'appearance.framePadding': 10, 'appearance.frameRadius': 18, 'appearance.frameBorder': 'gradient', 'appearance.frameShadow': 0.25 } },
+  { name: 'Dusk', values: { 'appearance.tint': '#f97316', 'appearance.tintSecondary': '#7c3aed', 'appearance.tintStrength': 0.5, 'appearance.gradientAngle': 120, 'appearance.grain': 0.3, 'appearance.framePadding': 8, 'appearance.frameRadius': 12, 'appearance.frameBorder': 'gradient', 'appearance.frameShadow': 0.4 } },
+].map(preset => ({ ...preset, values: { ...appearanceDefaults, ...preset.values } }));
+const ranges = {
+  'appearance-frost': ['appearance.frost', n => `${Math.round(n * 100)}%`],
+  'appearance-tint-strength': ['appearance.tintStrength', n => `${Math.round(n * 100)}%`],
+  'appearance-gradient-angle': ['appearance.gradientAngle', n => `${Math.round(n)}°`],
+  'appearance-grain': ['appearance.grain', n => `${Math.round(n * 100)}%`],
+  'appearance-frame-padding': ['appearance.framePadding', n => `${Math.round(n)} pt`],
+  'appearance-frame-radius': ['appearance.frameRadius', n => `${Math.round(n)} pt`],
+  'appearance-frame-shadow': ['appearance.frameShadow', n => `${Math.round(n * 100)}%`],
+};
+// Color inputs remember the last chosen color while the tint is switched off.
+element('appearance-tint').value = '#6d5dfc';
+element('appearance-tint-secondary').value = '#f472b6';
+const presetButtons = presets.map(preset => {
+  const button = node('button', undefined, 'preset');
+  button.type = 'button';
+  button.setAttribute('aria-pressed', 'false');
+  const swatch = node('span', undefined, 'preset-swatch');
+  swatch.setAttribute('aria-hidden', 'true');
+  const v = preset.values;
+  if (swatch.style && v['appearance.tint']) swatch.style.background = `linear-gradient(${v['appearance.gradientAngle']}deg, ${v['appearance.tint']}, ${v['appearance.tintSecondary'] || v['appearance.tint']})`;
+  button.append(swatch, node('span', preset.name));
+  button.addEventListener('click', () => patch(button, preset.values));
+  element('appearance-presets').append(button);
+  return { button, preset };
+});
+
+function livePatch(control, values, final = false) {
+  let state = live.get(control);
+  if (!state) live.set(control, state = { pending: null, running: false, final: false });
+  dragging.add(control);
+  state.pending = values;
+  state.final ||= final;
+  if (!state.running) pump(control, state);
+}
+async function pump(control, state) {
+  state.running = true;
+  element('error').textContent = '';
+  while (state.pending) {
+    const values = state.pending;
+    state.pending = null;
+    try { await settings.patch(values); } catch (error) { element('error').textContent = error.message; }
+  }
+  state.running = false;
+  if (state.final) {
+    live.delete(control);
+    dragging.delete(control);
+    await refresh();
+  }
+}
+
+function renderAppearance(values) {
+  for (const [id, [key, format]] of Object.entries(ranges)) {
+    if (!dragging.has(element(id))) element(id).value = String(values[key]);
+    element(`${id}-value`).textContent = format(Number(element(id).value));
+  }
+  value(element('appearance-glass'), values['appearance.glass']);
+  disabled(element('appearance-glass'));
+  value(element('appearance-frame-border'), values['appearance.frameBorder']);
+  disabled(element('appearance-frame-border'));
+  const tint = values['appearance.tint'];
+  const secondary = values['appearance.tintSecondary'];
+  if (!dragging.has(element('appearance-tint'))) element('appearance-tint').value = tint || element('appearance-tint').value;
+  if (!dragging.has(element('appearance-tint-secondary'))) element('appearance-tint-secondary').value = secondary || element('appearance-tint-secondary').value;
+  if (!busy.has(element('appearance-tint-enabled'))) element('appearance-tint-enabled').checked = tint !== null;
+  if (!busy.has(element('appearance-gradient-enabled'))) element('appearance-gradient-enabled').checked = secondary !== null;
+  disabled(element('appearance-tint-enabled'));
+  element('appearance-tint').disabled = tint === null;
+  disabled(element('appearance-gradient-enabled'), tint === null);
+  element('appearance-tint-secondary').disabled = tint === null || secondary === null;
+  element('appearance-tint-strength').disabled = tint === null;
+  element('appearance-gradient-angle').disabled = tint === null || secondary === null;
+  for (const { button, preset } of presetButtons) {
+    const active = Object.entries(preset.values).every(([key, expected]) => values[key] === expected);
+    button.setAttribute('aria-pressed', String(active));
+    disabled(button);
+  }
+  disabled(element('appearance-reset'), Object.entries(appearanceDefaults).every(([key, expected]) => values[key] === expected));
+}
+
+for (const [id, [key]] of Object.entries(ranges)) {
+  const control = element(id);
+  control.addEventListener('input', () => {
+    element(`${id}-value`).textContent = ranges[id][1](Number(control.value));
+    livePatch(control, { [key]: Number(control.value) });
+  });
+  control.addEventListener('change', () => livePatch(control, { [key]: Number(control.value) }, true));
+}
+for (const [id, key] of [['appearance-tint', 'appearance.tint'], ['appearance-tint-secondary', 'appearance.tintSecondary']]) {
+  const control = element(id);
+  control.addEventListener('input', () => livePatch(control, { [key]: control.value.toLowerCase() }));
+  control.addEventListener('change', () => livePatch(control, { [key]: control.value.toLowerCase() }, true));
+}
+element('appearance-tint-enabled').addEventListener('change', event => patch(event.target, { 'appearance.tint': event.target.checked ? element('appearance-tint').value.toLowerCase() : null }));
+element('appearance-gradient-enabled').addEventListener('change', event => patch(event.target, { 'appearance.tintSecondary': event.target.checked ? element('appearance-tint-secondary').value.toLowerCase() : null }));
+element('appearance-glass').addEventListener('change', event => patch(event.target, { 'appearance.glass': event.target.value }));
+element('appearance-frame-border').addEventListener('change', event => patch(event.target, { 'appearance.frameBorder': event.target.value }));
+element('appearance-reset').addEventListener('click', () => patch(element('appearance-reset'), Object.fromEntries(Object.keys(appearanceDefaults).map(key => [key, null]))));
+
 function render(data) {
   // Snapshot patches can change section heights. Keep the viewport where the
   // user left it rather than letting browser scroll anchoring follow a row.
@@ -155,6 +269,7 @@ function render(data) {
     zoomOptions(row.select, entry.level);
     disabled(row.reset);
   });
+  renderAppearance(values);
   if (!busy.has(element('high-refresh-rate'))) element('high-refresh-rate').checked = values['display.highRefreshRate'];
   disabled(element('high-refresh-rate'));
   const adblock = status.adblock;

@@ -35,6 +35,18 @@ button:disabled, select:disabled { opacity: .5; cursor: default; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 input[type='checkbox'] { accent-color: var(--accent); width: 16px; height: 16px; vertical-align: -3px; margin: 0 6px 0 0; }
 select { min-width: 94px; }
+.subheading { margin: 20px 0 4px; color: var(--secondary); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .4px; }
+.knob { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.knob output { min-width: 46px; text-align: right; font-variant-numeric: tabular-nums; color: var(--secondary); font-size: 13px; }
+.knob .inline { display: flex; align-items: center; color: var(--secondary); font-size: 13px; }
+input[type='range'] { width: 220px; accent-color: var(--accent); margin: 0; }
+input[type='color'] { width: 38px; height: 26px; padding: 0; border: 1px solid var(--border); border-radius: 7px; background: transparent; cursor: pointer; }
+input[type='color']:disabled, input[type='range']:disabled { opacity: .45; cursor: default; }
+.presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 10px; margin: 14px 0 6px; }
+.preset { display: flex; flex-direction: column; align-items: stretch; gap: 7px; padding: 7px 7px 6px; border-radius: 11px; text-align: left; font-size: 13px; }
+.preset[aria-pressed='true'] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.preset-swatch { position: relative; height: 46px; border-radius: 7px; overflow: hidden; background: var(--background); }
+.preset-swatch::after { content: ''; position: absolute; inset: 7px 7px 0 22px; border-radius: 5px 5px 0 0; background: var(--surface); box-shadow: 0 0 0 .5px rgba(0, 0, 0, .12), 0 2px 8px rgba(0, 0, 0, .14); }
 .origin { overflow-wrap: anywhere; }
 .site { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
 .error { color: var(--error); }
@@ -59,6 +71,7 @@ time { font-size: 12px; color: var(--secondary); white-space: nowrap; padding-to
   main { padding: 24px 16px 48px; }
   .section { padding: 16px; }
   .row { flex-wrap: wrap; gap: 8px; }
+  input[type='range'] { width: 150px; }
   .history-item { grid-template-columns: 16px minmax(0, 1fr); gap: 5px 12px; }
   .history-item time { grid-column: 2; }
 }

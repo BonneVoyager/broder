@@ -228,6 +228,49 @@ test('settings controls send only changed dotted keys, scoped map entries and re
   assert.deepEqual([...new Set(messages.map(message => message.method))].sort(), ['settings.get', 'settings.patch']);
 });
 
+test('settings appearance knobs patch live, coalesce drags and apply whole presets', async () => {
+  const messages = [];
+  let current = settingsFixture();
+  let release;
+  const env = await environment('settings', message => {
+    messages.push(message);
+    if (message.method === 'settings.get') return reply(message, current);
+    // Hold the first live patch so later drag positions must coalesce.
+    if (!release) return new Promise(resolve => { release = () => resolve({ id: message.id, result: {} }); });
+    return reply(message, {});
+  });
+  const patches = () => messages.filter(message => message.method === 'settings.patch').map(message => JSON.parse(JSON.stringify(message.params)));
+  assert.equal(env.get('appearance-frost-value').textContent, '100%');
+  assert.equal(env.get('appearance-tint-strength').disabled, true, 'tint knobs wait for a tint');
+  assert.equal(env.get('appearance-presets').children[0].getAttribute('aria-pressed'), 'true');
+  assert.equal(env.get('appearance-reset').disabled, true);
+  const frost = env.get('appearance-frost');
+  for (const position of ['0.9', '0.8', '0.7']) { frost.value = position; frost.dispatchEvent(new Event('input')); await tick(); }
+  assert.equal(frost.disabled, false, 'a dragged slider stays enabled');
+  assert.equal(env.get('appearance-frost-value').textContent, '70%');
+  frost.value = '0.6'; frost.dispatchEvent(new Event('change')); await tick();
+  release(); await tick(); await tick();
+  assert.deepEqual(patches(), [{ 'appearance.frost': 0.9 }, { 'appearance.frost': 0.6 }]);
+  env.get('appearance-tint-enabled').checked = true;
+  env.get('appearance-tint-enabled').dispatchEvent(new Event('change')); await tick();
+  assert.deepEqual(patches().at(-1), { 'appearance.tint': '#6d5dfc' });
+  env.get('appearance-frame-border').value = 'gradient';
+  env.get('appearance-frame-border').dispatchEvent(new Event('change')); await tick();
+  assert.deepEqual(patches().at(-1), { 'appearance.frameBorder': 'gradient' });
+  const aurora = env.get('appearance-presets').children[1];
+  aurora.click(); await tick();
+  const applied = patches().at(-1);
+  assert.equal(Object.keys(applied).length, 11, 'a preset sets every knob');
+  assert.equal(applied['appearance.tint'], '#6d5dfc');
+  current = { ...current, values: { ...current.values, ...applied } };
+  env.events.dispatchEvent(new Event('pageshow')); await tick(); await tick();
+  assert.equal(aurora.getAttribute('aria-pressed'), 'true');
+  assert.equal(env.get('appearance-tint-strength').disabled, false);
+  assert.equal(env.get('appearance-reset').disabled, false);
+  env.get('appearance-reset').click(); await tick();
+  assert.ok(Object.values(patches().at(-1)).every(value => value === null));
+});
+
 test('settings native actions use the command enum independently of writable settings', async () => {
   const messages = [];
   const env = await environment('settings', message => {

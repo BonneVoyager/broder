@@ -18,6 +18,7 @@ const window_features = @import("window_features.zig");
 const internal_pages = @import("internal_pages.zig");
 const internal_bridge = @import("internal_bridge.zig");
 const settings_service = @import("settings_service.zig");
+const chrome_look = @import("appearance.zig");
 const settings_commands = @import("settings_commands.zig");
 const history_service = @import("history_service.zig");
 const extensions_bridge = @import("extensions_bridge.zig");
@@ -107,9 +108,30 @@ const command: usize = 1 << 20;
 const shift: usize = 1 << 17;
 const option: usize = 1 << 19;
 const control: usize = 1 << 18;
-const content_inset: f64 = 5;
+// Application-wide window appearance; padding and radius follow its frame knobs.
+var look: chrome_look.Look = .{};
+var content_inset: f64 = 5;
 const content_top: f64 = 41;
-const content_radius: f64 = 10;
+var content_radius: f64 = 10;
+extern "c" fn broder_appearance_tint(Id, f64, f64, f64, f64, f64, f64, f64, f64) void;
+extern "c" fn broder_appearance_grain(Id, f64) void;
+extern "c" fn broder_appearance_fill(Id) void;
+extern "c" fn broder_appearance_frame(Id, Id, f64, c_long, f64, bool, f64, f64, f64, f64, f64, f64, f64) void;
+fn channels(color: chrome_look.Color) [3]f64 {
+    return .{ @as(f64, @floatFromInt(color.r)) / 255, @as(f64, @floatFromInt(color.g)) / 255, @as(f64, @floatFromInt(color.b)) / 255 };
+}
+fn loadLook() void {
+    look = if (database) |db| chrome_look.load(db) else .{};
+    content_inset = look.frame_padding;
+    content_radius = look.frame_radius;
+}
+fn appearanceChanged() void {
+    loadLook();
+    for (windows.items) |w| if (!w.closed) {
+        w.applyLook();
+        w.layout();
+    };
+}
 fn contentFrame(size: o.Size) o.Rect {
     return o.rect(content_inset, content_top, @max(0, size.width - content_inset * 2), @max(0, size.height - content_top - content_inset));
 }
@@ -229,6 +251,11 @@ const Window = struct {
     root: Id,
     backdrop: Id,
     window_glass: Id = null,
+    /// Gradient tint and film grain above the window glass, below the chrome.
+    tint_view: Id = null,
+    grain_view: Id = null,
+    /// Casts the content frame's shadow; content itself clips to its corners.
+    frame_shadow: Id = null,
     strip: Id,
     strip_scroll: Id,
     strip_doc: Id,
@@ -706,6 +733,9 @@ const Window = struct {
         const vertical = self.vertical_tabs and !self.popup;
         native_ui.frame(self.backdrop, native_ui.bounds(self.root));
         native_ui.frame(self.window_glass, native_ui.bounds(self.root));
+        native_ui.frame(self.tint_view, native_ui.bounds(self.root));
+        native_ui.frame(self.grain_view, native_ui.bounds(self.root));
+        if (self.tint_view != null) broder_appearance_fill(self.tint_view);
         var strip_right = size.width - 12;
         if (self.private_badge != null) {
             const window_control = send(self.native, "standardWindowButton:", Id, .{@as(usize, 2)});
@@ -752,8 +782,9 @@ const Window = struct {
         const start_page = self.showingStartPage();
         const background = if (start_page) native_ui.color("clearColor") else self.contentBackground();
         native_ui.background(self.content, background, if (start_page) 0 else content_radius);
-        native_ui.border(self.content, 0.12);
-        send(send(self.content, "layer", Id, .{}), "setBorderWidth:", void, .{@as(f64, if (start_page) 0 else 0.5)});
+        native_ui.border(self.content, if (look.frame_border == .gradient) 0.08 else 0.12);
+        send(send(self.content, "layer", Id, .{}), "setBorderWidth:", void, .{@as(f64, if (start_page or look.frame_border == .none) 0 else 0.5)});
+        self.layoutFrame(page_frame, !start_page);
         for (self.tabs.items) |tab| if (tab.web != null and !webFullscreen(tab.web)) {
             native_ui.frame(tab.web, native_ui.bounds(self.content));
         };
@@ -781,6 +812,38 @@ const Window = struct {
             const parent = send(button, "superview", Id, .{});
             f.origin.y = native_ui.bounds(parent).size.height - 20 - f.size.height / 2;
             native_ui.frame(button, f);
+        }
+    }
+    fn layoutFrame(self: *Window, page_frame: o.Rect, visible: bool) void {
+        if (self.frame_shadow == null) return;
+        native_ui.frame(self.frame_shadow, page_frame);
+        const first = if (look.tint) |c| channels(c) else [3]f64{ 1, 1, 1 };
+        const second = if (look.tint_secondary) |c| channels(c) else first;
+        const tinted = look.tint != null and self.mode == .regular;
+        broder_appearance_frame(self.content, self.frame_shadow, content_radius, @intFromEnum(look.frame_border), look.frame_shadow, visible, first[0], first[1], first[2], second[0], second[1], second[2], if (tinted) 1 else 0);
+    }
+    /// Applies the application-wide appearance knobs; callers relayout. Private
+    /// windows keep their own purple tint so they remain recognizable.
+    fn applyLook(self: *Window) void {
+        const workspace = send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{});
+        const reduced = send(workspace, "accessibilityDisplayShouldReduceTransparency", bool, .{});
+        send(self.backdrop, "setAlphaValue:", void, .{if (reduced) @as(f64, 1) else look.frost});
+        if (self.window_glass != null) {
+            send(self.window_glass, "setHidden:", void, .{look.glass == .none});
+            send(self.window_glass, "setStyle:", void, .{@as(isize, if (look.glass == .clear) 1 else 0)});
+        }
+        if (self.tint_view != null) {
+            const show = self.mode == .regular and look.tint != null and look.tint_strength > 0;
+            send(self.tint_view, "setHidden:", void, .{!show});
+            if (show) {
+                const first = channels(look.tint.?);
+                const second = if (look.tint_secondary) |c| channels(c) else first;
+                broder_appearance_tint(self.tint_view, first[0], first[1], first[2], second[0], second[1], second[2], look.tint_strength, look.gradient_angle);
+            }
+        }
+        if (self.grain_view != null) {
+            send(self.grain_view, "setHidden:", void, .{look.grain <= 0 or reduced});
+            if (look.grain > 0) broder_appearance_grain(self.grain_view, look.grain);
         }
     }
     fn configurePresentation(self: *Window) void {
@@ -1370,6 +1433,7 @@ fn settingsSnapshot(w: *Window) !Id {
         .adblock_installed = if (blocker) |*b| try b.db.setting("adblock.identifier") != null else false,
         .adblock_enabled = if (blocker) |*b| b.enabled() else false,
         .high_refresh_rate = highRefreshRate(),
+        .look = look,
         .adblock_updating = if (blocker) |b| b.updating else false,
         .adblock_status = if (blocker) |b| if (b.updating) b.status() else o.text(b.failure) else "",
         .adblock_summary = if (blocker) |b| try b.summary() else null,
@@ -1393,7 +1457,8 @@ fn applySettingsChanges(db: sql.Database, changes: settings_service.Changes) voi
         }
     }
     if (changes.adblock) blockerChanged();
-    if (changes.display) notifyInternal(.settings, null);
+    if (changes.appearance) appearanceChanged();
+    if (changes.display or changes.appearance) notifyInternal(.settings, null);
     if (changes.zoom or changes.camera or changes.microphone or changes.permissions or changes.location or changes.downloads) notifyInternal(.settings, db);
 }
 fn patchSettings(w: *Window, params: Id) !void {
@@ -1713,6 +1778,12 @@ fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: Windo
     // Keep desktop blur beneath the glass so the full window remains frosted.
     const window_glass = native_ui.glassBackdrop(root, native_ui.bounds(root), 16);
     if (is_private) send(window_glass, "setTintColor:", void, .{privateColor(0.08)});
+    const tint_view = native_ui.view("BroderDecoration", native_ui.bounds(root));
+    native_ui.add(root, tint_view);
+    o.release(tint_view);
+    const grain_view = native_ui.view("BroderDecoration", native_ui.bounds(root));
+    native_ui.add(root, grain_view);
+    o.release(grain_view);
     const strip = native_ui.view("BroderView", o.rect(82, 0, 1086, 40));
     send(strip, "setClipsToBounds:", void, .{true});
     send(strip, "setWantsLayer:", void, .{true});
@@ -1731,6 +1802,9 @@ fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: Windo
     const tabs = native_ui.view("BroderView", native_ui.bounds(doc));
     native_ui.add(doc, tabs);
     o.release(tabs);
+    const frame_shadow = native_ui.view("BroderDecoration", contentFrame(native_ui.bounds(root).size));
+    native_ui.add(root, frame_shadow);
+    o.release(frame_shadow);
     const content = native_ui.view("BroderView", contentFrame(native_ui.bounds(root).size));
     send(content, "setWantsLayer:", void, .{true});
     const content_layer = send(content, "layer", Id, .{});
@@ -1740,7 +1814,7 @@ fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: Windo
     send(content_layer, "setMasksToBounds:", void, .{true});
     native_ui.add(root, content);
     o.release(content);
-    w.* = .{ .mode = mode, .session = session, .ui_scope = ui.Scope.init(), .native = native, .root = root, .backdrop = backdrop, .window_glass = window_glass, .strip = strip, .strip_scroll = strip_scroll, .strip_doc = doc, .strip_tabs = tabs, .content = content, .store = try model.Store.init(db, existing) };
+    w.* = .{ .mode = mode, .session = session, .ui_scope = ui.Scope.init(), .native = native, .root = root, .backdrop = backdrop, .window_glass = window_glass, .tint_view = tint_view, .grain_view = grain_view, .frame_shadow = frame_shadow, .strip = strip, .strip_scroll = strip_scroll, .strip_doc = doc, .strip_tabs = tabs, .content = content, .store = try model.Store.init(db, existing) };
     errdefer if (!registered) {
         w.ui_scope.deinit();
         if (existing == null) db.execute("DELETE FROM windows WHERE id=?", &.{value(w.store.window)}) catch {};
@@ -1772,6 +1846,7 @@ fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: Windo
         _ = try w.store.add(.web, url, true);
     }
     w.configurePresentation();
+    w.applyLook();
     const saved = try db.string("SELECT frame FROM windows WHERE id=?", &.{value(w.store.window)});
     if (w.popup) {
         // Validate before AppKit sees any coordinates, including session restore
@@ -3694,6 +3769,7 @@ fn start() !void {
     const path = send(directory, "stringByAppendingPathComponent:", Id, .{str("Broder.sqlite")});
     const z = std.mem.span(send(path, "UTF8String", [*:0]const u8, .{}));
     database = try sql.Database.open(z);
+    loadLook();
     const profile_url = send(o.cls("NSURL"), "fileURLWithPath:isDirectory:", Id, .{ directory, true });
     extension_manager = broder_extensions_create(profile_url, send(o.cls("WKWebsiteDataStore"), "defaultDataStore", Id, .{}), extensionsChanged, extensionNavigate);
     if (extension_manager == null) return error.ExtensionRuntimeUnavailable;
@@ -3828,6 +3904,7 @@ fn prepareTestApplication() !void {
     delegate = o.new("BroderDelegate");
     installMenu();
     database = try sql.Database.open(":memory:");
+    loadLook();
 }
 fn finishTestApplication() void {
     stopActivity();
