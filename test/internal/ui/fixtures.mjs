@@ -7,6 +7,7 @@ export function settingsFixture() {
       'permissions.microphone': 'ask',
       'permissions.camera': 'ask',
       'permissions.sites': { 'https://example.com': { microphone: 'block', camera: 'allow' } },
+      'links.sites': { 'https://example.com': { magnet: { app: 'Transmission', default: true }, zoommtg: { app: '', default: false } } },
       'adblock.enabled': true,
       'display.highRefreshRate': false,
       'appearance.glass': 'regular',

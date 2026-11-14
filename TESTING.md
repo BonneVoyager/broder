@@ -25,6 +25,22 @@ blocking, the native button starting an attachment download, tab switching,
 repeat-open prevention, notice expiration, narrow-tab hit testing, moving the
 source tab between windows, and navigation cleanup in regular/private windows.
 
+`zig build test -Doptimize=debug -Dtest-filter='app link'` covers links that
+open another app, such as magnet links in a torrent app, and `-Dtest-filter=OAuth`
+covers app callbacks. As in Chrome, Broder asks before a page opens an app. The
+prompt names the default app, offers the other apps that open the link, can make
+the chosen app the default, and can let the requesting origin skip the prompt
+for that scheme. A site that follows the default app follows later changes of
+default; a site with a picked app asks again once that app is removed or no
+longer opens the link. `mailto:`, `news:` and `snews:` open without asking, as in
+Chrome. Frames ask only from a user gesture. After a cancel, the document asks
+again only from a user gesture. A background tab's request waits until the tab
+is selected and is dropped if the tab navigates first. Pages cannot replace the
+link behind an open prompt. A link no app opens explains itself only when the
+user chose it, and a failed launch is reported. The tests replace NSWorkspace
+lookups, launches and default changes with TextEdit/Preview fixtures, so no app
+launches and the Mac's registrations are untouched.
+
 `zig build test -Doptimize=debug -Dtest-filter='GPU process'` covers recycling
 WebKit's GPU process. On macOS 27 the GPU process can keep a closed page's
 connection, and all of its IOSurfaces, after the web process exits. Closing

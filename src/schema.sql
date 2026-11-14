@@ -63,6 +63,12 @@ CREATE TABLE IF NOT EXISTS link_preferences (
   scope TEXT PRIMARY KEY, bundle_id TEXT NOT NULL, app_name TEXT NOT NULL,
   decision TEXT NOT NULL CHECK(decision IN ('open', 'browser')), sample_url TEXT NOT NULL
 );
+-- Sites allowed to open a URL scheme in an app without asking. A NULL bundle
+-- follows the system's default app for the scheme.
+CREATE TABLE IF NOT EXISTS app_link_sites (
+  origin TEXT NOT NULL, scheme TEXT NOT NULL, bundle_id TEXT,
+  PRIMARY KEY(origin, scheme)
+);
 
 
 -- Historical identities survive deletion of the live tab row.

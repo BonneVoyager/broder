@@ -32,6 +32,7 @@ The shared client exports `settings.get()` and `settings.patch({...})`.
     "permissions.microphone": "ask",
     "permissions.camera": "ask",
     "permissions.sites": {"https://example.com": {"microphone": "block"}},
+    "links.sites": {"https://example.com": {"magnet": {"app": "Transmission", "default": true}}},
     "adblock.enabled": false,
     "display.highRefreshRate": false,
     "appearance.glass": "regular",
@@ -73,6 +74,7 @@ await settings.patch({
 | `zoom.sites` | Object merging canonical origins to zoom numbers; an origin's `null` removes its override |
 | `permissions.location`, `permissions.microphone`, `permissions.camera` | `"ask"`, `"allow"`, `"block"`; `null` resets to `"ask"` |
 | `permissions.sites` | Object merging origins to partial permission objects; a permission's `null` removes that override; an origin's `null` removes all its overrides |
+| `links.sites` | Object of origins to maps of URL schemes; a scheme's `null` stops that site opening those links without asking, an origin's `null` removes all its schemes. Any other value is rejected: sites are allowed only from the app prompt |
 | `adblock.enabled` | Boolean; `null` resets to false; enabling requires an installed filter |
 | `display.highRefreshRate` | Boolean; `null` resets to false; true lets pages render at the display's full refresh rate (e.g. 120 fps) instead of ~60 fps, for web views created afterwards |
 | `appearance.glass` | `"regular"`, `"clear"` or `"none"` window glass; `null` resets to `"regular"` |
@@ -84,7 +86,12 @@ await settings.patch({
 | `appearance.frameBorder` | `"none"`, `"subtle"` (hairline) or `"gradient"` (specular rim); `null` resets to `"subtle"` |
 | `downloads.directory` | Existing absolute directory path; `null` resets to the default Downloads directory |
 
-The two site maps cannot themselves be null. Origins must be canonical HTTP(S)
+In snapshots, each `links.sites` scheme reports the app its links open in now:
+`app` is its name, or `""` when it is no longer installed, and `default` is true
+when the site follows the system's default app for the scheme rather than an
+app the user picked.
+
+The site maps cannot themselves be null. Origins must be canonical HTTP(S)
 origins, without path, query, fragment, credentials or redundant default port.
 Unknown keys, wrong types, embedded NUL, invalid origins, out-of-range/nonfinite
 numbers and invalid directory paths reject the entire patch. A missing site

@@ -271,6 +271,27 @@ test('settings appearance knobs patch live, coalesce drags and apply whole prese
   assert.ok(Object.values(patches().at(-1)).every(value => value === null));
 });
 
+test('settings list sites allowed to open apps and remove one scheme at a time', async () => {
+  const messages = [];
+  let data = settingsFixture();
+  const env = await environment('settings', message => {
+    messages.push(message);
+    return reply(message, message.method === 'settings.get' ? data : {});
+  });
+  const rows = env.get('app-links').children;
+  assert.equal(rows.length, 2);
+  assert.equal(env.get('app-links-empty').hidden, true);
+  assert.equal(rows[0].children[0].textContent, 'https://example.com opens magnet: links in Transmission (default app)');
+  assert.equal(rows[1].children[0].textContent, 'https://example.com opens zoommtg: links in an app that is no longer installed');
+  data = settingsFixture();
+  data.values['links.sites'] = {};
+  rows[0].children[1].click(); await tick();
+  const patches = messages.filter(message => message.method === 'settings.patch').map(message => JSON.parse(JSON.stringify(message.params)));
+  assert.deepEqual(patches, [{ 'links.sites': { 'https://example.com': { magnet: null } } }]);
+  assert.equal(env.get('app-links').children.length, 0);
+  assert.equal(env.get('app-links-empty').hidden, false);
+});
+
 test('settings native actions use the command enum independently of writable settings', async () => {
   const messages = [];
   const env = await environment('settings', message => {

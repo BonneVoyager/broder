@@ -318,6 +318,7 @@ void broder_test_clipboard_install(bool enabled) {
 @property(nonatomic) NSEventModifierFlags modifierFlags;
 @property(nonatomic) WKNavigationType navigationType;
 @property(nonatomic, strong) id targetFrame;
+@property(nonatomic, strong) id sourceFrame;
 @property(nonatomic) BOOL shouldPerformDownload;
 @end
 @implementation BroderTestNavigationAction @end
@@ -326,37 +327,83 @@ void broder_test_clipboard_install(bool enabled) {
 @end
 @implementation BroderTestFrame @end
 
-// Capture external callback handoffs without launching apps or touching the
-// user's URL registrations. Only the fixture scheme has an installed handler.
-static IMP originalWorkspaceOpenURL;
+// Capture app handoffs without launching apps or touching the user's URL
+// registrations. Only the fixture scheme and mailto: have installed handlers.
+// Apps can be "removed" and launches can fail to exercise recovery paths.
+static IMP originalWorkspaceOpen;
 static IMP originalWorkspaceApplicationURL;
+static IMP originalWorkspaceApplicationURLs;
+static IMP originalWorkspaceSetDefault;
 static NSMutableArray<NSURL *> *externalURLs;
+static NSMutableArray<NSURL *> *externalApps;
+static NSMutableArray<NSString *> *externalDefaults;
 static NSUInteger externalLookups;
-static BOOL testWorkspaceOpenURL(id workspace, SEL selector, NSURL *url) {
-    [externalURLs addObject:url];
-    return YES;
+static NSInteger externalInstalled;
+static BOOL externalOpenFails;
+// Installed: 0 both apps, 1 TextEdit only, 2 none, 3 Preview only.
+static NSArray<NSURL *> *testFixtureApps(NSURL *url) {
+    NSURL *textEdit = [NSURL fileURLWithPath:@"/System/Applications/TextEdit.app"];
+    NSURL *preview = [NSURL fileURLWithPath:@"/System/Applications/Preview.app"];
+    if ([url.scheme isEqual:@"mailto"]) return @[textEdit];
+    if (![url.scheme isEqual:@"broder-oauth-test"]) return @[];
+    if (externalInstalled == 1) return @[textEdit];
+    if (externalInstalled == 2) return @[];
+    if (externalInstalled == 3) return @[preview];
+    return @[textEdit, preview];
+}
+static void testWorkspaceOpen(id workspace, SEL selector, NSArray<NSURL *> *urls, NSURL *application, id configuration, void (^handler)(NSRunningApplication *, NSError *)) {
+    if (externalOpenFails) {
+        handler(nil, [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileNoSuchFileError userInfo:@{NSLocalizedDescriptionKey: @"The application can’t be found."}]);
+        return;
+    }
+    [externalURLs addObjectsFromArray:urls];
+    [externalApps addObject:application];
+    handler(nil, nil);
 }
 static NSURL *testWorkspaceApplicationURL(id workspace, SEL selector, NSURL *url) {
     externalLookups++;
-    return [url.scheme isEqual:@"broder-oauth-test"] ? [NSURL fileURLWithPath:@"/BroderOAuthFixture.app"] : nil;
+    return testFixtureApps(url).firstObject;
+}
+static NSArray<NSURL *> *testWorkspaceApplicationURLs(id workspace, SEL selector, NSURL *url) {
+    return testFixtureApps(url);
+}
+static void testWorkspaceSetDefault(id workspace, SEL selector, NSURL *application, NSString *scheme, void (^handler)(NSError *)) {
+    [externalDefaults addObject:[NSString stringWithFormat:@"%@ %@", scheme, application.lastPathComponent]];
+    if (handler) handler(nil);
 }
 void broder_test_external_urls_install(BOOL enabled) {
-    Method open = class_getInstanceMethod(NSWorkspace.class, @selector(openURL:));
+    Method open = class_getInstanceMethod(NSWorkspace.class, @selector(openURLs:withApplicationAtURL:configuration:completionHandler:));
     Method application = class_getInstanceMethod(NSWorkspace.class, @selector(URLForApplicationToOpenURL:));
+    Method applications = class_getInstanceMethod(NSWorkspace.class, @selector(URLsForApplicationsToOpenURL:));
+    Method setDefault = class_getInstanceMethod(NSWorkspace.class, @selector(setDefaultApplicationAtURL:toOpenURLsWithScheme:completionHandler:));
     if (enabled) {
         externalURLs = [NSMutableArray new];
+        externalApps = [NSMutableArray new];
+        externalDefaults = [NSMutableArray new];
         externalLookups = 0;
-        originalWorkspaceOpenURL = method_setImplementation(open, (IMP)testWorkspaceOpenURL);
+        externalInstalled = 0;
+        externalOpenFails = NO;
+        originalWorkspaceOpen = method_setImplementation(open, (IMP)testWorkspaceOpen);
         originalWorkspaceApplicationURL = method_setImplementation(application, (IMP)testWorkspaceApplicationURL);
+        originalWorkspaceApplicationURLs = method_setImplementation(applications, (IMP)testWorkspaceApplicationURLs);
+        originalWorkspaceSetDefault = method_setImplementation(setDefault, (IMP)testWorkspaceSetDefault);
     } else {
-        method_setImplementation(open, originalWorkspaceOpenURL);
+        method_setImplementation(open, originalWorkspaceOpen);
         method_setImplementation(application, originalWorkspaceApplicationURL);
+        method_setImplementation(applications, originalWorkspaceApplicationURLs);
+        method_setImplementation(setDefault, originalWorkspaceSetDefault);
         externalURLs = nil;
+        externalApps = nil;
+        externalDefaults = nil;
     }
 }
 NSUInteger broder_test_external_url_count(void) { return externalURLs.count; }
 void *broder_test_external_url(void) { return (__bridge void *)externalURLs.lastObject; }
+void *broder_test_external_app(void) { return (__bridge void *)externalApps.lastObject.lastPathComponent; }
+void *broder_test_external_default(void) { return (__bridge void *)externalDefaults.lastObject; }
 NSUInteger broder_test_external_lookup_count(void) { return externalLookups; }
+void broder_test_external_installed(NSInteger installed) { externalInstalled = installed; }
+void broder_test_external_open_fails(BOOL fails) { externalOpenFails = fails; }
 
 NSInteger broder_test_navigation_policy(void *webValue, void *url, BOOL mainFrame, BOOL download) {
     WKWebView *web = (__bridge WKWebView *)webValue;

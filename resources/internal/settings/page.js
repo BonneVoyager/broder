@@ -4,6 +4,7 @@ const element = id => document.getElementById(id);
 const busy = new Set();
 const zoomRows = new Map();
 const permissionRows = new Map();
+const appLinkRows = new Map();
 const permissionNames = { location: 'Location', microphone: 'Microphone', camera: 'Camera' };
 let snapshot;
 let refreshController;
@@ -62,11 +63,12 @@ function patch(control, values) {
 function reconcile(container, entries, rows, create, update) {
   const seen = new Set();
   for (const entry of entries) {
-    seen.add(entry.origin);
-    let row = rows.get(entry.origin);
+    const key = entry.key ?? entry.origin;
+    seen.add(key);
+    let row = rows.get(key);
     if (!row) {
-      row = create(entry.origin);
-      rows.set(entry.origin, row);
+      row = create(entry.origin, entry);
+      rows.set(key, row);
       container.append(row.root);
     }
     update(row, entry);
@@ -248,6 +250,16 @@ element('appearance-gradient-enabled').addEventListener('change', event => patch
 element('appearance-glass').addEventListener('change', event => patch(event.target, { 'appearance.glass': event.target.value }));
 element('appearance-frame-border').addEventListener('change', event => patch(event.target, { 'appearance.frameBorder': event.target.value }));
 element('appearance-reset').addEventListener('click', () => patch(element('appearance-reset'), Object.fromEntries(Object.keys(appearanceDefaults).map(key => [key, null]))));
+function createAppLinkRow(origin, { scheme }) {
+  const root = node('div', undefined, 'row site');
+  const label = node('p');
+  const remove = node('button', 'Remove');
+  remove.type = 'button';
+  remove.setAttribute('aria-label', `Stop allowing ${origin} to open ${scheme}: links without asking`);
+  remove.addEventListener('click', () => patch(remove, { 'links.sites': { [origin]: { [scheme]: null } } }));
+  root.append(label, remove);
+  return { root, label, remove, controls: [remove] };
+}
 
 function render(data) {
   // Snapshot patches can change section heights. Keep the viewport where the
@@ -284,6 +296,14 @@ function render(data) {
   reconcile(element('site-permissions'), Object.entries(values['permissions.sites']).map(([origin, decisions]) => ({ origin, decisions })), permissionRows, createPermissionRow, (row, entry) => {
     for (const kind of Object.keys(permissionNames)) { value(row.selects[kind], Object.hasOwn(entry.decisions, kind) ? entry.decisions[kind] : values[`permissions.${kind}`]); disabled(row.selects[kind]); }
     disabled(row.reset);
+  });
+  const appLinks = Object.entries(values['links.sites']).flatMap(([origin, schemes]) =>
+    Object.entries(schemes).map(([scheme, link]) => ({ key: `${origin} ${scheme}`, origin, scheme, link })));
+  element('app-links-empty').hidden = appLinks.length > 0;
+  reconcile(element('app-links'), appLinks, appLinkRows, createAppLinkRow, (row, entry) => {
+    const app = entry.link.app || 'an app that is no longer installed';
+    row.label.textContent = `${entry.origin} opens ${entry.scheme}: links in ${app}${entry.link.default && entry.link.app ? ' (default app)' : ''}`;
+    disabled(row.remove);
   });
   element('download-directory').textContent = values['downloads.directory'];
   element('data-status').textContent = status.private ? 'History, permissions, and download records in this private session are temporary. Downloaded files remain on disk.' : 'History, permissions, and download records are saved on this Mac.';

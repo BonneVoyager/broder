@@ -7,6 +7,7 @@ const sql = @import("database.zig");
 const model = @import("store.zig");
 const policies = @import("policies.zig");
 const appearance = @import("appearance.zig");
+const app_links = @import("app_links.zig");
 const Id = o.Id;
 pub const Decision = policies.Decision;
 pub const Kind = policies.Kind;
@@ -55,6 +56,23 @@ pub fn snapshot(db: sql.Database, status: Status) !Id {
             j.set(item, rows.text(1), o.string(rows.text(2)));
     }
     j.set(values, "permissions.sites", sites);
+    const links = j.object();
+    const link_rows = try db.query("SELECT origin,scheme,bundle_id FROM app_link_sites ORDER BY origin,scheme", &.{});
+    defer link_rows.deinit();
+    while (try link_rows.next()) {
+        const origin = link_rows.text(0);
+        const item = j.get(links, origin) orelse blk: {
+            const item = j.object();
+            j.set(links, origin, item);
+            break :blk item.?;
+        };
+        const entry = j.object();
+        const app = app_links.appName(link_rows.text(1), if (link_rows.isNull(2)) null else link_rows.text(2));
+        j.set(entry, "app", app orelse o.string(""));
+        j.set(entry, "default", j.boolean(link_rows.isNull(2)));
+        j.set(item, link_rows.text(1), entry);
+    }
+    j.set(values, "links.sites", links);
     j.set(values, "adblock.enabled", j.boolean(status.adblock_enabled));
     j.set(values, "display.highRefreshRate", j.boolean(status.high_refresh_rate));
     appearance.snapshot(values, status.look);
@@ -93,6 +111,8 @@ pub const Mutation = union(enum) {
     zoom_site: struct { origin: []const u8, level: ?f64 },
     permission_default: struct { kind: Kind, value: Update(Decision) },
     permission_site: struct { origin: []const u8, values: ?PermissionValues },
+    /// Removes one remembered scheme, or every scheme when null.
+    link_site: struct { origin: []const u8, scheme: ?[]const u8 },
     adblock_enabled: Update(bool),
     /// Application-wide; WebKit reads it only when a web view is created.
     high_refresh_rate: Update(bool),
@@ -105,6 +125,10 @@ pub const Mutation = union(enum) {
         switch (self) {
             .zoom_site => |site| allocator.free(site.origin),
             .permission_site => |site| allocator.free(site.origin),
+            .link_site => |site| {
+                allocator.free(site.origin);
+                if (site.scheme) |scheme| allocator.free(scheme);
+            },
             .download_directory => |value| switch (value) {
                 .set => |path| allocator.free(path),
                 .reset => {},
@@ -134,6 +158,7 @@ pub const Changes = struct {
     display: bool = false,
     appearance: bool = false,
     downloads: bool = false,
+    links: bool = false,
 
     fn permission(self: *Changes, kind: Kind) void {
         self.permissions = true;
@@ -225,7 +250,7 @@ fn append(allocator: std.mem.Allocator, list: *std.ArrayList(Mutation), operatio
 /// Own every string and validate the whole object before mutation. Null means
 /// reset; optional permission fields distinguish omitted keys from resets.
 pub fn parsePatch(allocator: std.mem.Allocator, params: Id) !Patch {
-    const fields = try keys(params, 9 + appearance.Key.count);
+    const fields = try keys(params, 10 + appearance.Key.count);
     var list: std.ArrayList(Mutation) = .empty;
     var profile_scope = false;
     errdefer {
@@ -272,6 +297,33 @@ pub fn parsePatch(allocator: std.mem.Allocator, params: Id) !Patch {
                 }
                 try append(allocator, &list, .{ .permission_site = .{ .origin = try allocator.dupe(u8, origin), .values = changes } });
             }
+        } else if (std.mem.eql(u8, name, "links.sites")) {
+            const origins = try keys(value, max_entries);
+            var removals: usize = 0;
+            for (0..o.send(origins, "count", usize, .{})) |index| {
+                const origin = try keyAt(origins, index);
+                try validateOrigin(origin);
+                const entry = j.get(value, origin);
+                if (entry == j.nullValue()) {
+                    try append(allocator, &list, .{ .link_site = .{ .origin = try allocator.dupe(u8, origin), .scheme = null } });
+                    removals += 1;
+                    continue;
+                }
+                const schemes = try keys(entry, max_entries);
+                for (0..o.send(schemes, "count", usize, .{})) |k| {
+                    const scheme = try keyAt(schemes, k);
+                    // Sites are allowed only from the prompt; settings can only remove them.
+                    if (!app_links.validScheme(scheme) or j.get(entry, scheme) != j.nullValue()) return error.InvalidParameters;
+                    const owned_origin = try allocator.dupe(u8, origin);
+                    const owned_scheme = allocator.dupe(u8, scheme) catch |e| {
+                        allocator.free(owned_origin);
+                        return e;
+                    };
+                    try append(allocator, &list, .{ .link_site = .{ .origin = owned_origin, .scheme = owned_scheme } });
+                    removals += 1;
+                }
+            }
+            if (removals > max_entries) return error.InvalidParameters;
         } else if (std.mem.startsWith(u8, name, "permissions.")) {
             const kind = std.meta.stringToEnum(Kind, name["permissions.".len..]) orelse return error.InvalidParameters;
             try append(allocator, &list, .{ .permission_default = .{ .kind = kind, .value = try parseDecision(value) } });
@@ -298,6 +350,7 @@ fn sameTarget(first: Mutation, second: Mutation) bool {
     return switch (first) {
         .zoom_site => |site| std.mem.eql(u8, site.origin, second.zoom_site.origin),
         .permission_site => |site| std.mem.eql(u8, site.origin, second.permission_site.origin),
+        .link_site => |site| std.mem.eql(u8, site.origin, second.link_site.origin) and std.mem.eql(u8, site.scheme orelse "", second.link_site.scheme orelse ""),
         .permission_default => |permission| permission.kind == second.permission_default.kind,
         .appearance => |value| value.key == second.appearance.key,
         else => true,
@@ -305,7 +358,7 @@ fn sameTarget(first: Mutation, second: Mutation) bool {
 }
 
 fn validatePatch(patch: Patch) !void {
-    if (patch.operations.len > 2 * max_entries + 7 + appearance.Key.count) return error.InvalidParameters;
+    if (patch.operations.len > 3 * max_entries + 7 + appearance.Key.count) return error.InvalidParameters;
     for (patch.operations, 0..) |operation, index|
         for (patch.operations[0..index]) |previous| {
             if (sameTarget(operation, previous)) return error.InvalidParameters;
@@ -322,6 +375,10 @@ fn validatePatch(patch: Patch) !void {
         .permission_site => |site| try validateOrigin(site.origin),
         .appearance => |value| if (value.value) |text| {
             if (!std.mem.eql(u8, (try appearance.canonical(value.key, text.slice())).slice(), text.slice())) return error.InvalidParameters;
+        },
+        .link_site => |site| {
+            try validateOrigin(site.origin);
+            if (site.scheme) |scheme| if (!app_links.validScheme(scheme)) return error.InvalidParameters;
         },
         .download_directory => |value| switch (value) {
             .reset => {},
@@ -414,6 +471,10 @@ pub fn apply(db: sql.Database, global_db: sql.Database, patch: Patch) !Changes {
                 changes.microphone = true;
                 changes.location = true;
             }
+        },
+        .link_site => |site| {
+            try app_links.forget(target, site.origin, site.scheme);
+            changes.links = true;
         },
         .adblock_enabled => |value| {
             try target.setSetting("adblock.enabled", if (value == .set and value.set) "1" else "0");
@@ -793,9 +854,9 @@ test "settings mutations appearance patches are global canonical and validated" 
     try std.testing.expect(appearance.load(regular).tint == null);
     try std.testing.expectError(error.MixedScopes, testApply(private, regular, "{\"appearance.frost\":1,\"zoom.default\":2}"));
     for ([_][]const u8{
-        "{\"appearance.glass\":\"frosted\"}",   "{\"appearance.frost\":1.5}",          "{\"appearance.frost\":\"0.5\"}",
-        "{\"appearance.tint\":\"red\"}",        "{\"appearance.tint\":\"#12345\"}",  "{\"appearance.framePadding\":-1}",
-        "{\"appearance.frameRadius\":40}",       "{\"appearance.frameBorder\":true}",   "{\"appearance.unknown\":1}",
+        "{\"appearance.glass\":\"frosted\"}", "{\"appearance.frost\":1.5}",        "{\"appearance.frost\":\"0.5\"}",
+        "{\"appearance.tint\":\"red\"}",      "{\"appearance.tint\":\"#12345\"}",  "{\"appearance.framePadding\":-1}",
+        "{\"appearance.frameRadius\":40}",    "{\"appearance.frameBorder\":true}", "{\"appearance.unknown\":1}",
         "{\"appearance.gradientAngle\":361}",
     }) |text| {
         errdefer std.debug.print("invalid appearance patch accepted: {s}\n", .{text});
@@ -806,4 +867,36 @@ test "settings mutations appearance patches are global canonical and validated" 
     two.buffer[0] = '2';
     const forged = [_]Mutation{.{ .appearance = .{ .key = .frost, .value = two } }};
     try std.testing.expectError(error.InvalidParameters, apply(regular, regular, .{ .allocator = std.testing.allocator, .operations = &forged }));
+}
+
+test "settings list sites allowed to open app links and only remove them" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const db = try sql.Database.openEphemeral();
+    defer db.deinit();
+    try app_links.remember(db, "https://a.test", "magnet", null);
+    try app_links.remember(db, "https://a.test", "x-broder-fixture", "com.apple.TextEdit");
+    try app_links.remember(db, "https://b.test", "magnet", "org.broder.missing-fixture");
+    try app_links.remember(db, "https://c.test", "magnet", null);
+    const links = j.get(j.get(try snapshot(db, testStatus()), "values"), "links.sites");
+    const a_site = j.get(links, "https://a.test");
+    try std.testing.expect(try j.boolValue(j.get(j.get(a_site, "magnet"), "default")));
+    const chosen = j.get(a_site, "x-broder-fixture");
+    try std.testing.expectEqualStrings("TextEdit", try j.string(j.get(chosen, "app")));
+    try std.testing.expect(!try j.boolValue(j.get(chosen, "default")));
+    try std.testing.expectEqualStrings("", try j.string(j.get(j.get(j.get(links, "https://b.test"), "magnet"), "app")));
+
+    for ([_][]const u8{
+        "{\"links.sites\":null}",                                        "{\"links.sites\":{\"https://a.test\":{\"magnet\":true}}}",
+        "{\"links.sites\":{\"https://a.test\":{\"magnet\":\"allow\"}}}", "{\"links.sites\":{\"https://a.test\":{\"Magnet\":null}}}",
+        "{\"links.sites\":{\"https://a.test\":{\"bad scheme\":null}}}",  "{\"links.sites\":{\"https://a.test/path\":null}}",
+        "{\"links.sites\":{\"https://a.test\":\"magnet\"}}",
+    }) |text| {
+        try std.testing.expectError(error.InvalidParameters, testApply(db, db, text));
+        try std.testing.expectEqual(@as(i64, 4), try db.scalar("SELECT count(*) FROM app_link_sites", &.{}));
+    }
+    try std.testing.expect((try testApply(db, db, "{\"links.sites\":{\"https://a.test\":{\"magnet\":null},\"https://b.test\":null}}")).links);
+    try std.testing.expectEqual(@as(i64, 2), try db.scalar("SELECT count(*) FROM app_link_sites", &.{}));
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM app_link_sites WHERE origin='https://a.test' AND scheme='x-broder-fixture'", &.{}));
+    try std.testing.expectEqual(Changes{}, try testApply(db, db, "{\"links.sites\":{}}"));
 }

@@ -19,6 +19,7 @@ const internal_pages = @import("internal_pages.zig");
 const internal_bridge = @import("internal_bridge.zig");
 const settings_service = @import("settings_service.zig");
 const chrome_look = @import("appearance.zig");
+const app_links = @import("app_links.zig");
 const settings_commands = @import("settings_commands.zig");
 const history_service = @import("history_service.zig");
 const extensions_bridge = @import("extensions_bridge.zig");
@@ -152,6 +153,16 @@ const BlockedPopup = struct {
         o.release(self.features);
     }
 };
+const PendingAppLink = struct {
+    url: Id,
+    scheme: Id,
+    origin: Id,
+    fn deinit(self: PendingAppLink) void {
+        o.release(self.url);
+        o.release(self.scheme);
+        o.release(self.origin);
+    }
+};
 const Tab = struct {
     id: Id,
     kind: model.Kind,
@@ -172,12 +183,24 @@ const Tab = struct {
     icon_candidate: usize = 0,
     icon_generation: u64 = 0,
     blocked_popup: ?BlockedPopup = null,
+    /// Set when the user cancels an app prompt. The document can ask again only
+    /// from a user gesture, so a script cannot reopen the prompt in a loop.
+    app_link_dismissed: bool = false,
+    /// An app link requested while the tab was in the background. Like Chrome's
+    /// tab-modal prompt, it is shown when the user selects the tab, unless the
+    /// tab navigates first.
+    pending_app_link: ?PendingAppLink = null,
     fn clearBlockedPopup(self: *Tab) void {
         if (self.blocked_popup) |popup| popup.deinit();
         self.blocked_popup = null;
     }
+    fn clearPendingAppLink(self: *Tab) void {
+        if (self.pending_app_link) |link| link.deinit();
+        self.pending_app_link = null;
+    }
     fn deinit(self: *Tab) void {
         self.clearBlockedPopup();
+        self.clearPendingAppLink();
         broder_web_zoom_discard(self.web);
         self.stopObserving();
         if (self.cell) |*cell| cell.remove();
@@ -227,7 +250,27 @@ const Result = struct {
         inline for (.{ "title", "subtitle", "symbol", "action", "address", "tab", "window" }) |field| o.release(@field(self, field));
     }
 };
-const Dialog = struct { tab: *Tab, block: Id, kind: enum { alert, confirm, prompt, permission }, origin: Id = null, permission_kinds: []const policies.Kind = &.{} };
+const AppLink = struct {
+    url: Id,
+    scheme: Id,
+    apps: Id,
+    icon: Id,
+    title: ui.Label,
+    accept: ui.Button,
+    picker: ?ui.Picker = null,
+    always: ?ui.Checkbox = null,
+    make_default: ?ui.Checkbox = null,
+    fn app(self: AppLink) Id {
+        const index: usize = if (self.picker) |picker| @intCast(picker.selection() orelse 0) else 0;
+        return send(self.apps, "objectAtIndex:", Id, .{index});
+    }
+    fn deinit(self: AppLink) void {
+        o.release(self.url);
+        o.release(self.scheme);
+        o.release(self.apps);
+    }
+};
+const Dialog = struct { tab: *Tab, block: Id, kind: enum { alert, confirm, prompt, permission, app_link, notice }, origin: Id = null, permission_kinds: []const policies.Kind = &.{}, app_link: ?AppLink = null };
 const FilePanel = struct { tab: *Tab, session: Id };
 const WindowAction = struct { window: *Window, action: Action };
 fn commandClicked(context: WindowAction, _: ui.Button) void {
@@ -487,6 +530,13 @@ const Window = struct {
             if (self.input == null) try self.presentPalette(false);
             self.store.palette = true;
         }
+        if (tab) |t| if (t.pending_app_link) |link| if (self.dialog == null and !self.store.palette) {
+            t.pending_app_link = null;
+            defer link.deinit();
+            // The apps can change while the tab waits in the background.
+            const apps = app_links.handlers(link.url);
+            if (send(apps, "count", usize, .{}) > 0) self.showAppLink(t, link.url, o.text(link.scheme), link.origin, apps);
+        };
         if (!self.store.palette and self.dialog == null and !webFullscreen(self.web())) _ = send(self.native, "makeFirstResponder:", bool, .{self.web()});
     }
     fn attach(self: *Window) !void {
@@ -820,7 +870,7 @@ const Window = struct {
         const first = if (look.tint) |c| channels(c) else [3]f64{ 1, 1, 1 };
         const second = if (look.tint_secondary) |c| channels(c) else first;
         const tinted = look.tint != null and self.mode == .regular;
-        broder_appearance_frame(self.content, self.frame_shadow, content_radius, @intFromEnum(look.frame_border), look.frame_shadow, visible, first[0], first[1], first[2], second[0], second[1], second[2], if (tinted) 1 else 0);
+        broder_appearance_frame(self.content, self.frame_shadow, content_radius, @backingInt(look.frame_border), look.frame_shadow, visible, first[0], first[1], first[2], second[0], second[1], second[2], if (tinted) 1 else 0);
     }
     /// Applies the application-wide appearance knobs; callers relayout. Private
     /// windows keep their own purple tint so they remain recognizable.
@@ -1247,12 +1297,12 @@ const Window = struct {
             row.label.setText(o.text(downloadBytes(rows.integer(1), rows.integer(2))));
         };
     }
-    fn showDialog(self: *Window, tab: *Tab, message: Id, default_text: Id, block: Id, origin: Id, kind: @FieldType(Dialog, "kind")) void {
+    fn presentDialog(self: *Window, dialog: Dialog, height: f64) struct { panel: Id, width: f64 } {
         self.cancelFilePanel();
         if (self.dialog != null) self.finishDialog(false);
         self.dismissPalette();
         self.ensurePanelSpace();
-        self.dialog = .{ .tab = tab, .block = broder_block_copy(block), .kind = kind, .origin = o.retain(origin) };
+        self.dialog = dialog;
         const size = native_ui.bounds(self.root).size;
         const overlay = native_ui.view("BroderOverlay", native_ui.bounds(self.root));
         native_ui.background(overlay, native_ui.alpha(native_ui.color("blackColor"), 0.2), 0);
@@ -1260,12 +1310,18 @@ const Window = struct {
         o.release(overlay);
         self.overlay = overlay;
         const w = @min(520, size.width - 48);
-        const h: @TypeOf(w) = if (kind == .prompt) 300 else 250;
-        const panel = native_ui.view("BroderView", o.rect((size.width - w) / 2, @min(84, size.height * 0.1), w, h));
+        const panel = native_ui.view("BroderView", o.rect((size.width - w) / 2, @min(84, size.height * 0.1), w, height));
         self.styleSurface(panel);
         native_ui.add(overlay, panel);
         o.release(panel);
         self.surface = panel;
+        return .{ .panel = panel, .width = w };
+    }
+    fn showDialog(self: *Window, tab: *Tab, message: Id, default_text: Id, block: Id, origin: Id, kind: @FieldType(Dialog, "kind")) void {
+        const h: f64 = if (kind == .prompt) 300 else 250;
+        const surface = self.presentDialog(.{ .tab = tab, .block = broder_block_copy(block), .kind = kind, .origin = o.retain(origin) }, h);
+        const panel = surface.panel;
+        const w = surface.width;
         _ = ui.label(v(panel), .{ .text = if (kind == .permission) "Website Permission" else "Website Message", .frame = o.rect(24, 24, w - 48, 26), .font_size = 20, .color = .primary });
         _ = ui.label(v(panel), .{ .text = o.text(message), .frame = o.rect(24, 66, w - 48, 100), .font_size = 14, .color = .primary });
         _ = ui.label(v(panel), .{ .text = o.text(if (kind == .permission) origin else tab.url), .frame = o.rect(24, h - 84, w - 48, 18), .font_size = 11, .color = .secondary });
@@ -1278,10 +1334,85 @@ const Window = struct {
         const accept = ui.native.id(self.ui_scope.button(v(panel), .{ .title = if (kind == .permission) "Allow" else "OK", .frame = o.rect(w - 112, h - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, dialogAccept), .key = "\r" }));
         _ = send(self.native, "makeFirstResponder:", bool, .{if (kind == .prompt) self.dialog_input else accept});
     }
+    fn showNotice(self: *Window, tab: *Tab, title: []const u8, message: []const u8) void {
+        const surface = self.presentDialog(.{ .tab = tab, .block = null, .kind = .notice }, 170);
+        const w = surface.width;
+        _ = ui.label(v(surface.panel), .{ .text = title, .frame = o.rect(24, 24, w - 48, 26), .font_size = 20, .color = .primary });
+        _ = ui.label(v(surface.panel), .{ .text = message, .frame = o.rect(24, 62, w - 48, 44), .font_size = 13, .color = .secondary });
+        const accept = ui.native.id(self.ui_scope.button(v(surface.panel), .{ .title = "OK", .frame = o.rect(w - 112, 170 - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, dialogAccept), .key = "\r" }));
+        _ = send(self.native, "makeFirstResponder:", bool, .{accept});
+    }
+    /// Chrome-style confirmation before a page opens another app. The user can
+    /// pick among the apps that open the link, make that app the default, and
+    /// let the requesting site open these links without asking again.
+    fn showAppLink(self: *Window, tab: *Tab, url: Id, scheme: []const u8, origin: Id, apps: Id) void {
+        const choices = send(apps, "count", usize, .{});
+        const host = if (origin != null) send(a.url(o.text(origin)), "host", Id, .{}) else null;
+        var h: f64 = 162;
+        if (choices > 1) h += 72;
+        if (origin != null) h += 30;
+        const surface = self.presentDialog(.{ .tab = tab, .block = null, .kind = .app_link, .origin = o.retain(origin) }, h);
+        const panel = surface.panel;
+        const w = surface.width;
+        const image = send(o.cls("NSImageView"), "imageViewWithImage:", Id, .{app_links.icon(send(apps, "objectAtIndex:", Id, .{@as(usize, 0)}))});
+        native_ui.frame(image, o.rect(24, 24, 48, 48));
+        native_ui.add(panel, image);
+        var buffer: [512]u8 = undefined;
+        const title = ui.label(v(panel), .{ .text = "", .frame = o.rect(84, 24, w - 108, 26), .font_size = 20, .color = .primary });
+        const requester = if (origin != null) o.text(origin) else "This page";
+        _ = ui.label(v(panel), .{ .text = std.fmt.bufPrint(&buffer, "{s} wants to open this link in an app.", .{requester}) catch requester, .frame = o.rect(84, 54, w - 108, 20), .font_size = 13, .color = .secondary });
+        const link = ui.label(v(panel), .{ .text = a.absolute(url), .frame = o.rect(84, 78, w - 108, 16), .font_size = 11, .monospaced = true, .color = .secondary });
+        send(ui.native.id(link), "setLineBreakMode:", void, .{@as(usize, 4)});
+        send(ui.native.id(link), "setToolTip:", void, .{str(a.absolute(url))});
+        var y: f64 = 108;
+        var picker: ?ui.Picker = null;
+        var make_default: ?ui.Checkbox = null;
+        if (choices > 1) {
+            _ = ui.label(v(panel), .{ .text = "Open with", .frame = o.rect(24, y + 5, 80, 18), .font_size = 13, .color = .primary });
+            picker = self.ui_scope.picker(v(panel), .{ .frame = o.rect(108, y, w - 132, 28), .accessibility_label = "Open with", .on_change = ui.onChange(ui.Picker, self, appLinkPicked) });
+            for (0..choices) |i| {
+                const choice = app_links.name(send(apps, "objectAtIndex:", Id, .{i}));
+                picker.?.add(if (i == 0) std.fmt.bufPrint(&buffer, "{s} (default)", .{o.text(choice)}) catch o.text(choice) else o.text(choice), @intCast(i));
+            }
+            _ = picker.?.select(0);
+            y += 42;
+        }
+        var always: ?ui.Checkbox = null;
+        if (origin != null) {
+            always = self.ui_scope.checkbox(v(panel), .{ .title = std.fmt.bufPrint(&buffer, "Always allow {s} to open {s}: links in this app", .{ o.text(host), scheme }) catch "Always allow this site to open these links", .frame = o.rect(22, y, w - 46, 22) });
+            y += 30;
+        }
+        // Last, so while hidden it only adds space above the buttons.
+        if (choices > 1) make_default = self.ui_scope.checkbox(v(panel), .{ .title = "", .frame = o.rect(22, y, w - 46, 22) });
+        _ = self.ui_scope.button(v(panel), .{ .title = "Cancel", .frame = o.rect(w - 300, h - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, dialogCancel) });
+        const accept = self.ui_scope.button(v(panel), .{ .title = "", .frame = o.rect(w - 204, h - 54, 180, 32), .tag = 0, .on_click = ui.onClick(self, dialogAccept), .key = "\r" });
+        self.dialog.?.app_link = .{ .url = o.retain(url), .scheme = o.retain(str(scheme)), .apps = o.retain(apps), .icon = image, .title = title, .accept = accept, .picker = picker, .always = always, .make_default = make_default };
+        self.updateAppLink();
+        _ = send(self.native, "makeFirstResponder:", bool, .{ui.native.id(accept)});
+    }
+    fn updateAppLink(self: *Window) void {
+        const link = (self.dialog orelse return).app_link orelse return;
+        const choice = o.text(app_links.name(link.app()));
+        send(link.icon, "setImage:", void, .{app_links.icon(link.app())});
+        var buffer: [512]u8 = undefined;
+        link.title.setText(std.fmt.bufPrint(&buffer, "Open \u{201C}{s}\u{201D}?", .{choice}) catch choice);
+        link.accept.setTitle(std.fmt.bufPrint(&buffer, "Open {s}", .{choice}) catch "Open");
+        if (link.make_default) |box| {
+            const chosen_default = (link.picker.?.selection() orelse 0) == 0;
+            box.view().setHidden(chosen_default);
+            if (chosen_default) box.setChecked(false);
+            send(ui.native.id(box), "setTitle:", void, .{str(std.fmt.bufPrint(&buffer, "Always use {s} for {s}: links", .{ choice, o.text(link.scheme) }) catch "Always use this app")});
+        }
+    }
     fn finishDialog(self: *Window, accepted: bool) void {
         const d = self.dialog orelse return;
         const text = if (accepted and self.dialog_input != null) str(ui.native.textField(self.dialog_input).text()) else null;
         if (d.kind == .permission and accepted) savePermission(self, d, .allow);
+        if (d.app_link) |link| {
+            // Read the prompt's controls before its UI is released.
+            d.tab.app_link_dismissed = !accepted;
+            if (accepted) acceptAppLink(self, d.tab, link, d.origin);
+        }
         // Release the old UI before completing WebKit's block, which may
         // immediately ask for another permission or navigate this tab.
         self.dialog = null;
@@ -1294,7 +1425,9 @@ const Window = struct {
             .permission => {
                 broder_permission(d.block, if (accepted) 1 else 2);
             },
+            .app_link, .notice => {},
         }
+        if (d.app_link) |link| link.deinit();
         o.release(d.origin);
         broder_block_release(d.block);
     }
@@ -1459,7 +1592,7 @@ fn applySettingsChanges(db: sql.Database, changes: settings_service.Changes) voi
     if (changes.adblock) blockerChanged();
     if (changes.appearance) appearanceChanged();
     if (changes.display or changes.appearance) notifyInternal(.settings, null);
-    if (changes.zoom or changes.camera or changes.microphone or changes.permissions or changes.location or changes.downloads) notifyInternal(.settings, db);
+    if (changes.zoom or changes.camera or changes.microphone or changes.permissions or changes.location or changes.downloads or changes.links) notifyInternal(.settings, db);
 }
 fn patchSettings(w: *Window, params: Id) !void {
     var patch = try settings_service.parsePatch(alloc, params);
@@ -2953,6 +3086,8 @@ fn didStart(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
         if (found.window.dialog) |d| if (d.tab == found.tab) {
             found.window.finishDialog(false);
         };
+        found.tab.app_link_dismissed = false;
+        found.tab.clearPendingAppLink();
         if (found.tab.cell) |*cell| cell.setLoading(send(web, "isLoading", bool, .{}));
         found.tab.navigation_source = model.takeVisitSource(found.window.store.db, found.tab.id, found.tab.visit) catch |e| blk: {
             report(e);
@@ -3397,15 +3532,79 @@ fn websiteURL(url: Id) bool {
     }
     return false;
 }
-fn openExternalNavigation(tab: *Tab, action: Id, url: Id) void {
-    const scheme = o.text(send(url, "scheme", Id, .{}));
-    if (tab.kind != .web or scheme.len == 0 or std.ascii.eqlIgnoreCase(scheme, "broder") or std.ascii.eqlIgnoreCase(scheme, "webkit-extension")) return;
+fn userInitiated(action: Id) bool {
+    return send(action, "respondsToSelector:", bool, .{o.sel("_isUserInitiated")}) and send(action, "_isUserInitiated", bool, .{});
+}
+fn openExternalNavigation(w: *Window, tab: *Tab, action: Id, url: Id) void {
+    const scheme_name = send(send(url, "scheme", Id, .{}), "lowercaseString", Id, .{});
+    const scheme = o.text(scheme_name);
+    if (tab.kind != .web or scheme.len == 0 or std.mem.eql(u8, scheme, "broder") or std.mem.eql(u8, scheme, "webkit-extension")) return;
     const frame = send(action, "targetFrame", Id, .{});
-    if ((frame != null and !send(frame, "isMainFrame", bool, .{})) or send(action, "shouldPerformDownload", bool, .{})) return;
-    const workspace = send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{});
-    if (send(workspace, "URLForApplicationToOpenURL:", Id, .{url}) != null) {
-        _ = send(workspace, "openURL:", bool, .{url});
+    const gesture = userInitiated(action);
+    // Download buttons often launch handlers such as magnet: through a hidden
+    // iframe. Only a user gesture lets a frame open an app, never an embedded ad.
+    if ((frame != null and !send(frame, "isMainFrame", bool, .{}) and !gesture) or send(action, "shouldPerformDownload", bool, .{})) return;
+    if (tab.app_link_dismissed and !gesture) return;
+    // A page cannot swap the link behind a prompt the user is about to answer.
+    if (w.dialog) |d| if (d.tab == tab) return;
+    const apps = app_links.handlers(url);
+    const source = send(action, "sourceFrame", Id, .{});
+    const origin = if (source != null) a.origin(policies.originURL(send(source, "securityOrigin", Id, .{}))) else null;
+    const remembered = app_links.remembered(w.store.db, if (origin != null) o.text(origin) else null, scheme, apps) catch |e| blk: {
+        report(e);
+        break :blk app_links.Remembered{};
+    };
+    if (remembered.forgotten) notifyInternal(.settings, w.store.db);
+    if (send(apps, "count", usize, .{}) == 0) {
+        var buffer: [256]u8 = undefined;
+        // Pages probe for installed apps; only explain a link the user chose.
+        if (gesture and w.selected() == tab) w.showNotice(tab, "Can\u{2019}t Open Link", std.fmt.bufPrint(&buffer, "No app on this Mac can open {s}: links.", .{scheme}) catch "No app on this Mac can open this link.");
+        return;
     }
+    if (remembered.app != null or app_links.trusted(scheme)) {
+        openApp(tab, url, remembered.app orelse send(apps, "objectAtIndex:", Id, .{@as(usize, 0)}));
+        return;
+    }
+    if (w.selected() != tab) {
+        tab.clearPendingAppLink();
+        tab.pending_app_link = .{ .url = o.retain(url), .scheme = o.retain(scheme_name), .origin = o.retain(origin) };
+        return;
+    }
+    w.showAppLink(tab, url, scheme, origin, apps);
+}
+fn appLinkPicked(w: *Window, _: ui.Picker) void {
+    w.updateAppLink();
+}
+fn acceptAppLink(w: *Window, tab: *Tab, link: AppLink, origin: Id) void {
+    const app = link.app();
+    const chosen_default = if (link.picker) |picker| (picker.selection() orelse 0) == 0 else true;
+    if (link.always) |box| if (box.checked() and origin != null) {
+        // Following the default lets a later change of default app apply here too.
+        const bundle = if (chosen_default) null else app_links.identifier(app);
+        if (chosen_default or bundle != null) {
+            app_links.remember(w.store.db, o.text(origin), o.text(link.scheme), if (bundle != null) o.text(bundle) else null) catch |e| report(e);
+            notifyInternal(.settings, w.store.db);
+        }
+    };
+    if (link.make_default) |box| if (box.checked()) app_links.setDefault(app, link.scheme);
+    openApp(tab, link.url, app);
+}
+fn openApp(tab: *Tab, url: Id, app: Id) void {
+    // The tab can close before the app launches; resolve it again on failure.
+    const context = send(o.cls("NSArray"), "arrayWithObjects:count:", Id, .{ &[_]Id{ tab.id, app_links.name(app) }, @as(usize, 2) });
+    app_links.open(url, app, o.retain(context), appOpened);
+}
+fn appOpened(context: ?*anyopaque, failure: Id) callconv(.c) void {
+    const details: Id = @ptrCast(context);
+    defer o.release(details);
+    if (failure == null) return;
+    const tab_id = send(details, "objectAtIndex:", Id, .{@as(usize, 0)});
+    for (windows.items) |w| if (!w.closed) for (w.tabs.items) |tab| if (eq(tab.id, tab_id)) {
+        if (w.selected() != tab or w.dialog != null) return;
+        var title: [256]u8 = undefined;
+        w.showNotice(tab, std.fmt.bufPrint(&title, "Couldn\u{2019}t Open {s}", .{o.text(send(details, "objectAtIndex:", Id, .{@as(usize, 1)}))}) catch "Couldn\u{2019}t Open App", o.text(failure));
+        return;
+    };
 }
 fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
@@ -3431,7 +3630,7 @@ fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(.c) 
         _ = o.retain(url);
         defer o.release(url);
         broder_policy(handler, 0);
-        openExternalNavigation(found.tab, action, url);
+        openExternalNavigation(found.window, found.tab, action, url);
         return;
     }
     const flags = send(action, "modifierFlags", usize, .{});
@@ -3455,7 +3654,7 @@ fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(.c) 
 fn createWeb(_: Id, _: o.Sel, web: Id, configuration: Id, action: Id, features: Id) callconv(.c) Id {
     const requested = send(send(action, "request", Id, .{}), "URL", Id, .{});
     const found = forWeb(web) orelse return null;
-    if (action != null and (!send(action, "respondsToSelector:", bool, .{o.sel("_isUserInitiated")}) or !send(action, "_isUserInitiated", bool, .{}))) {
+    if (action != null and !userInitiated(action)) {
         // WebKit's automatic-window preference is enabled only to observe these
         // requests. Block here before external handoff or any UI allocation.
         const previous_notice = if (found.tab.blocked_popup) |popup| popup.notice_until else null;
@@ -3472,7 +3671,7 @@ fn createWeb(_: Id, _: o.Sel, web: Id, configuration: Id, action: Id, features: 
     if (requested != null and a.absolute(requested).len != 0 and !websiteURL(requested)) {
         // New-window requests can reach the UI delegate before navigation
         // policy. Hand off app URLs here without allocating an empty tab.
-        openExternalNavigation(found.tab, action, requested);
+        openExternalNavigation(found.window, found.tab, action, requested);
         return null;
     }
     return createRequestedWeb(found.window, found.tab, configuration, requested, features) catch |e| {
@@ -6369,8 +6568,32 @@ extern "c" fn broder_test_window_presentation_count() usize;
 extern "c" fn broder_test_external_urls_install(bool) void;
 extern "c" fn broder_test_external_url_count() usize;
 extern "c" fn broder_test_external_url() Id;
+extern "c" fn broder_test_external_app() Id;
+extern "c" fn broder_test_external_default() Id;
 extern "c" fn broder_test_external_lookup_count() usize;
+extern "c" fn broder_test_external_installed(isize) void;
+extern "c" fn broder_test_external_open_fails(bool) void;
 extern "c" fn broder_test_navigation_policy(Id, Id, bool, bool) isize;
+
+fn testDialog(w: *Window, tab: *Tab, kind: @FieldType(Dialog, "kind")) !Dialog {
+    const deadline = model.now() + 8;
+    while ((w.dialog == null or w.dialog.?.kind != kind) and model.now() < deadline) pump();
+    const d = w.dialog orelse return error.MissingDialog;
+    try std.testing.expect(d.kind == kind and d.tab == tab);
+    return d;
+}
+/// Accepts the app prompt and checks the link reached the app.
+fn testOpenAppLink(w: *Window, tab: *Tab, expected: []const u8) !void {
+    _ = try testDialog(w, tab, .app_link);
+    const before = broder_test_external_url_count();
+    w.finishDialog(true);
+    try std.testing.expectEqual(before + 1, broder_test_external_url_count());
+    try std.testing.expectEqualStrings(expected, a.absolute(broder_test_external_url()));
+}
+fn testSettle() void {
+    const settle = model.now() + 0.5;
+    while (model.now() < settle) pump();
+}
 
 test "OAuth app callback routing preserves frame and popup boundaries" {
     const p = o.pool();
@@ -6394,35 +6617,203 @@ test "OAuth app callback routing preserves frame and popup boundaries" {
             try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, a.url(blocked), true, false));
         }
         try std.testing.expectEqual(lookups, broder_test_external_lookup_count());
+        // Pages probe for apps without a gesture; nothing explains a missing one.
         try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, a.url("broder-unregistered-test://callback"), true, false));
         try std.testing.expectEqual(lookups + 1, broder_test_external_lookup_count());
+        try std.testing.expect(w.dialog == null);
         try std.testing.expectEqual(before, broder_test_external_url_count());
         for ([_]usize{ command, command | shift, command | option }) |flags| {
             try std.testing.expect(broder_test_link_policy(tab.web, callback, flags));
+            const d = try testDialog(w, tab, .app_link);
+            // An opaque origin cannot be remembered.
+            try std.testing.expect(d.app_link.?.always == null and d.app_link.?.picker != null);
+            try testOpenAppLink(w, tab, "broder-oauth-test://callback?code=fixture%2Btoken%2F%3D&state=roundtrip#done");
+            try std.testing.expectEqualStrings("TextEdit.app", o.text(broder_test_external_app()));
         }
-        try std.testing.expectEqual(before + 3, broder_test_external_url_count());
         try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
 
         const preferences = send(send(tab.web, "configuration", Id, .{}), "preferences", Id, .{});
         send(preferences, "setJavaScriptCanOpenWindowsAutomatically:", void, .{true});
         o.release(try testJavaScript(tab.web, "window.open('broder-oauth-test://callback?state=popup'); true"));
-        const deadline = model.now() + 8;
-        while (broder_test_external_url_count() == before + 3 and model.now() < deadline) pump();
-        try std.testing.expectEqual(before + 4, broder_test_external_url_count());
-        try std.testing.expectEqualStrings("broder-oauth-test://callback?state=popup", a.absolute(broder_test_external_url()));
+        try testOpenAppLink(w, tab, "broder-oauth-test://callback?state=popup");
         try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
 
         const opened = try testJavaScript(tab.web, "window.popup=window.open('', 'oauth-popup'); String(!!popup)");
         defer o.release(opened);
         try std.testing.expectEqualStrings("true", o.text(opened));
         try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+        const popup = for (w.tabs.items) |candidate| {
+            if (candidate != tab) break candidate;
+        } else unreachable;
         o.release(try testJavaScript(tab.web, "popup.location.href='broder-oauth-test://callback?state=blank-popup'; true"));
-        const popup_deadline = model.now() + 8;
-        while (broder_test_external_url_count() == before + 4 and model.now() < popup_deadline) pump();
-        try std.testing.expectEqual(before + 5, broder_test_external_url_count());
-        try std.testing.expectEqualStrings("broder-oauth-test://callback?state=blank-popup", a.absolute(broder_test_external_url()));
-        try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+        const deadline = model.now() + 8;
+        while (popup.pending_app_link == null and model.now() < deadline) pump();
+        // A background tab's prompt waits until the user selects the tab.
+        try std.testing.expect(popup.pending_app_link != null and w.dialog == null);
         try std.testing.expect(w.selected() == tab);
+        try w.store.select(popup.id);
+        try w.sync();
+        try std.testing.expect(popup.pending_app_link == null);
+        try testOpenAppLink(w, popup, "broder-oauth-test://callback?state=blank-popup");
+        try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+
+        // Navigation discards a waiting prompt.
+        try w.store.select(tab.id);
+        try w.sync();
+        o.release(try testJavaScript(tab.web, "popup.location.href='broder-oauth-test://callback?state=discarded'; true"));
+        const discard_deadline = model.now() + 8;
+        while (popup.pending_app_link == null and model.now() < discard_deadline) pump();
+        try std.testing.expect(popup.pending_app_link != null);
+        try load(w, popup, a.url("data:text/html,navigated"));
+        const navigation_deadline = model.now() + 8;
+        while (popup.pending_app_link != null and model.now() < navigation_deadline) pump();
+        try std.testing.expect(popup.pending_app_link == null);
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "frames hand off app URLs only from user gestures" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    broder_test_external_urls_install(true);
+    defer broder_test_external_urls_install(false);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer closeWindow(w);
+        const tab = w.selected().?;
+        try waitForPath(tab.web, "");
+        try testWaitScript(tab.web, "document.readyState === 'complete'");
+        // Script evaluation runs as a user gesture, like a download button's click handler.
+        o.release(try testJavaScript(tab.web, "var f=document.createElement('iframe');f.style.display='none';f.src='broder-oauth-test://callback?state=frame';document.body.appendChild(f);true"));
+        try testOpenAppLink(w, tab, "broder-oauth-test://callback?state=frame");
+
+        const before = broder_test_external_url_count();
+        o.release(try testJavaScript(tab.web, "var g=document.createElement('iframe');g.srcdoc='<a href=\"broder-oauth-test://callback?state=unprompted\">x</a>';g.onload=()=>{g.contentDocument.querySelector('a').click();window.unprompted=true};document.body.appendChild(g);true"));
+        try testWaitScript(tab.web, "window.unprompted === true");
+        testSettle();
+        try std.testing.expect(w.dialog == null and tab.pending_app_link == null);
+        try std.testing.expectEqual(before, broder_test_external_url_count());
+        try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "app link prompts remember sites, choose apps and recover when apps change" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    broder_test_external_urls_install(true);
+    defer broder_test_external_urls_install(false);
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    var buffer: [128]u8 = undefined;
+    const origin = try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}", .{port});
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        broder_test_external_installed(0);
+        broder_test_external_open_fails(false);
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer closeWindow(w);
+        const tab = w.selected().?;
+        var page: [128]u8 = undefined;
+        try load(w, tab, a.url(try std.fmt.bufPrint(&page, "{s}/oauth/page", .{origin})));
+        try testWaitScript(tab.web, "location.pathname === '/oauth/page' && document.readyState === 'complete'");
+        const open_link = "location.href='broder-oauth-test://site'; true";
+
+        o.release(try testJavaScript(tab.web, open_link));
+        const first = (try testDialog(w, tab, .app_link)).app_link.?;
+        try std.testing.expectEqualStrings("Open \u{201C}TextEdit\u{201D}?", first.title.text());
+        try std.testing.expect(first.always != null and first.picker != null and !first.always.?.checked());
+        try std.testing.expect(send(ui.native.id(first.make_default.?), "isHidden", bool, .{}));
+        const before = broder_test_external_url_count();
+        w.finishDialog(false);
+        try std.testing.expect(tab.app_link_dismissed);
+        // After a cancel, only a user gesture can ask again.
+        try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, a.url("broder-oauth-test://site"), true, false));
+        try std.testing.expect(w.dialog == null);
+
+        o.release(try testJavaScript(tab.web, open_link));
+        const second = (try testDialog(w, tab, .app_link)).app_link.?;
+        try std.testing.expect(second.picker.?.select(1));
+        w.updateAppLink();
+        try std.testing.expectEqualStrings("Open \u{201C}Preview\u{201D}?", second.title.text());
+        try std.testing.expect(!send(ui.native.id(second.make_default.?), "isHidden", bool, .{}));
+        second.always.?.setChecked(true);
+        second.make_default.?.setChecked(true);
+        w.finishDialog(true);
+        try std.testing.expect(!tab.app_link_dismissed);
+        try std.testing.expectEqual(before + 1, broder_test_external_url_count());
+        try std.testing.expectEqualStrings("Preview.app", o.text(broder_test_external_app()));
+        try std.testing.expectEqualStrings("broder-oauth-test Preview.app", o.text(broder_test_external_default()));
+        try std.testing.expectEqualStrings("com.apple.Preview", o.text(try w.store.db.string("SELECT bundle_id FROM app_link_sites WHERE origin=? AND scheme='broder-oauth-test'", &.{.{ .text = origin }})));
+
+        // The remembered site opens its chosen app without asking.
+        o.release(try testJavaScript(tab.web, open_link));
+        testSettle();
+        try std.testing.expect(w.dialog == null);
+        try std.testing.expectEqual(before + 2, broder_test_external_url_count());
+        try std.testing.expectEqualStrings("Preview.app", o.text(broder_test_external_app()));
+
+        const settings = try settingsSnapshot(w);
+        const remembered = j.get(j.get(j.get(j.get(settings, "values"), "links.sites"), origin), "broder-oauth-test");
+        try std.testing.expectEqualStrings("Preview", try j.string(j.get(remembered, "app")));
+
+        // The chosen app was removed: forget it and ask again.
+        broder_test_external_installed(1);
+        o.release(try testJavaScript(tab.web, open_link));
+        const third = (try testDialog(w, tab, .app_link)).app_link.?;
+        try std.testing.expect(third.picker == null and third.make_default == null);
+        try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM app_link_sites", &.{}));
+        third.always.?.setChecked(true);
+        w.finishDialog(true);
+        try std.testing.expectEqualStrings("TextEdit.app", o.text(broder_test_external_app()));
+        try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT count(*) FROM app_link_sites WHERE bundle_id IS NULL", &.{}));
+
+        // Allowing the default app follows a later change of default.
+        broder_test_external_installed(3);
+        const count = broder_test_external_url_count();
+        o.release(try testJavaScript(tab.web, open_link));
+        testSettle();
+        try std.testing.expect(w.dialog == null);
+        try std.testing.expectEqual(count + 1, broder_test_external_url_count());
+        try std.testing.expectEqualStrings("Preview.app", o.text(broder_test_external_app()));
+
+        // No app can open the link anymore.
+        broder_test_external_installed(2);
+        o.release(try testJavaScript(tab.web, open_link));
+        const missing = try testDialog(w, tab, .notice);
+        try std.testing.expect(missing.app_link == null);
+        w.finishDialog(true);
+        try std.testing.expectEqual(count + 1, broder_test_external_url_count());
+        try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT count(*) FROM app_link_sites", &.{}));
+
+        // The app fails to launch.
+        broder_test_external_installed(0);
+        broder_test_external_open_fails(true);
+        o.release(try testJavaScript(tab.web, open_link));
+        _ = try testDialog(w, tab, .notice);
+        w.finishDialog(true);
+        broder_test_external_open_fails(false);
+
+        // Mail links open in the default mail app without asking, like Chrome.
+        o.release(try testJavaScript(tab.web, "location.href='mailto:someone@example.test'; true"));
+        testSettle();
+        try std.testing.expect(w.dialog == null);
+        try std.testing.expectEqualStrings("mailto:someone@example.test", a.absolute(broder_test_external_url()));
+
+        const removal = j.object();
+        const sites = j.object();
+        j.set(sites, origin, j.nullValue());
+        j.set(removal, "links.sites", sites);
+        try patchSettings(w, removal);
+        try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM app_link_sites", &.{}));
+        o.release(try testJavaScript(tab.web, open_link));
+        _ = try testDialog(w, tab, .app_link);
+        w.finishDialog(false);
     }
     try std.testing.expect(broder_test_desktop_isolated());
 }
@@ -6443,15 +6834,11 @@ test "OAuth HTTP and JavaScript redirects hand off app callbacks" {
         defer closeWindow(w);
         const tab = w.selected().?;
         for ([_][]const u8{ "http?status=302", "http?status=307", "javascript?method=assign", "javascript?method=replace", "javascript?method=href" }) |redirect| {
-            const before = broder_test_external_url_count();
             var buffer: [512]u8 = undefined;
             const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/oauth/{s}&target=broder-oauth-test%3A%2F%2Fcallback%3Fcode%3Dfixture%252Btoken%252F%253D%26state%3Droundtrip%23done", .{ port, redirect }));
             try load(w, tab, url);
-            const deadline = model.now() + 8;
-            while (broder_test_external_url_count() == before and model.now() < deadline) pump();
             errdefer std.debug.print("App callback failed ({s}): {s}\n", .{ @tagName(mode), redirect });
-            try std.testing.expectEqual(before + 1, broder_test_external_url_count());
-            try std.testing.expectEqualStrings("broder-oauth-test://callback?code=fixture%2Btoken%2F%3D&state=roundtrip#done", a.absolute(broder_test_external_url()));
+            try testOpenAppLink(w, tab, "broder-oauth-test://callback?code=fixture%2Btoken%2F%3D&state=roundtrip#done");
             try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
         }
     }
