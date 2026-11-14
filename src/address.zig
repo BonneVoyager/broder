@@ -27,7 +27,7 @@ pub fn interpret(input: []const u8) ?Destination {
         text = o.text(trimmed);
         if (text.len == 0) return null;
     } else if (navigation(text, trimmed, whitespace)) |candidate| {
-        return .{ .url = candidate, .text = text, .kind = .navigation };
+        return .{ .url = loopback(candidate), .text = text, .kind = .navigation };
     }
     const components = o.send(o.cls("NSURLComponents"), "componentsWithString:", Id, .{o.string("https://duckduckgo.com/")});
     const item = o.send(o.cls("NSURLQueryItem"), "queryItemWithName:value:", Id, .{ o.string("q"), trimmed });
@@ -74,8 +74,8 @@ fn navigation(text: []const u8, trimmed: Id, whitespace: Id) Id {
     const host = o.text(o.send(candidate, "host", Id, .{}));
     if (host.len == 0) return null;
     const local = if (std.Io.net.IpAddress.parseLiteral(authority)) |ip| switch (ip) {
-        .ip4 => |ip4| ip4.bytes[0] == 127,
-        .ip6 => |ip6| std.mem.eql(u8, &ip6.bytes, &std.Io.net.Ip6Address.loopback(0).bytes),
+        .ip4 => |ip4| ip4.bytes[0] == 127 or std.mem.allEqual(u8, &ip4.bytes, 0),
+        .ip6 => |ip6| std.mem.eql(u8, &ip6.bytes, &std.Io.net.Ip6Address.loopback(0).bytes) or std.mem.allEqual(u8, &ip6.bytes, 0),
     } else |_| local: {
         if (!plausibleHostname(host, has_port)) return null;
         const name = std.mem.trimEnd(u8, host, ".");
@@ -110,6 +110,37 @@ fn plausibleHostname(host: []const u8, has_port: bool) bool {
     if (suffix.len < 2) return false;
     for (suffix) |c| if (!std.ascii.isAlphabetic(c)) return false;
     return true;
+}
+extern "c" fn inet_aton([*:0]const u8, *u32) c_int;
+
+/// WebKit refuses every load of the unspecified address (0.0.0.0, [::]) so
+/// pages cannot reach local services through it. Like Chrome, an address the
+/// user typed or opened from another app still reaches the local server: the
+/// OS would route it to loopback anyway. Page-initiated loads stay blocked.
+pub fn loopback(value: Id) Id {
+    const scheme = o.text(o.send(value, "scheme", Id, .{}));
+    if (!std.ascii.eqlIgnoreCase(scheme, "http") and !std.ascii.eqlIgnoreCase(scheme, "https")) return value;
+    const components = o.send(o.cls("NSURLComponents"), "componentsWithURL:resolvingAgainstBaseURL:", Id, .{ value, false });
+    if (components == null) return value;
+    const host = o.text(o.send(value, "host", Id, .{}));
+    var buffer: [64]u8 = undefined;
+    const replacement = if (std.Io.net.Ip6Address.parse(host, 0)) |ip6|
+        (if (std.mem.allEqual(u8, &ip6.bytes, 0)) "[::1]" else return value)
+    else |_| ipv4: {
+        // WebKit's URL parser reads "0", "0x0" and "0.0" as 0.0.0.0, as inet_aton does.
+        const name = std.mem.trimEnd(u8, host, ".");
+        if (name.len == 0 or name.len >= buffer.len) return value;
+        @memcpy(buffer[0..name.len], name);
+        buffer[name.len] = 0;
+        var address: u32 = undefined;
+        if (inet_aton(buffer[0..name.len :0], &address) == 0 or address != 0) return value;
+        break :ipv4 "127.0.0.1";
+    };
+    const string = o.send(components, "string", Id, .{});
+    const range = o.send(components, "rangeOfHost", o.Range, .{});
+    if (range.location == std.math.maxInt(isize)) return value;
+    const rewritten = o.send(string, "stringByReplacingCharactersInRange:withString:", Id, .{ range, o.string(replacement) });
+    return o.send(o.cls("NSURL"), "URLWithString:", Id, .{rewritten}) orelse value;
 }
 pub fn url(text: []const u8) Id {
     return o.send(o.cls("NSURL"), "URLWithString:", Id, .{o.string(text)});
@@ -241,6 +272,29 @@ test "address heuristics support explicit search and trim surrounding Unicode wh
     }
     try std.testing.expectEqualStrings("immiseration.", interpret(" \u{a0}immiseration.\u{2003}\n").?.text);
     try std.testing.expect(interpret(" \u{a0}? \n") == null);
+}
+
+test "unspecified addresses the user opens reach loopback" {
+    const p = o.pool();
+    defer o.release(p);
+    const typed = [_][2][]const u8{
+        .{ "0.0.0.0:4010", "http://127.0.0.1:4010" },
+        .{ "0.0.0.0:4010/app?x=1#top", "http://127.0.0.1:4010/app?x=1#top" },
+        .{ "[::]:4010/", "http://[::1]:4010/" },
+        .{ "http://0.0.0.0:4010/", "http://127.0.0.1:4010/" },
+        .{ "https://0.0.0.0/", "https://127.0.0.1/" },
+        .{ "http://0:4010/", "http://127.0.0.1:4010/" },
+        .{ "http://[0:0:0:0:0:0:0:0]:80/a", "http://[::1]:80/a" },
+        .{ "http://user@0.0.0.0:1/", "http://user@127.0.0.1:1/" },
+    };
+    for (typed) |c| {
+        errdefer std.debug.print("unspecified address: {s}\n", .{c[0]});
+        const destination = interpret(c[0]).?;
+        try std.testing.expectEqual(.navigation, destination.kind);
+        try std.testing.expectEqualStrings(c[1], absolute(destination.url));
+    }
+    for ([_][]const u8{ "http://0.0.0.1/", "http://10.0.0.0/", "http://[::2]/", "http://example.com/0.0.0.0", "file:///0.0.0.0", "http://0.example/" }) |text|
+        try std.testing.expectEqualStrings(text, absolute(loopback(url(text))));
 }
 
 test "origins normalize ports case and IPv6; insecure origins stay denied" {

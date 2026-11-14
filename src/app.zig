@@ -3731,7 +3731,7 @@ fn reopened(_: Id, _: o.Sel, _: Id, _: bool) callconv(.c) bool {
 }
 fn openURLs(_: Id, _: o.Sel, _: Id, urls: Id) callconv(.c) void {
     for (0..send(urls, "count", usize, .{})) |i| {
-        const url = send(urls, "objectAtIndex:", Id, .{i});
+        const url = a.loopback(send(urls, "objectAtIndex:", Id, .{i}));
         pending_urls.append(alloc, url) catch |e| {
             report(e);
             continue;
