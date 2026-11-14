@@ -114,6 +114,7 @@ pub fn build(b: *std.Build) void {
         run_selected.removeEnvironmentVariable("BRODER_UPDATE_TAB_SNAPSHOTS");
         b.step(lane[0], lane[1]).dependOn(&run_selected.step);
     }
+    addUpdateTlds(b);
     // Without requesting an emitted binary, this checks semantics without LLVM code generation.
     const check = b.addExecutable(.{ .name = "broder-check", .root_module = app.root_module });
     check.use_llvm = llvm;
@@ -171,6 +172,23 @@ fn nativeModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     m.addCSourceFile(.{ .file = b.path("src/app_links.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/fido_zlib.c"), .flags = &.{} });
     return m;
+}
+
+/// Manual, networked step: refreshes the checked-in TLD table the omnibox uses
+/// to tell "example.com" from "std.Io.Writer". Never part of a normal build.
+fn addUpdateTlds(b: *std.Build) void {
+    const fetch = b.addSystemCommand(&.{ "/usr/bin/curl", "--fail", "--silent", "--show-error", "--location", "https://data.iana.org/TLD/tlds-alpha-by-domain.txt" });
+    fetch.has_side_effects = true;
+    const generator = b.addExecutable(.{
+        .name = "broder-tlds",
+        .root_module = b.createModule(.{ .root_source_file = b.path("build/tlds.zig"), .target = b.graph.host, .optimize = .fast }),
+    });
+    const generate = b.addRunArtifact(generator);
+    generate.addFileArg(fetch.captureStdOut(.{ .basename = "tlds-alpha-by-domain.txt" }));
+    const table = generate.addOutputFileArg("tlds.zig");
+    const update = b.addUpdateSourceFiles();
+    update.addCopyFileToSource(table, "src/tlds.zig");
+    b.step("update-tlds", "Download IANA's TLD list and regenerate src/tlds.zig").dependOn(&update.step);
 }
 
 const Bundle = struct {

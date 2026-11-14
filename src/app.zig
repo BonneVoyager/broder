@@ -26,6 +26,7 @@ const extensions_bridge = @import("extensions_bridge.zig");
 const j = @import("internal_json.zig");
 var icon_cache = favicons.Cache{ .changed = iconsChanged };
 const a = @import("address.zig");
+const omnibox = @import("omnibox/input.zig");
 const model = @import("store.zig");
 const activity = @import("activity.zig");
 const sql = @import("database.zig");
@@ -1091,7 +1092,7 @@ const Window = struct {
                 tab.draft = draft;
             }
         }
-        const destination = a.interpret(text);
+        const destination = omnibox.interpret(text);
         if (destination) |d| if (d.kind == .navigation or d.force_search) try self.suggestion(d.text, d.url, d.kind == .search);
         const rows = try self.store.searchWithTabMode(if (destination) |d| d.text else text, self.vertical_tabs);
         defer rows.deinit();
@@ -1103,7 +1104,12 @@ const Window = struct {
             if (commandAction(rows.text(4))) |action| if (!self.supportsAction(action)) continue;
             try self.results.append(alloc, .{ .title = o.retain(str(rows.text(1))), .subtitle = o.retain(str(rows.text(2))), .symbol = o.retain(str(rows.text(3))), .action = o.retain(str(rows.text(4))), .address = if (rows.isNull(5)) null else o.retain(str(rows.text(5))), .tab = if (rows.isNull(6)) null else o.retain(str(rows.text(6))), .window = if (rows.isNull(7)) null else o.retain(str(rows.text(7))), .source_visit = if (std.mem.startsWith(u8, rows.text(0), "history-")) std.fmt.parseInt(i64, rows.text(0)[8..], 10) catch null else null });
         }
-        if (destination) |d| if (d.kind == .search and !d.force_search) try self.suggestionAt(search_at orelse self.results.items.len, d.text, d.url, true);
+        if (destination) |d| if (d.kind != .navigation and !d.force_search) {
+            const at = search_at orelse self.results.items.len;
+            try self.suggestionAt(at, d.text, d.url, true);
+            // Text like "Io.Writer.Allocating" searches; its address stays one row below.
+            if (d.kind == .ambiguous) try self.suggestionAt(at + 1, d.text, d.alternate, false);
+        };
     }
     fn suggestion(self: *Window, text: []const u8, url: Id, search_: bool) !void {
         try self.suggestionAt(self.results.items.len, text, url, search_);
@@ -3995,7 +4001,7 @@ fn start() !void {
     for (1..send(arguments, "count", usize, .{})) |i| {
         const text = o.text(send(arguments, "objectAtIndex:", Id, .{i}));
         if (std.mem.startsWith(u8, text, "-")) continue;
-        if (a.resolve(text)) |url| {
+        if (omnibox.resolve(text)) |url| {
             try pending_urls.append(alloc, url);
             _ = o.retain(url);
         }
@@ -4203,8 +4209,15 @@ test "AppKit window palette and live WebKit tab identity" {
         try std.testing.expectEqualStrings(c[1], o.text(w.results.items[0].title));
         try std.testing.expectEqualStrings(c[2], w.palette_actions.?.primary_label.text());
         try std.testing.expectEqual(@as(usize, 0), w.selection);
-        try std.testing.expectEqualStrings(a.absolute(a.resolve(c[0])), o.text(w.results.items[0].address));
+        try std.testing.expectEqualStrings(a.absolute(omnibox.resolve(c[0])), o.text(w.results.items[0].address));
     }
+    // An unknown TLD searches by default and keeps the address as the next row.
+    ui.native.textField(w.input).selectAll();
+    try testTypeText(w, "Io.Writer.Allocating");
+    try std.testing.expectEqualStrings("Search for “Io.Writer.Allocating”", o.text(w.results.items[0].title));
+    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Go to Io.Writer.Allocating", o.text(w.results.items[1].title));
+    try std.testing.expectEqualStrings("https://Io.Writer.Allocating", o.text(w.results.items[1].address));
     const icon_bytes = @embedFile("fixtures/favicon.png");
     broder_test_icons_start(send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ icon_bytes.ptr, icon_bytes.len }));
     defer broder_test_icons_stop();
@@ -8781,7 +8794,7 @@ test "popup tab actions are disabled without opening or retargeting another wind
         try std.testing.expect(broder_test_link_policy(page.web, link, command));
         try std.testing.expect(broder_test_link_policy(page.web, link, command | shift));
         try std.testing.expectError(error.PopupWindowFull, popup.addLinkTab(page.id, link, false));
-        const urls = send(o.cls("NSArray"), "arrayWithObject:", Id, .{a.resolve("/tmp/popup-file.html")});
+        const urls = send(o.cls("NSArray"), "arrayWithObject:", Id, .{omnibox.resolve("/tmp/popup-file.html")});
         documentFilesChosen(popup.native, urls);
         try std.testing.expect(!broder_tab_drag_accept(popup.strip_doc, source.strip_doc, source_page.id));
         try std.testing.expect(!broder_tab_drag_drop(popup.strip_doc, source_page.id, null));

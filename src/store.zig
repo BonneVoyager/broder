@@ -1,6 +1,7 @@
 const std = @import("std");
 const o = @import("objc.zig");
 const a = @import("address.zig");
+const omnibox = @import("omnibox/input.zig");
 const sql = @import("database.zig");
 pub const Database = sql.Database;
 pub const Value = sql.Value;
@@ -425,7 +426,7 @@ test "popup stores reject additional pages without consuming or moving tabs" {
     var popup = try Store.init(db, null);
     defer popup.deinit();
     try db.execute("UPDATE windows SET popup=1 WHERE id=?", &.{obj(popup.window)});
-    const urls = [_]o.Id{ a.resolve("/tmp/first.html"), a.resolve("/tmp/second.html") };
+    const urls = [_]o.Id{ omnibox.resolve("/tmp/first.html"), omnibox.resolve("/tmp/second.html") };
     const files = o.send(o.cls("NSArray"), "arrayWithObjects:count:", o.Id, .{ &urls, urls.len });
     try std.testing.expectError(error.PopupWindowFull, popup.dropFiles(files, 0));
     try std.testing.expectEqual(@as(usize, 0), try popup.count());
@@ -903,7 +904,7 @@ test "drop boundaries preserve selection and identities across gaps; file batche
     try store.dropTab(first, 0);
     try store.dropTab(first, 1); // Same slot on either side is a no-op.
     try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM tab_sources", &.{}));
-    const urls = [_]o.Id{ a.resolve("/tmp/Café # 100%.html"), a.resolve("/tmp/next.txt") };
+    const urls = [_]o.Id{ omnibox.resolve("/tmp/Café # 100%.html"), omnibox.resolve("/tmp/next.txt") };
     const files = o.send(o.cls("NSArray"), "arrayWithObjects:count:", o.Id, .{ &urls, @as(usize, 2) });
     try store.dropFiles(files, 1);
     rows_ = try store.rows();
