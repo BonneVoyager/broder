@@ -22,26 +22,72 @@ static void documentError(NSWindow *window, NSError *error) {
         [[NSAlert alertWithError:error] beginSheetModalForWindow:window completionHandler:nil];
 }
 
+// Private WebKit SPI, present on macOS: a displayed PDF's web archive holds
+// only the plugin's wrapper HTML, so save the main resource bytes instead.
+@interface WKWebView (BroderDocuments)
+- (BOOL)_isDisplayingPDF;
+- (void)_getMainResourceDataWithCompletionHandler:(void (^)(NSData *, NSError *))completionHandler;
+@end
+
+static BOOL displaysPDF(WKWebView *web) {
+    return [web respondsToSelector:@selector(_isDisplayingPDF)] && [web respondsToSelector:@selector(_getMainResourceDataWithCompletionHandler:)] && [web _isDisplayingPDF];
+}
+
+static NSError *documentFailure(NSString *message, NSString *suggestion) {
+    return [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:@{
+        NSLocalizedDescriptionKey: message,
+        NSLocalizedRecoverySuggestionErrorKey: suggestion,
+    }];
+}
+
+static NSString *documentFilename(NSString *name) {
+    name = [[name componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/:\n\r"]] componentsJoinedByString:@"-"];
+    return name.length ? name : @"Untitled";
+}
+
+static void presentDocumentSave(NSWindow *window, NSString *extension, NSString *name, NSData *data) {
+    if (!window.visible || window.attachedSheet) return;
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.allowedContentTypes = @[[UTType typeWithFilenameExtension:extension]];
+    panel.nameFieldStringValue = [documentFilename(name) stringByAppendingPathExtension:extension];
+    [panel beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+        if (response != NSModalResponseOK) return;
+        NSError *error = nil;
+        [data writeToURL:panel.URL options:NSDataWritingAtomic error:&error];
+        documentError(window, error);
+    }];
+}
+
+// Captures the document before presenting the panel: switching or navigating
+// the original tab must not save a different document under this filename.
 void broder_document_save(void *view, void *native) {
     WKWebView *web = (__bridge WKWebView *)view;
     NSWindow *window = (__bridge NSWindow *)native;
     if (!web || window.attachedSheet) return;
-    NSSavePanel *panel = [NSSavePanel savePanel];
-    panel.allowedContentTypes = @[[UTType typeWithFilenameExtension:@"webarchive"]];
-    NSString *title = web.title.length ? web.title : @"Untitled";
-    title = [[title componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/:\n\r"]] componentsJoinedByString:@"-"];
-    panel.nameFieldStringValue = [title stringByAppendingPathExtension:@"webarchive"];
-    // Capture the page before presenting the panel: switching/navigating the
-    // original tab must not save a different document under this filename.
-    [web createWebArchiveDataWithCompletionHandler:^(NSData *data, NSError *error) {
-        if (error || !data) { documentError(window, error); return; }
-        if (!window.visible || window.attachedSheet) return;
-        [panel beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
-            if (response != NSModalResponseOK) return;
-            NSError *writeError = nil;
-            [data writeToURL:panel.URL options:NSDataWritingAtomic error:&writeError];
-            documentError(window, writeError);
+    if (displaysPDF(web)) {
+        // WebKit's copy of a PDF can't be trusted while the page loads: it is
+        // partial, or full length with unfilled ranges for a linearized PDF.
+        // Once loading stops it is the complete response body, or empty when
+        // the load failed or was stopped.
+        NSError *loading = documentFailure(@"The PDF can't be saved while the page is loading.", @"Try again when it has finished loading.");
+        if (web.loading) { documentError(window, loading); return; }
+        // The URL's file name when it is a PDF's, otherwise the page title.
+        // A root path's last component is "/", which names no file.
+        NSString *file = web.URL.path.lastPathComponent;
+        BOOL named = file.length && ![file isEqualToString:@"/"] && [file.pathExtension caseInsensitiveCompare:@"pdf"] == NSOrderedSame;
+        NSString *name = named ? file.stringByDeletingPathExtension : web.title;
+        [web _getMainResourceDataWithCompletionHandler:^(NSData *data, NSError *error) {
+            if (!error && web.loading) error = loading;
+            if (!error && !data.length) error = documentFailure(@"The PDF wasn't saved because it didn't finish loading.", @"Reload the page, then try saving again.");
+            if (error) documentError(window, error);
+            else presentDocumentSave(window, @"pdf", name, data);
         }];
+        return;
+    }
+    NSString *title = web.title;
+    [web createWebArchiveDataWithCompletionHandler:^(NSData *data, NSError *error) {
+        if (error || !data.length) documentError(window, error);
+        else presentDocumentSave(window, @"webarchive", title, data);
     }];
 }
 

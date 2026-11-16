@@ -10134,7 +10134,7 @@ extern "c" fn broder_test_document_save_complete(Id, bool) void;
 extern "c" fn broder_test_document_print_window() Id;
 extern "c" fn broder_test_document_print_panel() bool;
 
-test "browser menus save a captured archive and construct a native print operation" {
+test "browser menus save a captured archive or PDF and construct a native print operation" {
     const pool = o.pool();
     defer o.release(pool);
     try prepareTestApplication();
@@ -10181,8 +10181,90 @@ test "browser menus save a captured archive and construct a native print operati
     try std.testing.expect(broder_test_document_save_panel() != null);
     broder_test_document_save_complete(destination, false);
     try std.testing.expect(send(data, "isEqualToData:", bool, .{send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{destination})}));
+    // A displayed PDF saves its original bytes as a PDF, not as a web archive
+    // of WebKit's plugin wrapper page.
+    const text_view = send(send(o.cls("NSTextView"), "alloc", Id, .{}), "initWithFrame:", Id, .{o.rect(0, 0, 200, 200)});
+    defer o.release(text_view);
+    send(text_view, "setString:", void, .{str("PDF fixture")});
+    const pdf_data = send(text_view, "dataWithPDFInsideRect:", Id, .{o.rect(0, 0, 200, 200)});
+    const pdf_url = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("Quarterly report.PDF")});
+    try std.testing.expect(send(pdf_data, "writeToURL:atomically:", bool, .{ pdf_url, true }));
+    _ = send(web, "loadFileURL:allowingReadAccessToURL:", Id, .{ pdf_url, files.directory });
+    const pdf_deadline = model.now() + 8;
+    while ((!send(web, "_isDisplayingPDF", bool, .{}) or send(web, "isLoading", bool, .{})) and model.now() < pdf_deadline) pump();
+    try std.testing.expect(send(web, "_isDisplayingPDF", bool, .{}));
+    try std.testing.expect(try testShortcut(w, "s", command, 1));
+    while (broder_test_document_save_panel() == null and model.now() < pdf_deadline) pump();
+    try std.testing.expect(broder_test_document_save_panel() != null);
+    try std.testing.expectEqualStrings("Quarterly report.pdf", o.text(send(broder_test_document_save_panel(), "nameFieldStringValue", Id, .{})));
+    const pdf_destination = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("saved.pdf")});
+    broder_test_document_save_complete(pdf_destination, true);
+    try std.testing.expect(send(pdf_data, "isEqualToData:", bool, .{send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{pdf_destination})}));
+    try testUnfinishedPDFSave(w, files);
     broder_test_activity_reset();
     try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn broder_test_document_alert() Id;
+
+// WebKit's copy of a PDF is incomplete while it loads and empty after the load
+// is stopped, so saving is refused until a complete PDF is there.
+fn testUnfinishedPDFSave(w: *Window, files: TestFiles) !void {
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    var buffer: [128]u8 = undefined;
+    const held = o.retain(a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/held.pdf", .{port})));
+    defer o.release(held);
+    const page = o.retain(a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/one", .{port})));
+    defer o.release(page);
+    const finish = o.retain(a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/held.pdf-finish", .{port})));
+    defer o.release(finish);
+    const expected = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/inline.pdf", .{port}))});
+    try std.testing.expect(send(expected, "length", usize, .{}) > 100);
+    const web = w.web();
+    inline for (.{ "finish", "stop" }) |outcome| {
+        // Leave the previous PDF first: it stays on screen while the next load
+        // is pending, and the PDF saved below must be the one still loading.
+        try load(w, w.selected().?, page);
+        const deadline = model.now() + 8;
+        while ((send(web, "_isDisplayingPDF", bool, .{}) or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+        try std.testing.expect(!send(web, "_isDisplayingPDF", bool, .{}) and !send(web, "isLoading", bool, .{}));
+        try load(w, w.selected().?, held);
+        while (!(send(web, "_isDisplayingPDF", bool, .{}) and send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+        try std.testing.expect(send(web, "_isDisplayingPDF", bool, .{}) and send(web, "isLoading", bool, .{}));
+        try std.testing.expect(try testShortcut(w, "s", command, 1));
+        const loading = broder_test_document_alert();
+        defer o.release(loading);
+        try std.testing.expect(loading != null);
+        try std.testing.expectEqualStrings("The PDF can't be saved while the page is loading.", o.text(loading));
+        try std.testing.expect(broder_test_document_save_panel() == null);
+        if (comptime std.mem.eql(u8, outcome, "stop")) send(web, "stopLoading", void, .{});
+        _ = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{finish});
+        while (send(web, "isLoading", bool, .{}) and model.now() < deadline) pump();
+        // A stopped PDF stays on screen, but there is nothing complete to save.
+        try std.testing.expect(send(web, "_isDisplayingPDF", bool, .{}) and !send(web, "isLoading", bool, .{}));
+        try std.testing.expect(try testShortcut(w, "s", command, 1));
+        if (comptime std.mem.eql(u8, outcome, "finish")) {
+            while (broder_test_document_save_panel() == null and model.now() < deadline) pump();
+            try std.testing.expect(broder_test_document_save_panel() != null);
+            try std.testing.expectEqualStrings("held.pdf", o.text(send(broder_test_document_save_panel(), "nameFieldStringValue", Id, .{})));
+            const destination = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("held.pdf")});
+            broder_test_document_save_complete(destination, true);
+            try std.testing.expect(send(expected, "isEqualToData:", bool, .{send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{destination})}));
+            const message = broder_test_document_alert();
+            defer o.release(message);
+            try std.testing.expect(message == null);
+        } else {
+            var message: Id = null;
+            defer o.release(message);
+            while (message == null and model.now() < deadline) : (pump()) message = broder_test_document_alert();
+            try std.testing.expect(message != null);
+            try std.testing.expectEqualStrings("The PDF wasn't saved because it didn't finish loading.", o.text(message));
+            try std.testing.expect(broder_test_document_save_panel() == null);
+        }
+    }
 }
 
 test "browser menus route redo and selected text into page find" {

@@ -37,6 +37,7 @@ def sample_pdf():
 class Handler(BaseHTTPRequestHandler):
     icon_requests = 0
     tab_loading = threading.Event()
+    held_pdf = threading.Event()
     oauth_callbacks = []
     oauth_retry = False
     def log_message(self, *_):
@@ -296,6 +297,26 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
+        elif self.path == "/held.pdf":
+            # Sends half the PDF, then the rest once the test requests
+            # /held.pdf-finish: the PDF is displayed but still loading.
+            payload = sample_pdf()
+            Handler.held_pdf.clear()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload[:len(payload) // 2])
+            self.wfile.flush()
+            Handler.held_pdf.wait(timeout=10)
+            try:
+                self.wfile.write(payload[len(payload) // 2:])
+            except OSError:  # The browser already stopped the load.
+                self.close_connection = True
+        elif self.path == "/held.pdf-finish":
+            Handler.held_pdf.set()
+            self.send_response(204)
+            self.end_headers()
         elif self.path == "/download":
             payload = b"Broder download test\n"
             self.send_response(200)

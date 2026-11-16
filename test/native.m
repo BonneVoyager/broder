@@ -1200,7 +1200,11 @@ static void (^documentSaveCompletion)(NSModalResponse);
 static NSPrintOperation *documentPrintOperation;
 static NSWindow *documentPrintWindow;
 static Class documentPrintClass;
-static IMP documentOriginalSaveBegin, documentOriginalSaveURL, documentOriginalPrintRun;
+static IMP documentOriginalSaveBegin, documentOriginalSaveURL, documentOriginalPrintRun, documentOriginalAlertBegin;
+static NSString *documentAlertMessage;
+static void documentAlertBegin(NSAlert *alert, SEL cmd, NSWindow *window, void (^completion)(NSModalResponse)) {
+    documentAlertMessage = alert.messageText;
+}
 static void documentSaveBegin(NSSavePanel *panel, SEL cmd, NSWindow *window, void (^completion)(NSModalResponse)) {
     NSCAssert(!documentSaveCompletion, @"Finish the previous document save first");
     documentSavePanel = panel;
@@ -1227,6 +1231,9 @@ void broder_test_documents_install(void *view, bool enabled) {
         documentOriginalSaveBegin = method_getImplementation(beginMethod);
         documentOriginalSaveURL = method_getImplementation(urlMethod);
         documentOriginalPrintRun = method_getImplementation(printMethod);
+        Method alertMethod = class_getInstanceMethod(NSAlert.class, begin);
+        documentOriginalAlertBegin = method_getImplementation(alertMethod);
+        class_replaceMethod(NSAlert.class, begin, (IMP)documentAlertBegin, method_getTypeEncoding(alertMethod));
         class_replaceMethod(NSSavePanel.class, begin, (IMP)documentSaveBegin, method_getTypeEncoding(beginMethod));
         class_replaceMethod(NSSavePanel.class, url, (IMP)documentSelectedSaveURL, method_getTypeEncoding(urlMethod));
         class_replaceMethod(documentPrintClass, print, (IMP)documentPrintRun, method_getTypeEncoding(printMethod));
@@ -1235,11 +1242,19 @@ void broder_test_documents_install(void *view, bool enabled) {
         class_replaceMethod(NSSavePanel.class, begin, documentOriginalSaveBegin, "v@:@@?");
         class_replaceMethod(NSSavePanel.class, url, documentOriginalSaveURL, "@@:");
         class_replaceMethod(documentPrintClass, print, documentOriginalPrintRun, "v@:@@:^v");
+        class_replaceMethod(NSAlert.class, begin, documentOriginalAlertBegin, "v@:@@?");
+        documentAlertMessage = nil;
         documentPrintOperation = nil;
         documentPrintWindow = nil;
     }
 }
 void *broder_test_document_save_panel(void) { return (__bridge void *)documentSavePanel; }
+// Returns and clears the message of the last error alert a document action showed.
+void *broder_test_document_alert(void) {
+    NSString *message = documentAlertMessage;
+    documentAlertMessage = nil;
+    return (__bridge_retained void *)message;
+}
 void broder_test_document_save_complete(void *url, bool accepted) {
     NSCAssert(documentSaveCompletion, @"No document save pending");
     documentSaveURL = (__bridge NSURL *)url;
