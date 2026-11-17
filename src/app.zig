@@ -38,6 +38,7 @@ const observations = @import("observations.zig");
 const web_inspector = @import("web_inspector.zig");
 const file_types = @import("file_types.zig");
 const passkeys = @import("passkeys.zig");
+const menus = @import("menus.zig");
 pub var blocker: ?adblock.Blocker = null;
 pub var download_manager: ?downloads.Manager = null;
 pub var extension_manager: Id = null;
@@ -50,10 +51,7 @@ extern "c" fn broder_extensions_toolbar(Id, Id) Id;
 extern "c" fn broder_extensions_toolbar_width(Id, Id) f64;
 extern "c" fn broder_extensions_sidebar(Id, Id) Id;
 extern "c" fn broder_extensions_sidebar_width(Id, Id) f64;
-extern "c" fn broder_extensions_tab_menu(Id, Id) Id;
 extern "c" fn broder_extensions_allows_subframe(Id, Id, Id) bool;
-extern "c" fn objc_setAssociatedObject(Id, *const anyopaque, Id, usize) void;
-var proposed_menu_owner_key: u8 = 0;
 extern "c" fn broder_extensions_request(Id, Id, Id, Id, ExtensionReply) void;
 extern "c" fn broder_tab_drag_bind(Id, Id, Id, Id, Id) void;
 extern "c" fn broder_tab_drag_indicator(Id, f64, bool) void;
@@ -80,7 +78,6 @@ extern "c" fn broder_block_release(Id) void;
 extern "c" fn broder_alert_done(Id) void;
 extern "c" fn broder_confirm_done(Id, bool) void;
 extern "c" fn broder_prompt_done(Id, Id) void;
-extern "c" fn broder_context_menu_done(Id, Id) void;
 extern "c" fn broder_open_panel_done(Id, Id) void;
 extern "c" fn broder_open_panel_create(Id, Id, ?*anyopaque, *const fn (?*anyopaque, Id) callconv(.c) void) Id;
 extern "c" fn broder_open_panel_begin(Id, Id) void;
@@ -350,7 +347,7 @@ pub const Window = struct {
     pub fn childWindow(self: *Window, url: Id, create_initial: bool) !*Window {
         return self.childWindowFrom(url, create_initial, if (self.selected()) |tab| tab.visit else null);
     }
-    fn childWindowFrom(self: *Window, url: Id, create_initial: bool, source: ?i64) !*Window {
+    pub fn childWindowFrom(self: *Window, url: Id, create_initial: bool, source: ?i64) !*Window {
         const child = try makeWindowMode(null, null, false, self.mode, self);
         errdefer closeWindow(child);
         if (create_initial or url != null) {
@@ -360,7 +357,7 @@ pub const Window = struct {
         }
         return child;
     }
-    fn supportsAction(self: *Window, action: Action) bool {
+    pub fn supportsAction(self: *Window, action: Action) bool {
         if (!self.popup) return true;
         return switch (action) {
             .address, .palette, .new_tab, .reopen, .reopen_tab, .open_file, .history, .downloads, .settings, .extensions, .toggle_tab_orientation, .next_tab, .previous_tab, .close_others => false,
@@ -611,10 +608,10 @@ pub const Window = struct {
                 tab.cell.?.opening = self.rendered_tab_count != 0;
                 const menu = o.new("NSMenu");
                 send(menu, "setDelegate:", void, .{delegate});
-                _ = menuItem(menu, "Close Tab", "closeTabItem:", "", 0, @intCast(i));
-                _ = menuItem(menu, "Close Other Tabs", "closeOthersItem:", "", 0, @intCast(i));
-                _ = menuItem(menu, "Move to New Window", "moveTabItem:", "", 0, @intCast(i));
-                _ = menuItem(menu, "Copy Address", "copyTabItem:", "", 0, @intCast(i));
+                _ = menus.menuItem(menu, "Close Tab", "closeTabItem:", "", 0, @intCast(i));
+                _ = menus.menuItem(menu, "Close Other Tabs", "closeOthersItem:", "", 0, @intCast(i));
+                _ = menus.menuItem(menu, "Move to New Window", "moveTabItem:", "", 0, @intCast(i));
+                _ = menus.menuItem(menu, "Copy Address", "copyTabItem:", "", 0, @intCast(i));
                 for (0..send(menu, "numberOfItems", usize, .{})) |item_index| {
                     send(send(menu, "itemAtIndex:", Id, .{item_index}), "setRepresentedObject:", void, .{tab.id});
                 }
@@ -660,8 +657,8 @@ pub const Window = struct {
             }
         }
     }
-    fn updateWindowTitle(self: *Window) void {
-        const title = if (self.selected()) |tab| tabMenuTitle(tab) else str("Broder");
+    pub fn updateWindowTitle(self: *Window) void {
+        const title = if (self.selected()) |tab| menus.tabMenuTitle(tab) else str("Broder");
         const suffix = if (self.mode == .private) " — Broder — Private Browsing" else " — Broder";
         send(self.native, "setTitle:", void, .{send(title, "stringByAppendingString:", Id, .{str(suffix)})});
     }
@@ -729,10 +726,10 @@ pub const Window = struct {
         if (tab.cell) |cell| _ = send(self.strip_doc, "scrollRectToVisible:", bool, .{cell.root.frame()});
     }
     fn addTabBarMenuItems(self: *Window, menu: Id) void {
-        const extensions_item = menuItem(menu, "Extensions", "tabBarExtensions:", "", 0, 0);
+        const extensions_item = menus.menuItem(menu, "Extensions", "tabBarExtensions:", "", 0, 0);
         send(extensions_item, "setIdentifier:", void, .{str("BroderExtensionMenu")});
         send(extensions_item, "setRepresentedObject:", void, .{self.store.window});
-        const toggle = menuItem(menu, "Vertical Tabs", "toggleVerticalTabs:", "", 0, 0);
+        const toggle = menus.menuItem(menu, "Vertical Tabs", "toggleVerticalTabs:", "", 0, 0);
         send(toggle, "setRepresentedObject:", void, .{self.store.window});
         send(toggle, "setState:", void, .{@as(isize, if (self.vertical_tabs) 1 else 0)});
     }
@@ -1482,7 +1479,7 @@ pub fn extensionsChanged() callconv(.c) void {
     notifyInternal(.extensions, null);
     for (windows.items) |w| if (!w.closed) w.layout();
 }
-fn extensionVisible(tab: *Tab) bool {
+pub fn extensionVisible(tab: *Tab) bool {
     if (tab.kind != .web) return false;
     const text = o.text(tab.url);
     if (text.len == 0 or std.mem.eql(u8, text, "about:blank") or std.mem.startsWith(u8, text, "about:blank#")) return true;
@@ -1772,7 +1769,7 @@ pub fn eqText(x: Id, y: []const u8) bool {
 pub fn value(x: Id) sql.Value {
     return if (x == null) .null else .{ .text = o.text(x) };
 }
-fn report(err: anyerror) void {
+pub fn report(err: anyerror) void {
     std.debug.print("Broder: {s}\n", .{@errorName(err)});
     if (database) |db| std.debug.print("SQLite: {s}\n", .{db.message()});
 }
@@ -1807,7 +1804,7 @@ pub fn collectWebViews(views: *std.ArrayList(Id)) void {
         for (w.tabs.items) |tab| if (tab.web != null) views.append(alloc, tab.web) catch return;
     };
 }
-fn forNative(native: Id) ?*Window {
+pub fn forNative(native: Id) ?*Window {
     for (windows.items) |w| if (!w.closed and w.native == native) {
         return w;
     };
@@ -1856,7 +1853,7 @@ pub fn makeWindow(existing: Id, url: Id) !*Window {
 pub fn hiddenTests() bool {
     return builtin.is_test and getenv("BRODER_VISIBLE_TESTS") == null;
 }
-fn presentWindow(native: Id) void {
+pub fn presentWindow(native: Id) void {
     const runloop = send(o.cls("NSRunLoop"), "currentRunLoop", Id, .{});
     if (eq(send(runloop, "currentMode", Id, .{}), NSEventTrackingRunLoopMode)) {
         // NSMenu can reactivate its source while finishing a mouse selection.
@@ -2204,22 +2201,6 @@ fn restoreClosedWindow(context: ?*Window) !void {
     const mode: Window.Mode = if (context) |w| w.mode else .regular;
     _ = try makeWindowMode(id, null, false, mode, if (mode == .private) context else null);
 }
-pub fn menuItem(menu: Id, title: []const u8, action: ?[*:0]const u8, key: []const u8, modifiers: usize, tag: isize) Id {
-    const item = send(send(o.cls("NSMenuItem"), "alloc", Id, .{}), "initWithTitle:action:keyEquivalent:", Id, .{ str(title), if (action) |name| o.sel(name) else @as(?o.Sel, null), str(key) });
-    send(item, "setTarget:", void, .{delegate});
-    send(item, "setTag:", void, .{tag});
-    send(item, "setKeyEquivalentModifierMask:", void, .{modifiers});
-    send(menu, "addItem:", void, .{item});
-    o.release(item);
-    return item;
-}
-
-fn tabMenuTitle(tab: *Tab) Id {
-    if (o.text(tab.title).len > 0) return tab.title;
-    if (o.text(tab.url).len > 0) return tab.url;
-    return str(if (tab.kind == .web) "New Tab" else tab.kind.title());
-}
-
 pub fn documentFilesChosen(native: Id, urls: Id) callconv(.c) void {
     const w = forNative(native) orelse return;
     if (w.popup or send(urls, "count", usize, .{}) == 0) return;
@@ -2233,362 +2214,11 @@ pub fn documentFilesChosen(native: Id, urls: Id) callconv(.c) void {
     w.sync() catch |err| report(err);
 }
 
-pub fn selectMenuTab(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
-    const id = send(sender, "representedObject", Id, .{});
-    for (windows.items) |w| {
-        if (w.closed) continue;
-        for (w.tabs.items) |tab| if (eq(tab.id, id)) {
-            w.store.select(tab.id) catch |err| {
-                report(err);
-                return;
-            };
-            w.dismissPalette();
-            w.sync() catch |err| report(err);
-            presentWindow(w.native);
-            return;
-        };
-    }
-}
-
-pub fn selectMenuWindow(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
-    const w = forNative(send(sender, "representedObject", Id, .{})) orelse return;
-    send(w.native, "deminiaturize:", void, .{@as(Id, null)});
-    presentWindow(w.native);
-}
-
-pub fn menuNeedsUpdate(self: Id, selector: o.Sel, menu: Id) callconv(.c) void {
-    const title = send(menu, "title", Id, .{});
-    if (eqText(title, "Tabs")) {
-        while (send(menu, "numberOfItems", usize, .{}) > 2) send(menu, "removeItemAtIndex:", void, .{@as(usize, 2)});
-        const w = active() orelse return;
-        if (w.popup) return;
-        send(menu, "addItem:", void, .{send(o.cls("NSMenuItem"), "separatorItem", Id, .{})});
-        for (w.tabs.items, 0..) |tab, i| {
-            var key: [1]u8 = .{if (i < 8) @intCast('1' + i) else '9'};
-            const numbered = i < 8 or i == w.tabs.items.len - 1;
-            const item = menuItem(menu, o.text(tabMenuTitle(tab)), "selectMenuTab:", if (numbered) &key else "", if (numbered) command else 0, 0);
-            send(item, "setRepresentedObject:", void, .{tab.id});
-            send(item, "setState:", void, .{@as(isize, if (tab == w.selected()) 1 else 0)});
-        }
-        return;
-    }
-    if (eqText(title, "Window")) {
-        while (send(menu, "numberOfItems", usize, .{}) > 3) send(menu, "removeItemAtIndex:", void, .{@as(usize, 3)});
-        send(menu, "addItem:", void, .{send(o.cls("NSMenuItem"), "separatorItem", Id, .{})});
-        for (windows.items) |w| {
-            if (w.closed) continue;
-            w.updateWindowTitle();
-            const item = menuItem(menu, o.text(send(w.native, "title", Id, .{})), "selectMenuWindow:", "", 0, 0);
-            send(item, "setRepresentedObject:", void, .{w.native});
-            send(item, "setState:", void, .{@as(isize, if (w == active()) 1 else 0)});
-        }
-        return;
-    }
-    extensionTabMenu(self, selector, menu);
-}
-
-fn extensionTabMenu(_: Id, _: o.Sel, menu: Id) callconv(.c) void {
-    const toggle = send(menu, "itemWithTitle:", Id, .{str("Vertical Tabs")});
-    const w = tabBarMenuWindow(toggle) orelse return;
-    send(toggle, "setState:", void, .{@as(isize, if (w.vertical_tabs) 1 else 0)});
-    const item = send(menu, "itemWithTitle:", Id, .{str("Extensions")});
-    send(item, "setSubmenu:", void, .{@as(Id, null)});
-    send(item, "setAction:", void, .{o.sel("tabBarExtensions:")});
-    if (extension_manager == null or w.mode != .regular) return;
-    for (w.tabs.items) |tab| {
-        const cell = tab.cell orelse continue;
-        if (send(ui.native.id(cell.button), "menu", Id, .{}) != menu or !extensionVisible(tab)) continue;
-        const extensions = broder_extensions_tab_menu(extension_manager, tab.id) orelse return;
-        defer o.release(extensions);
-        if (send(extensions, "numberOfItems", usize, .{}) == 0) return;
-        send(item, "setAction:", void, .{@as(?o.Sel, null)});
-        send(item, "setSubmenu:", void, .{extensions});
-        return;
-    }
-}
-
-fn tabBarMenuWindow(item: Id) ?*Window {
-    const id = send(item, "representedObject", Id, .{});
-    for (windows.items) |w| if (!w.closed and eq(w.store.window, id)) return w;
-    return null;
-}
-
-fn tabBarExtensions(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
-    const w = tabBarMenuWindow(sender) orelse return;
-    perform(w, .extensions) catch |err| report(err);
-}
-
-pub fn toggleVerticalTabs(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
-    const w = tabBarMenuWindow(sender) orelse return;
-    perform(w, .toggle_tab_orientation) catch |err| report(err);
-    send(sender, "setState:", void, .{@as(isize, if (w.vertical_tabs) 1 else 0)});
-}
-
-fn contextHit(element: Id) Id {
-    if (!send(element, "respondsToSelector:", bool, .{o.sel("hitTestResult")})) return null;
-    return send(element, "hitTestResult", Id, .{});
-}
-
-fn contextLink(hit: Id) Id {
-    if (send(hit, "respondsToSelector:", bool, .{o.sel("isContentEditable")}) and send(hit, "isContentEditable", bool, .{})) return null;
-    if (!send(hit, "respondsToSelector:", bool, .{o.sel("absoluteLinkURL")})) return null;
-    return send(hit, "absoluteLinkURL", Id, .{});
-}
-
-fn addMediaURLItem(menu: Id, hit: Id) void {
-    var url: Id = null;
-    var title: []const u8 = "";
-    if (send(hit, "respondsToSelector:", bool, .{o.sel("absoluteMediaURL")})) {
-        url = send(hit, "absoluteMediaURL", Id, .{});
-        if (url != null and send(hit, "respondsToSelector:", bool, .{o.sel("elementType")})) {
-            title = switch (send(hit, "elementType", isize, .{})) {
-                1 => "Copy Audio URL",
-                2 => "Copy Video URL",
-                else => "",
-            };
-        }
-    }
-    if (title.len == 0 and send(hit, "respondsToSelector:", bool, .{o.sel("absoluteImageURL")})) {
-        url = send(hit, "absoluteImageURL", Id, .{});
-        if (url != null) title = "Copy Image URL";
-    }
-    if (url == null or title.len == 0) return;
-    const item = menuItem(menu, title, "copyMediaURL:", "", 0, 0);
-    // Retain this hit's URL; later menus and tab changes cannot retarget Copy.
-    send(item, "setRepresentedObject:", void, .{url});
-    send(item, "setEnabled:", void, .{true});
-}
-
-fn isNavigationItem(item: Id) bool {
-    const tag = send(item, "tag", isize, .{});
-    const identifier = send(item, "identifier", Id, .{});
-    const action = send(item, "action", ?o.Sel, .{});
-    return tag == 9 or tag == 10 or eqText(identifier, "WKMenuItemIdentifierGoBack") or eqText(identifier, "WKMenuItemIdentifierGoForward") or action == o.sel("goBack:") or action == o.sel("goForward:");
-}
-
-fn contextMenu(_: Id, _: o.Sel, web: Id, proposed: Id, element: Id, _: Id, completion: Id) callconv(.c) void {
-    const hit = contextHit(element);
-    if (contextLink(hit)) |url| {
-        const menu = o.new("NSMenu");
-        defer o.release(menu);
-        send(menu, "setAutoenablesItems:", void, .{false});
-        send(menu, "setAllowsContextMenuPlugIns:", void, .{false});
-        if (send(menu, "respondsToSelector:", bool, .{o.sel("setAutomaticallyInsertsWritingToolsItems:")})) send(menu, "setAutomaticallyInsertsWritingToolsItems:", void, .{false});
-        // Keep both the hit URL and the originating web view with each menu.
-        // Active windows, selected tabs, and later hit tests cannot retarget it.
-        const objects = [_]Id{ web, url };
-        const context = send(o.cls("NSArray"), "arrayWithObjects:count:", Id, .{ &objects, objects.len });
-        const tab = menuItem(menu, "Open Link in New Tab", "openLinkTab:", "", 0, 0);
-        send(tab, "setRepresentedObject:", void, .{context});
-        send(tab, "setEnabled:", void, .{if (forWeb(web)) |found| !found.window.popup else false});
-        const window = menuItem(menu, "Open Link in New Window", "openLinkWindow:", "", 0, 0);
-        send(window, "setRepresentedObject:", void, .{context});
-        addMediaURLItem(menu, hit);
-        // WebKit owns extension actions and their hit-test context. Preserve
-        // its proposed items (including extension submenus) on links as well.
-        if (send(proposed, "numberOfItems", usize, .{}) > 0) {
-            // Some native menu targets are weak; keep their original menu alive
-            // while copied items are displayed in Broder's link menu.
-            objc_setAssociatedObject(menu, &proposed_menu_owner_key, proposed, 1);
-            send(menu, "addItem:", void, .{send(o.cls("NSMenuItem"), "separatorItem", Id, .{})});
-            const items = send(send(proposed, "itemArray", Id, .{}), "copy", Id, .{});
-            defer o.release(items);
-            for (0..send(items, "count", usize, .{})) |i| {
-                const item = send(items, "objectAtIndex:", Id, .{i});
-                if (isNavigationItem(item) or eqText(send(item, "identifier", Id, .{}), "WKMenuItemIdentifierOpenLinkInNewWindow")) continue;
-                const item_copy = send(item, "copy", Id, .{});
-                send(menu, "addItem:", void, .{item_copy});
-                o.release(item_copy);
-            }
-        }
-        broder_context_menu_done(completion, menu);
-        return;
-    }
-    const menu = if (proposed) |value_| o.retain(value_) else o.new("NSMenu");
-    defer o.release(menu);
-    // Preserve WebKit's native items/targets, especially Inspect Element's hit
-    // node and native editing operations. Replace only its optional navigation.
-    var index = send(menu, "numberOfItems", usize, .{});
-    while (index > 0) {
-        index -= 1;
-        if (isNavigationItem(send(menu, "itemAtIndex:", Id, .{index}))) send(menu, "removeItemAtIndex:", void, .{index});
-    }
-    while (send(menu, "numberOfItems", usize, .{}) > 0 and send(send(menu, "itemAtIndex:", Id, .{@as(usize, 0)}), "isSeparatorItem", bool, .{})) send(menu, "removeItemAtIndex:", void, .{@as(usize, 0)});
-    if (send(menu, "numberOfItems", usize, .{}) > 0) send(menu, "insertItem:atIndex:", void, .{ send(o.cls("NSMenuItem"), "separatorItem", Id, .{}), @as(usize, 0) });
-    const back = send(send(o.cls("NSMenuItem"), "alloc", Id, .{}), "initWithTitle:action:keyEquivalent:", Id, .{ str("Back"), o.sel("contextBack:"), str("") });
-    defer o.release(back);
-    send(back, "setTarget:", void, .{delegate});
-    send(back, "setRepresentedObject:", void, .{web});
-    send(back, "setIdentifier:", void, .{str("WKMenuItemIdentifierGoBack")});
-    send(back, "setEnabled:", void, .{send(web, "canGoBack", bool, .{})});
-    send(menu, "insertItem:atIndex:", void, .{ back, @as(usize, 0) });
-    const forward = send(send(o.cls("NSMenuItem"), "alloc", Id, .{}), "initWithTitle:action:keyEquivalent:", Id, .{ str("Forward"), o.sel("contextForward:"), str("") });
-    defer o.release(forward);
-    send(forward, "setTarget:", void, .{delegate});
-    send(forward, "setRepresentedObject:", void, .{web});
-    send(forward, "setIdentifier:", void, .{str("WKMenuItemIdentifierGoForward")});
-    send(forward, "setEnabled:", void, .{send(web, "canGoForward", bool, .{})});
-    send(menu, "insertItem:atIndex:", void, .{ forward, @as(usize, 1) });
-    addMediaURLItem(menu, hit);
-    broder_context_menu_done(completion, menu);
-}
-
-fn copyMediaURL(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
-    const url = send(sender, "representedObject", Id, .{}) orelse return;
-    const pasteboard = send(o.cls("NSPasteboard"), "generalPasteboard", Id, .{});
-    _ = send(pasteboard, "clearContents", isize, .{});
-    _ = send(pasteboard, "setString:forType:", bool, .{ send(url, "absoluteString", Id, .{}), str("public.utf8-plain-text") });
-}
-
 fn inspectorOpenURL(_: Id, _: o.Sel, inspector: Id, url: Id) callconv(.c) void {
     if (url == null or !send(inspector, "respondsToSelector:", bool, .{o.sel("webView")})) return;
     const web = send(inspector, "webView", Id, .{}) orelse return;
     const found = forWeb(web) orelse return;
     _ = found.window.childWindowFrom(url, true, found.tab.visit) catch |e| report(e);
-}
-
-pub fn openLinkTab(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
-    const context = send(sender, "representedObject", Id, .{});
-    const found = forWeb(send(context, "objectAtIndex:", Id, .{@as(usize, 0)})) orelse return;
-    if (found.window.popup) return;
-    const url = send(context, "objectAtIndex:", Id, .{@as(usize, 1)});
-    _ = found.window.addLinkTab(found.tab.id, url, false) catch |e| {
-        report(e);
-        return;
-    };
-    found.window.sync() catch |e| report(e);
-}
-
-fn openLinkWindow(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
-    const context = send(sender, "representedObject", Id, .{});
-    const found = forWeb(send(context, "objectAtIndex:", Id, .{@as(usize, 0)})) orelse return;
-    _ = found.window.childWindowFrom(send(context, "objectAtIndex:", Id, .{@as(usize, 1)}), true, found.tab.visit) catch |e| report(e);
-}
-
-pub fn validateMenuItem(_: Id, _: o.Sel, item: Id) callconv(.c) bool {
-    const action = send(item, "action", ?o.Sel, .{});
-    if (action == o.sel("toggleVerticalTabs:") or action == o.sel("tabBarExtensions:")) {
-        const w = tabBarMenuWindow(item) orelse return false;
-        if (action == o.sel("toggleVerticalTabs:")) send(item, "setState:", void, .{@as(isize, if (w.vertical_tabs) 1 else 0)});
-        return true;
-    }
-    if (action == o.sel("contextBack:") or action == o.sel("contextForward:")) {
-        const web = send(item, "representedObject", Id, .{});
-        if (forWeb(web) == null) return false;
-        return if (action == o.sel("contextBack:")) send(web, "canGoBack", bool, .{}) else send(web, "canGoForward", bool, .{});
-    }
-    if (action == o.sel("selectMenuWindow:")) return forNative(send(item, "representedObject", Id, .{})) != null;
-    if (action == o.sel("selectMenuTab:")) {
-        const id = send(item, "representedObject", Id, .{});
-        for (windows.items) |w| {
-            if (w.closed) continue;
-            for (w.tabs.items) |tab| if (eq(tab.id, id)) return true;
-        }
-        return false;
-    }
-    if (action == o.sel("action:")) {
-        const tag: Action = @fromBackingInt(@intCast(send(item, "tag", isize, .{})));
-        const w = active();
-        if (w) |owner| if (!owner.supportsAction(tag)) return false;
-        switch (tag) {
-            .save_page, .print_page => {
-                const owner = w orelse return false;
-                const tab = owner.selected() orelse return false;
-                return tab.kind == .web and tab.web != null and !owner.showingStartPage() and send(owner.native, "attachedSheet", Id, .{}) == null;
-            },
-            .minimize, .fullscreen => {
-                const owner = w orelse return false;
-                if (tag == .fullscreen) {
-                    const full = send(owner.native, "styleMask", usize, .{}) & (1 << 14) != 0;
-                    send(item, "setTitle:", void, .{str(if (full) "Exit Full Screen" else "Enter Full Screen")});
-                }
-                return true;
-            },
-            .inspector => {
-                const owner = w orelse return false;
-                const tab = owner.selected() orelse return false;
-                return tab.kind == .web and web_inspector.available(tab.web);
-            },
-            else => {},
-        }
-    }
-    return true;
-}
-
-fn contextBack(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
-    const web = send(sender, "representedObject", Id, .{});
-    if (forWeb(web) != null) _ = send(web, "goBack", Id, .{});
-}
-
-fn contextForward(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
-    const web = send(sender, "representedObject", Id, .{});
-    if (forWeb(web) != null) _ = send(web, "goForward", Id, .{});
-}
-
-pub fn installMenu() void {
-    const main = o.new("NSMenu");
-    defer o.release(main);
-    const groups = .{
-        .{ "Broder", .{ .{ "Settings…", ",", command, Action.settings }, .{ "Extensions…", "", @as(usize, 0), Action.extensions }, .{ "Quit Broder", "q", command, Action.quit } } },
-        .{ "File", .{ .{ "New Tab", "t", command, Action.new_tab }, .{ "New Window", "n", command, Action.new_window }, .{ "New Private Window", "n", command | shift, Action.new_private_window }, .{ "Close Tab", "w", command, Action.close_tab }, .{ "Close Window", "w", command | shift, Action.close_window }, .{ "Close Other Tabs", "w", command | option, Action.close_others }, .{ "Reopen Last Closed", "t", command | shift, Action.reopen }, .{ "Reopen Closed Tab", "", @as(usize, 0), Action.reopen_tab }, .{ "Reopen Closed Window", "", @as(usize, 0), Action.reopen_window }, .{ "Open File…", "o", command, Action.open_file }, .{ "Save Page As…", "s", command, Action.save_page }, .{ "Print…", "p", command, Action.print_page } } },
-        .{ "View", .{ .{ "Command Palette", "k", command, Action.palette }, .{ "Open Location…", "l", command, Action.address }, .{ "Reload", "r", command, Action.reload }, .{ "Reload from Origin", "r", command | option, Action.reload_origin }, .{ "Stop Loading", ".", command, Action.stop }, .{ "Actual Size", "0", command, Action.zoom_reset }, .{ "Zoom In", "+", command, Action.zoom_in }, .{ "Zoom Out", "-", command, Action.zoom_out } } },
-        .{ "History", .{ .{ "Back", "[", command, Action.back }, .{ "Forward", "]", command, Action.forward }, .{ "History", "y", command, Action.history }, .{ "Downloads", "l", command | option, Action.downloads } } },
-        .{ "Develop", .{ .{ "Show Web Inspector", "i", command | option, Action.inspector }, .{ "Show Profile Folder", "", @as(usize, 0), Action.profile } } },
-        .{ "Tabs", .{ .{ "Next Tab", "]", command | shift, Action.next_tab }, .{ "Previous Tab", "[", command | shift, Action.previous_tab } } },
-    };
-    inline for (groups) |group| {
-        const menu = o.new("NSMenu");
-        send(menu, "setTitle:", void, .{str(group[0])});
-        if (comptime std.mem.eql(u8, group[0], "Tabs")) send(menu, "setDelegate:", void, .{delegate});
-        // Do not register noop: for headings: AppKit uses that selector for
-        // unbound keys, and WebKit would treat it as a handled page shortcut.
-        const item = menuItem(main, group[0], null, "", 0, 0);
-        send(item, "setSubmenu:", void, .{menu});
-        inline for (group[1]) |entry| {
-            _ = menuItem(menu, entry[0], "action:", entry[1], entry[2], @backingInt(entry[3]));
-        }
-        o.release(menu);
-    }
-    const app_menu = send(send(main, "itemWithTitle:", Id, .{str("Broder")}), "submenu", Id, .{});
-    inline for (.{ .{ "Hide Broder", "hide:", "h", command }, .{ "Hide Others", "hideOtherApplications:", "h", command | option }, .{ "Show All", "unhideAllApplications:", "", @as(usize, 0) } }) |entry| {
-        const item = menuItem(app_menu, entry[0], entry[1], entry[2], entry[3], 0);
-        send(item, "setTarget:", void, .{application});
-    }
-    const quit_item = o.retain(send(app_menu, "itemWithTitle:", Id, .{str("Quit Broder")}));
-    send(app_menu, "removeItem:", void, .{quit_item});
-    send(app_menu, "addItem:", void, .{send(o.cls("NSMenuItem"), "separatorItem", Id, .{})});
-    send(app_menu, "addItem:", void, .{quit_item});
-    o.release(quit_item);
-    const window_menu = o.new("NSMenu");
-    defer o.release(window_menu);
-    send(window_menu, "setTitle:", void, .{str("Window")});
-    send(window_menu, "setDelegate:", void, .{delegate});
-    send(menuItem(main, "Window", null, "", 0, 0), "setSubmenu:", void, .{window_menu});
-    _ = menuItem(window_menu, "Minimize", "action:", "m", command, @backingInt(Action.minimize));
-    _ = menuItem(window_menu, "Enter Full Screen", "action:", "f", command | control, @backingInt(Action.fullscreen));
-    const front = menuItem(window_menu, "Bring All to Front", "arrangeInFront:", "", 0, 0);
-    send(front, "setTarget:", void, .{application});
-    const edit = o.new("NSMenu");
-    defer o.release(edit);
-    const editItem = menuItem(main, "Edit", null, "", 0, 0);
-    send(editItem, "setSubmenu:", void, .{edit});
-    _ = o.retain(editItem);
-    send(main, "removeItem:", void, .{editItem});
-    send(main, "insertItem:atIndex:", void, .{ editItem, @as(usize, 2) });
-    o.release(editItem);
-    inline for (.{ .{ "Undo", "undo:", "z" }, .{ "Cut", "cut:", "x" }, .{ "Copy", "copy:", "c" }, .{ "Paste", "paste:", "v" }, .{ "Select All", "selectAll:", "a" } }) |item| {
-        const mi = menuItem(edit, item[0], item[1], item[2], command, 0);
-        send(mi, "setTarget:", void, .{@as(Id, null)});
-    }
-    inline for (.{ .{ "Redo", "redo:", "z", command | shift }, .{ "Paste and Match Style", "pasteAsPlainText:", "v", command | option | shift } }) |entry| {
-        const item = menuItem(edit, entry[0], entry[1], entry[2], entry[3], 0);
-        send(item, "setTarget:", void, .{@as(Id, null)});
-    }
-    _ = menuItem(edit, "Use Selection for Find", "action:", "e", command, @backingInt(Action.find_selection));
-    _ = menuItem(edit, "Find…", "action:", "f", command, @backingInt(Action.find));
-    _ = menuItem(edit, "Find Next", "action:", "g", command, @backingInt(Action.find_next));
-    _ = menuItem(edit, "Find Previous", "action:", "g", command | shift, @backingInt(Action.find_previous));
-    send(application, "setMainMenu:", void, .{main});
 }
 
 fn windowEvent(self: Id, _: o.Sel, event: Id) callconv(.c) void {
@@ -4024,7 +3654,7 @@ fn start() !void {
     extension_manager = broder_extensions_create(profile_url, send(o.cls("WKWebsiteDataStore"), "defaultDataStore", Id, .{}), extensionsChanged, extensionNavigate);
     if (extension_manager == null) return error.ExtensionRuntimeUnavailable;
     startActivity();
-    installMenu();
+    menus.installMenu();
     const db = database.?;
     blocker = .{ .db = db, .changed = blockerChanged };
     try blocker.?.restore();
@@ -4080,31 +3710,31 @@ pub fn register() void {
     const d = o.objc_allocateClassPair(o.cls("NSObject"), "BroderDelegate", 0);
     o.method(d, "windowDidBecomeKey:", &activated, "v@:@");
     o.method(d, "windowDidResignKey:", &extensionFocusChanged, "v@:@");
-    o.method(d, "menuNeedsUpdate:", &menuNeedsUpdate, "v@:@");
-    o.method(d, "toggleVerticalTabs:", &toggleVerticalTabs, "v@:@");
-    o.method(d, "tabBarExtensions:", &tabBarExtensions, "v@:@");
+    o.method(d, "menuNeedsUpdate:", &menus.menuNeedsUpdate, "v@:@");
+    o.method(d, "toggleVerticalTabs:", &menus.toggleVerticalTabs, "v@:@");
+    o.method(d, "tabBarExtensions:", &menus.tabBarExtensions, "v@:@");
     o.method(d, "webView:didCommitNavigation:", &didCommit, "v@:@@");
     o.method(d, "webView:didFailProvisionalNavigation:withError:", &didFailNavigation, "v@:@@@");
     o.method(d, "webView:didFailNavigation:withError:", &didFailNavigation, "v@:@@@");
     o.method(d, "_webView:navigation:didSameDocumentNavigation:", &sameDocument, "v@:@@q");
     o.method(d, "application:openURLs:", &openURLs, "v@:@@");
-    o.method(d, "_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:", &contextMenu, "v@:@@@@@?");
+    o.method(d, "_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:", &menus.contextMenu, "v@:@@@@@?");
     o.method(d, "_webView:contextMenuDidCreateDownload:", &contextMenuDownload, "v@:@@");
     o.method(d, "_webView:saveDataToFile:suggestedFilename:mimeType:originatingURL:", &saveWebData, "v@:@@@@@");
     o.method(d, "_webView:dragDestinationActionMaskForDraggingInfo:", &webDragActions, "Q@:@@");
     o.method(d, "webViewDidClose:", &webClosed, "v@:@");
     o.method(d, "webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:", &locationRequest, "v@:@@@@?");
     o.method(d, "_webView:queryPermission:forOrigin:completionHandler:", &queryPermission, "v@:@@@@?");
-    o.method(d, "selectMenuTab:", &selectMenuTab, "v@:@");
-    o.method(d, "selectMenuWindow:", &selectMenuWindow, "v@:@");
-    o.method(d, "openLinkTab:", &openLinkTab, "v@:@");
-    o.method(d, "openLinkWindow:", &openLinkWindow, "v@:@");
+    o.method(d, "selectMenuTab:", &menus.selectMenuTab, "v@:@");
+    o.method(d, "selectMenuWindow:", &menus.selectMenuWindow, "v@:@");
+    o.method(d, "openLinkTab:", &menus.openLinkTab, "v@:@");
+    o.method(d, "openLinkWindow:", &menus.openLinkWindow, "v@:@");
     o.method(d, "presentWindowAfterTracking:", &presentWindowAfterTracking, "v@:@");
-    o.method(d, "copyMediaURL:", &copyMediaURL, "v@:@");
+    o.method(d, "copyMediaURL:", &menus.copyMediaURL, "v@:@");
     o.method(d, "inspector:openURLExternally:", &inspectorOpenURL, "v@:@@");
-    o.method(d, "contextBack:", &contextBack, "v@:@");
-    o.method(d, "contextForward:", &contextForward, "v@:@");
-    o.method(d, "validateMenuItem:", &validateMenuItem, "B@:@");
+    o.method(d, "contextBack:", &menus.contextBack, "v@:@");
+    o.method(d, "contextForward:", &menus.contextForward, "v@:@");
+    o.method(d, "validateMenuItem:", &menus.validateMenuItem, "B@:@");
     inline for (.{
         .{ "popupNoticeExpired:", &popupNoticeExpired, "v@:@" },
         .{ "applicationDidFinishLaunching:", &started, "v@:@" },
