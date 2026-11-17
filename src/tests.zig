@@ -26,7 +26,7 @@ test {
     _ = @import("database.zig");
     _ = @import("store.zig");
     _ = @import("activity.zig");
-    _ = @import("app.zig");
+    _ = @import("app_tests.zig");
     _ = @import("agent.zig");
     _ = @import("agent_http.zig");
     _ = @import("policies.zig");

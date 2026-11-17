@@ -1,0 +1,6584 @@
+//! Integration tests for app.zig that drive real hidden AppKit windows.
+const app = @import("app.zig");
+const std = @import("std");
+const o = @import("objc.zig");
+const native_ui = @import("ui_native.zig");
+const ui = @import("ui.zig");
+const tab_cell = @import("tab_cell.zig");
+const page_contents = @import("page_contents.zig");
+const tab_strip = @import("tab_strip.zig");
+const tab_motion = @import("tab_animation.zig");
+const favicons = @import("favicons.zig");
+const web_host = @import("web_host.zig");
+const gpu_process = @import("gpu_process.zig");
+const window_features = @import("window_features.zig");
+const agent = @import("agent.zig");
+const j = @import("internal_json.zig");
+const a = @import("address.zig");
+const omnibox = @import("omnibox/input.zig");
+const model = @import("store.zig");
+const sql = @import("database.zig");
+const policies = @import("policies.zig");
+const adblock = @import("adblock.zig");
+const web_inspector = @import("web_inspector.zig");
+const Id = o.Id;
+const send = o.send;
+const str = o.string;
+const alloc = std.heap.c_allocator;
+const Action = app.Action;
+const Tab = app.Tab;
+const Dialog = app.Dialog;
+const Window = app.Window;
+const command = app.command;
+const shift = app.shift;
+const option = app.option;
+const control = app.control;
+const content_top = app.content_top;
+const loadLook = app.loadLook;
+const v = app.v;
+const stopExtensions = app.stopExtensions;
+const extensionsChanged = app.extensionsChanged;
+const extensionNavigate = app.extensionNavigate;
+const performExtensionNavigation = app.performExtensionNavigation;
+const settingsSnapshot = app.settingsSnapshot;
+const highRefreshRate = app.highRefreshRate;
+const patchSettings = app.patchSettings;
+const eq = app.eq;
+const eqText = app.eqText;
+const value = app.value;
+const active = app.active;
+const forWeb = app.forWeb;
+const collectWebViews = app.collectWebViews;
+const load = app.load;
+const makeWindow = app.makeWindow;
+const hiddenTests = app.hiddenTests;
+const makeWindowWithInitial = app.makeWindowWithInitial;
+const makeWindowMode = app.makeWindowMode;
+const makeWindowConfigured = app.makeWindowConfigured;
+const perform = app.perform;
+const menuItem = app.menuItem;
+const documentFilesChosen = app.documentFilesChosen;
+const selectMenuTab = app.selectMenuTab;
+const selectMenuWindow = app.selectMenuWindow;
+const menuNeedsUpdate = app.menuNeedsUpdate;
+const toggleVerticalTabs = app.toggleVerticalTabs;
+const openLinkTab = app.openLinkTab;
+const validateMenuItem = app.validateMenuItem;
+const installMenu = app.installMenu;
+const tabForDrag = app.tabForDrag;
+const broder_tab_drag_accept = app.broder_tab_drag_accept;
+const broder_tab_drag_hover = app.broder_tab_drag_hover;
+const broder_tab_drag_exit = app.broder_tab_drag_exit;
+const broder_tab_drag_drop = app.broder_tab_drag_drop;
+const actionCallback = app.actionCallback;
+const openBlockedPopupClicked = app.openBlockedPopupClicked;
+const openBlockedPopup = app.openBlockedPopup;
+const closeItem = app.closeItem;
+const moveTab = app.moveTab;
+const moveTabTo = app.moveTabTo;
+const textCommand = app.textCommand;
+const didStart = app.didStart;
+const becameDownload = app.becameDownload;
+const downloadFinished = app.downloadFinished;
+const retryDownload = app.retryDownload;
+const downloadBytes = app.downloadBytes;
+const downloadsProgressChanged = app.downloadsProgressChanged;
+const downloadsChanged = app.downloadsChanged;
+const blockerChanged = app.blockerChanged;
+const didFailNavigation = app.didFailNavigation;
+const didFinish = app.didFinish;
+const requestFavicon = app.requestFavicon;
+const updateMetadata = app.updateMetadata;
+const createWeb = app.createWeb;
+const activityClock = app.activityClock;
+const activityChanged = app.activityChanged;
+const startActivity = app.startActivity;
+const stopActivity = app.stopActivity;
+const closeWindow = app.closeWindow;
+const deliverURLs = app.deliverURLs;
+const register = app.register;
+const broder_extensions_create = app.broder_extensions_create;
+const broder_extensions_controller = app.broder_extensions_controller;
+const broder_web_zoom_cancel = app.broder_web_zoom_cancel;
+const broder_web_zoom_is_pinching = app.broder_web_zoom_is_pinching;
+const getenv = app.getenv;
+const NSRectFromString = app.NSRectFromString;
+const broder_evaluate = app.broder_evaluate;
+
+fn prepareTestApplication() !void {
+    if (o.objc_getClass("BroderDelegate") == null) register();
+    app.application = send(o.cls("NSApplication"), "sharedApplication", Id, .{});
+    broder_test_prepare(o.cls("BroderWindow"), hiddenTests());
+    app.delegate = o.new("BroderDelegate");
+    installMenu();
+    app.database = try sql.Database.open(":memory:");
+    loadLook();
+}
+fn finishTestApplication() void {
+    stopActivity();
+    stopExtensions();
+    send(o.cls("NSObject"), "cancelPreviousPerformRequestsWithTarget:", void, .{app.delegate});
+    app.icon_cache.deinit();
+    app.terminating = true;
+    for (app.windows.items) |w| closeWindow(w);
+    for (app.windows.items) |w| {
+        w.ui_scope.cancel();
+        if (w.palette_rows) |*rows| rows.deinit();
+        w.palette_rows = null;
+        send(w.native, "setDelegate:", void, .{@as(Id, null)});
+        send(w.native, "close", void, .{});
+        for (w.results.items) |r| r.deinit();
+        w.results.deinit(alloc);
+        w.tabs.deinit(alloc);
+        w.store.deinit();
+        o.release(w.rendered_tab);
+        w.ui_scope.deinit();
+        o.release(w.native);
+        alloc.destroy(w);
+    }
+    app.windows.deinit(alloc);
+    app.windows = .empty;
+    app.terminating = false;
+    app.database.?.deinit();
+    app.database = null;
+    send(app.application, "setMainMenu:", void, .{@as(Id, null)});
+    o.release(app.delegate);
+    app.delegate = null;
+}
+
+test "AppKit window palette and live WebKit tab identity" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    try std.testing.expect(broder_test_desktop_isolated());
+    if (getenv("BRODER_PALETTE_BENCHMARK") != null) {
+        try benchmarkPalette(w);
+        try std.testing.expect(broder_test_desktop_isolated());
+        return;
+    }
+    try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+    try std.testing.expect(w.input != null);
+    try std.testing.expectEqual(native_ui.bounds(w.root), native_ui.bounds(w.backdrop));
+    try std.testing.expectEqual(@as(f64, 750), native_ui.bounds(w.surface).size.width);
+    try std.testing.expect(w.palette_embedded and w.overlay == null);
+    try std.testing.expect(w.selected().?.web == null and w.selected().?.observation == null);
+    // The caret fixture supplies its own address without starting navigation.
+    w.ensureWebView(w.selected().?);
+    const original = w.selected().?.web;
+    w.dismissPalette();
+    try testLongPaletteAddress(w);
+    try w.presentPalette(false);
+    try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+    ui.native.textField(w.input).setText("example.test");
+    try w.search();
+    try std.testing.expect(eqText(w.results.items[0].action, "navigate"));
+    try std.testing.expectEqualStrings("Open", w.palette_actions.?.primary_label.text());
+    // Row identities and the active field editor survive live filtering.
+    const palette_input = w.input;
+    const editor = send(w.input, "currentEditor", Id, .{});
+    try std.testing.expect(editor != null);
+    const row = w.palette_rows.?.rows[0].button;
+    const footer = w.footer;
+    const primary_button = w.palette_actions.?.primary;
+    const capsule = w.palette_actions.?.capsule;
+    ui.native.textField(w.input).setText("no-such-result");
+    try w.search();
+    try std.testing.expect(w.input == palette_input and w.footer == footer);
+    try std.testing.expectEqual(row, w.palette_rows.?.rows[0].button);
+    try std.testing.expect(send(w.input, "currentEditor", Id, .{}) == editor);
+    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqual(primary_button, w.palette_actions.?.primary);
+    try std.testing.expectEqual(capsule, w.palette_actions.?.capsule);
+    ui.native.textField(w.input).selectAll();
+    try std.testing.expect(broder_test_key(w.native, "x", 0, 7));
+    try std.testing.expectEqualStrings("x", ui.native.textField(w.input).text());
+    // Text editing must notify the real delegate and filter without calling search here.
+    // Searching follows matching commands and precedes tabs and history.
+    var leading_commands: usize = 0;
+    while (w.results.items[leading_commands].address == null and w.results.items[leading_commands].tab == null) leading_commands += 1;
+    try std.testing.expectEqualStrings("Search for “x”", o.text(w.results.items[leading_commands].title));
+    try std.testing.expect(send(w.input, "currentEditor", Id, .{}) == editor);
+    // Real editing updates both the destination and its visible action.
+    for ([_][3][]const u8{
+        .{ "immiseration.", "Search for “immiseration.”", "Search Web" },
+        .{ "duckduckgo.com", "Go to duckduckgo.com", "Open" },
+        .{ "? settings", "Search for “settings”", "Search Web" },
+    }) |c| {
+        ui.native.textField(w.input).selectAll();
+        try testTypeText(w, c[0]);
+        try std.testing.expectEqualStrings(c[0], ui.native.textField(w.input).text());
+        try std.testing.expectEqualStrings(c[1], o.text(w.results.items[0].title));
+        try std.testing.expectEqualStrings(c[2], w.palette_actions.?.primary_label.text());
+        try std.testing.expectEqual(@as(usize, 0), w.selection);
+        try std.testing.expectEqualStrings(a.absolute(omnibox.resolve(c[0])), o.text(w.results.items[0].address));
+    }
+    // An unknown TLD searches by default and keeps the address as the next row.
+    ui.native.textField(w.input).selectAll();
+    try testTypeText(w, "Io.Writer.Allocating");
+    try std.testing.expectEqualStrings("Search for “Io.Writer.Allocating”", o.text(w.results.items[0].title));
+    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Go to Io.Writer.Allocating", o.text(w.results.items[1].title));
+    try std.testing.expectEqualStrings("https://Io.Writer.Allocating", o.text(w.results.items[1].address));
+    const icon_bytes = @embedFile("fixtures/favicon.png");
+    broder_test_icons_start(send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ icon_bytes.ptr, icon_bytes.len }));
+    defer broder_test_icons_stop();
+    app.icon_cache.fetch = broder_test_icon_fetch;
+    defer {
+        app.icon_cache.fetch = (favicons.Cache{}).fetch;
+    }
+    // Use local HTML so this test never depends on DNS or a network service.
+    ui.native.textField(w.input).setText("about:blank");
+    try w.search();
+    // Clicking through the decorative Return keycap must hit its owning button.
+    const primary_key = ui.native.id(w.palette_actions.?.primary_key.root);
+    const key_bounds = native_ui.bounds(primary_key);
+    try std.testing.expect(broder_test_click(primary_key, key_bounds.size.width / 2, key_bounds.size.height / 2, ui.native.id(w.palette_actions.?.primary), command));
+    try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+    try std.testing.expect(w.input == null and w.selected().?.web == original);
+    try w.store.close(w.tabs.items[1].id);
+    try w.sync();
+    try perform(w, .new_tab);
+    ui.native.textField(w.input).setText("about:blank");
+    try w.search();
+    try testClick(ui.native.id(w.palette_actions.?.primary));
+    try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+    const moved = w.selected().?;
+    _ = send(moved.web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Zig integration fixture</title><link rel=icon href=/missing.png><h1 id='fixture'>Native WebKit</h1>"), a.url("https://broder.test/fixture") });
+    const deadline = model.now() + 8;
+    while (!eqText(send(moved.web, "title", Id, .{}), "Zig integration fixture") and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings("Zig integration fixture", o.text(send(moved.web, "title", Id, .{})));
+    var evaluation = Evaluation{};
+    broder_evaluate(moved.web, str("document.getElementById('fixture').textContent"), &evaluation, evaluated);
+    while (!evaluation.done and model.now() < deadline) pump();
+    defer o.release(evaluation.result);
+    try std.testing.expect(evaluation.done and !evaluation.failed);
+    try std.testing.expectEqualStrings("Native WebKit", o.text(evaluation.result));
+    const icon_deadline = model.now() + 8;
+    while (moved.favicon == null and model.now() < icon_deadline) pump();
+    try std.testing.expect(moved.favicon != null);
+    try std.testing.expectEqual(@as(c_int, 2), broder_test_icon_requests()); // missing declared icon + root fallback
+    const tab_button = moved.cell.?.button;
+    const other_button = w.tabs.items[0].cell.?.button;
+    const image = moved.favicon;
+    requestFavicon(moved);
+    const cache_deadline = model.now() + 2;
+    while (moved.icon_candidates == null and model.now() < cache_deadline) pump();
+    try std.testing.expectEqual(@as(c_int, 2), broder_test_icon_requests());
+    try std.testing.expect(moved.favicon == image);
+    try std.testing.expectEqual(tab_button, moved.cell.?.button);
+    try std.testing.expectEqual(other_button, w.tabs.items[0].cell.?.button);
+    const tracker = ui.native.id(moved.cell.?.root);
+    if (hiddenTests()) {
+        send(tracker, "updateTrackingAreas", void, .{});
+        try std.testing.expect(!send(ui.native.id(moved.cell.?.contents.glyph), "isHidden", bool, .{}));
+    }
+    send(tracker, "mouseEntered:", void, .{@as(Id, null)});
+    try std.testing.expect(send(ui.native.id(moved.cell.?.contents.glyph), "isHidden", bool, .{}));
+    try std.testing.expect(!send(ui.native.id(moved.cell.?.close), "isHidden", bool, .{}));
+    send(tracker, "mouseExited:", void, .{@as(Id, null)});
+    try std.testing.expect(!send(ui.native.id(moved.cell.?.contents.glyph), "isHidden", bool, .{}));
+    const cell_frame = moved.cell.?.root.frame();
+    const hit = send(tracker, "hitTest:", Id, .{o.Point{ .x = cell_frame.origin.x + 18, .y = cell_frame.origin.y + 15 }});
+    try std.testing.expect(hit == ui.native.id(moved.cell.?.close));
+    send(tracker, "mouseExited:", void, .{@as(Id, null)});
+    // Exercise the real window/menu route with WebKit as first responder.
+    _ = send(w.native, "makeFirstResponder:", bool, .{moved.web});
+    try std.testing.expect(try testShortcut(w, "l", command, 37));
+    try std.testing.expect(w.input != null and !w.palette_embedded);
+    w.dismissPalette();
+    _ = send(w.native, "makeFirstResponder:", bool, .{moved.web});
+    try std.testing.expect(try testShortcut(w, "t", command, 17));
+    try std.testing.expect(w.input != null and w.palette_embedded);
+    try std.testing.expectEqual(@as(usize, 3), w.tabs.items.len);
+    try std.testing.expect(w.web() == null);
+    try std.testing.expect(try testShortcut(w, "w", command, 13));
+    try std.testing.expect(w.selected() == moved);
+
+    // A persistent close control closes its current tab after indices shift.
+    _ = try w.store.add(.web, null, true);
+    try w.sync();
+    const closing_cell = w.selected().?.cell.?;
+    // A click over the favicon/close slot must not be misreported as a tab-body click.
+    try std.testing.expect(!broder_test_click(ui.native.id(closing_cell.root), 18, 15, ui.native.id(closing_cell.button), 0));
+    try std.testing.expect(broder_test_click(ui.native.id(closing_cell.root), 18, 15, ui.native.id(closing_cell.close), 0));
+    try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+    try std.testing.expectEqual(tab_button, moved.cell.?.button);
+    // Close a disposable third tab, preserving the live WebKit identity fixture.
+    _ = try w.store.add(.web, a.url("about:blank"), true);
+    try w.sync();
+    try std.testing.expect(try testShortcut(w, "w", command, 13));
+    try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+    try std.testing.expect(w.selected() == moved);
+    try moveTab(w, 1);
+    const other = app.windows.items[1];
+    try std.testing.expect(other.selected() == moved);
+    try std.testing.expectEqual(@as(usize, 1), other.tabs.items.len);
+    try std.testing.expect(w.selected().?.web == original);
+    try perform(w, .history);
+    try std.testing.expect(w.native_page == null and w.web() != null);
+    try perform(w, .settings);
+    try std.testing.expect(w.selected().?.kind == .settings);
+    try w.presentPalette(false);
+    // Keyboard selection changes the action and URL-only hints in place.
+    const action_button = w.palette_actions.?.primary;
+    const action_capsule = w.palette_actions.?.capsule;
+    try std.testing.expectEqualStrings("Switch to Tab", w.palette_actions.?.primary_label.text());
+    try std.testing.expect(send(ui.native.id(w.palette_actions.?.complete), "isHidden", bool, .{}));
+    for (w.results.items) |result| {
+        const is_tab = eqText(result.action, "tab");
+        try std.testing.expectEqualStrings(if (is_tab) "Switch to Tab" else if (result.address == null) "Run Command" else "Open", w.palette_actions.?.primary_label.text());
+        try std.testing.expectEqual(result.address == null, send(ui.native.id(w.palette_actions.?.background), "isHidden", bool, .{}));
+        try std.testing.expectEqual(result.address == null, send(ui.native.id(w.palette_actions.?.complete), "isHidden", bool, .{}));
+        try std.testing.expect(broder_test_key(w.native, "\u{f701}", 0, 125));
+        try std.testing.expectEqual(action_button, w.palette_actions.?.primary);
+        try std.testing.expectEqual(action_capsule, w.palette_actions.?.capsule);
+    }
+    try std.testing.expectEqual(@as(usize, 0), w.selection);
+    (ui.Scroll{ .node = v(w.results_scroll) }).scrollTo(.{});
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 680, .height = 480 }});
+    w.layout();
+    try std.testing.expectEqual(@as(f64, 632), native_ui.bounds(w.surface).size.width);
+    try std.testing.expectEqual(@as(f64, 408), native_ui.bounds(w.surface).size.height);
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 1180, .height = 800 }});
+    w.layout();
+    send(w.native, "displayIfNeeded", void, .{});
+    // Save the actual native view tree, not an HTML approximation.
+    if (getenv("BRODER_SNAPSHOT")) |path| {
+        try snapshot(w, std.mem.span(path));
+        // Capture both URL and command actions, including their shortcut keycaps.
+        for ([_]bool{ true, false }) |web_tab| {
+            for (w.results.items, 0..) |result, index| {
+                if (if (web_tab) eqText(result.action, "tab") and result.address != null else !eqText(result.action, "tab") and result.address == null) {
+                    while (w.selection != index) _ = textCommand(w, ui.native.textField(w.input), .down);
+                    var filename: [2048]u8 = undefined;
+                    try snapshot(w, try std.fmt.bufPrint(&filename, "{s}.{s}.png", .{ std.mem.span(path), if (web_tab) "tab" else "command" }));
+                    break;
+                }
+            }
+        }
+    }
+    // Native events address their owner, independently of the global active window.
+    // The test runner may have no key window; exercise that fallback as well.
+    try other.presentPalette(false);
+    const target = if (active() == other) w else other;
+    const untouched = if (target == other) w else other;
+    try std.testing.expect(active() != target);
+    try testClick(target.palette_escape);
+    try std.testing.expect(target.input == null);
+    try std.testing.expect(untouched.input != null);
+
+    // Updating settings must preserve control identity and the scroll viewport.
+    w.dismissPalette();
+    app.blocker = .{ .db = app.database.?, .changed = blockerChanged };
+    defer {
+        app.blocker.?.deinit();
+        app.blocker = null;
+    }
+    const settings_web = w.web();
+    const initial_settings = try testInternalRequest(settings_web, "settings.get", "{}");
+    o.release(initial_settings);
+    try testWaitScript(settings_web, "document.getElementById('settings')?.hidden === false");
+    o.release(try testJavaScript(settings_web, "window.savedControl=document.getElementById('adblock-enabled');scrollTo(0,300);true"));
+    const data = send(str("[{\"trigger\":{\"url-filter\":\"broder-fixture-ad\"},\"action\":{\"type\":\"block\"}}]"), "dataUsingEncoding:", Id, .{@as(usize, 4)});
+    try app.blocker.?.install(data);
+    const filter_deadline = model.now() + 8;
+    while (app.blocker.?.updating and model.now() < filter_deadline) pump();
+    try std.testing.expect(!app.blocker.?.updating and app.blocker.?.failure == null);
+    const Cleanup = struct {
+        extern "c" fn broder_remove_rules(Id) void;
+    };
+    defer Cleanup.broder_remove_rules(app.database.?.setting("adblock.identifier") catch null);
+    try std.testing.expectEqualStrings("1", o.text(try app.database.?.setting("adblock.rule_count")));
+    try testWaitScript(settings_web, "document.getElementById('adblock-summary').textContent.startsWith('1 rules · Updated ')");
+    o.release(try testJavaScript(settings_web, "document.getElementById('adblock-enabled').click();true"));
+    try testWaitScript(settings_web, "document.getElementById('adblock-enabled').disabled === false && document.getElementById('adblock-enabled').checked === false");
+    try std.testing.expect(!app.blocker.?.enabled());
+    try testWaitScript(settings_web, "window.savedControl === document.getElementById('adblock-enabled') && scrollY === 300");
+    // WebKit fixes rendering cadence when it creates a view; new tabs below check it.
+    try std.testing.expect(!highRefreshRate());
+    o.release(try testJavaScript(settings_web, "document.getElementById('high-refresh-rate').click();true"));
+    try testWaitScript(settings_web, "document.getElementById('high-refresh-rate').disabled === false && document.getElementById('high-refresh-rate').checked === true");
+    try std.testing.expect(highRefreshRate());
+    try std.testing.expect(w.web() == settings_web and w.native_page == null);
+    // LaunchServices can deliver URL events both before and after startup.
+    const count_before = w.tabs.items.len;
+    const incoming = send(o.cls("NSArray"), "arrayWithObject:", Id, .{a.url("about:blank")});
+    send(app.delegate, "application:openURLs:", void, .{ app.application, incoming });
+    try std.testing.expectEqual(@as(usize, 1), app.pending_urls.items.len);
+    try std.testing.expectEqual(count_before, w.tabs.items.len);
+    app.ready = true;
+    defer {
+        app.ready = false;
+        for (app.pending_urls.items) |url| o.release(url);
+        app.pending_urls.deinit(alloc);
+        app.pending_urls = .empty;
+    }
+    try deliverURLs();
+    try std.testing.expectEqual(count_before + 1, w.tabs.items.len);
+    try std.testing.expectEqualStrings("about:blank", o.text(w.selected().?.url));
+    try std.testing.expect(!testPrefersNear60FPS(w.selected().?.web));
+    try app.database.?.setSetting("display.highRefreshRate", null);
+    send(app.delegate, "application:openURLs:", void, .{ app.application, incoming });
+    try std.testing.expectEqual(count_before + 2, w.tabs.items.len);
+    try std.testing.expect(testPrefersNear60FPS(w.selected().?.web));
+    try testNativeNewTabs();
+    try testNewWindowPalette(w);
+    try testWebMenus(w);
+    try testFittingTabs();
+    try testTabOpening();
+    try testTabLoading();
+    try testTabInsertion();
+    try testTabDragArtifacts();
+    try testWebFileDrops();
+    try testWebFilePanels();
+    try testPopupClosure();
+    try testPageFullscreenOwnership();
+    try testMetadataObservations();
+    try testTabSyncFailureCleanup();
+    try testAttachmentEvents();
+    try testDownloadInitiation();
+    try testDownloadProgressEvents();
+    try testPrivateWindows(w);
+    try testTabSelectionPreviews();
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn CGColorGetAlpha(Id) f64;
+
+fn testPrefersNear60FPS(web: Id) bool {
+    std.debug.assert(web != null);
+    const preferences = send(send(web, "configuration", Id, .{}), "preferences", Id, .{});
+    return send(preferences, "_isEnabledForFeature:", bool, .{web_host.near60FPSFeature().?});
+}
+
+// Inspect the native caret without scrolling it from the test: only key events
+// may move the viewport. A correct selectedRange alone misses this regression.
+extern "c" fn broder_test_caret_rect(Id) o.Rect;
+fn expectPaletteCaret(w: *Window, location: usize) !f64 {
+    send(w.native, "displayIfNeeded", void, .{});
+    const editor = send(w.input, "currentEditor", Id, .{});
+    try std.testing.expect(editor != null);
+    const range = send(editor, "selectedRange", o.Range, .{});
+    try std.testing.expectEqual(o.Range{ .location = location, .length = 0 }, range);
+    const visible = native_ui.bounds(w.input);
+    // AppKit's borderless field editor extends a few points past the cell.
+    const tolerance: f64 = 3;
+    var caret = broder_test_caret_rect(w.input);
+    const deadline = model.now() + 2;
+    while ((caret.size.height <= 0 or caret.origin.x < visible.origin.x - tolerance or caret.origin.x > visible.origin.x + visible.size.width + tolerance) and model.now() < deadline) {
+        pump();
+        send(w.native, "displayIfNeeded", void, .{});
+        caret = broder_test_caret_rect(w.input);
+    }
+    try std.testing.expect(caret.size.height > 0);
+    try std.testing.expect(caret.origin.x >= visible.origin.x - tolerance);
+    try std.testing.expect(caret.origin.x + caret.size.width <= visible.origin.x + visible.size.width + tolerance);
+    try std.testing.expect(caret.origin.y >= visible.origin.y - 1);
+    try std.testing.expect(caret.origin.y + caret.size.height <= visible.origin.y + visible.size.height + 1);
+    return send(editor, "visibleRect", o.Rect, .{}).origin.x;
+}
+
+fn testLongPaletteAddress(w: *Window) !void {
+    const tab = w.selected().?;
+    const saved_url = tab.url;
+    const saved_size = native_ui.bounds(w.root).size;
+    // Seed the selected tab's address without DNS or asynchronous navigation.
+    // Cmd+L still takes its production menu, prefill and field-editor path.
+    const segment = "long-unbroken-address-segment-0123456789";
+    const path = segment ++ segment ++ segment ++ segment ++ segment ++ segment ++ segment ++ segment;
+    const address = "https://example.test/" ++ path ++ "?query=tail";
+    tab.url = o.retain(str(address));
+    defer {
+        w.dismissPalette();
+        o.release(tab.url);
+        tab.url = saved_url;
+        send(w.native, "setContentSize:", void, .{saved_size});
+        w.layout();
+    }
+    for ([_]f64{ 1180, 680 }) |width| {
+        send(w.native, "setContentSize:", void, .{o.Size{ .width = width, .height = 800 }});
+        w.layout();
+        try std.testing.expect(broder_test_key(w.native, "l", command, 37));
+        try std.testing.expect(w.input != null and !w.palette_embedded);
+        try std.testing.expectEqualStrings(address, ui.native.textField(w.input).text());
+        const input = w.input;
+        const editor = send(input, "currentEditor", Id, .{});
+        try std.testing.expectEqual(o.Range{ .location = 0, .length = address.len }, send(editor, "selectedRange", o.Range, .{}));
+        // Cmd+Right collapses the initial select-all to the URL's end.
+        try std.testing.expect(broder_test_key(w.native, "\u{f703}", command, 124));
+        const end_scroll = try expectPaletteCaret(w, address.len);
+        try std.testing.expect(end_scroll > 0);
+        try std.testing.expect(broder_test_key(w.native, "Z", 0, 6));
+        _ = try expectPaletteCaret(w, address.len + 1);
+        try std.testing.expectEqualStrings(address ++ "Z", ui.native.textField(w.input).text());
+        try std.testing.expect(broder_test_key(w.native, "\u{7f}", 0, 51));
+        _ = try expectPaletteCaret(w, address.len);
+        try std.testing.expectEqualStrings(address, ui.native.textField(w.input).text());
+        // Walk across several viewport widths in both directions. Checking each
+        // step catches a stale viewport even when endpoint shortcuts work.
+        var location: usize = address.len;
+        while (location > 0) {
+            try std.testing.expect(broder_test_key(w.native, "\u{f702}", 0, 123));
+            location -= 1;
+            _ = try expectPaletteCaret(w, location);
+        }
+        const start_scroll = try expectPaletteCaret(w, 0);
+        try std.testing.expect(start_scroll < end_scroll);
+        while (location < address.len) {
+            try std.testing.expect(broder_test_key(w.native, "\u{f703}", 0, 124));
+            location += 1;
+            _ = try expectPaletteCaret(w, location);
+        }
+        try std.testing.expect(broder_test_key(w.native, "\u{f702}", command, 123));
+        _ = try expectPaletteCaret(w, 0);
+        try std.testing.expect(broder_test_key(w.native, "Q", 0, 12));
+        _ = try expectPaletteCaret(w, 1);
+        try std.testing.expectEqualStrings("Q" ++ address, ui.native.textField(w.input).text());
+        try std.testing.expect(w.input == input and send(input, "currentEditor", Id, .{}) == editor);
+        w.dismissPalette();
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+fn testTypeText(w: *Window, text: []const u8) !void {
+    for (text) |letter| {
+        const character = [_:0]u8{letter};
+        try std.testing.expect(broder_test_key(w.native, &character, 0, 0));
+    }
+}
+
+fn testPaletteGutter(w: *Window) !void {
+    send(w.results_scroll, "tile", void, .{});
+    const scroller = send(w.results_scroll, "verticalScroller", Id, .{});
+    const track = send(w.results_scroll, "convertRect:fromView:", o.Rect, .{ native_ui.bounds(scroller), scroller });
+    try std.testing.expect(track.size.width > 0);
+    const rows = &w.palette_rows.?;
+    for (rows.rows[0..rows.count]) |row| {
+        const button = ui.native.id(row.button);
+        const frame = send(w.results_scroll, "convertRect:fromView:", o.Rect, .{ native_ui.bounds(button), button });
+        try std.testing.expect(frame.origin.x + frame.size.width + 2 <= track.origin.x);
+    }
+}
+
+fn testNativeNewTabs() !void {
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer closeWindow(w);
+        try std.testing.expect(w.palette_embedded and w.overlay == null);
+        try std.testing.expect(w.web() == null and w.selected().?.observation == null);
+        try std.testing.expect(send(w.surface, "superview", Id, .{}) == w.native_page);
+        const first = w.selected().?;
+        try std.testing.expect(try testShortcut(w, "t", command, 17));
+        try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+        try std.testing.expect(w.selected() != first and w.web() == null);
+        try testClick(ui.native.id(w.new_tab_button.?));
+        try std.testing.expectEqual(@as(usize, 3), w.tabs.items.len);
+        try std.testing.expectEqual(@as(usize, 3), try w.store.count());
+        const empty = w.selected().?;
+        const button = empty.cell.?.button;
+        for (w.tabs.items) |tab| try std.testing.expect(tab.web == null and tab.observation == null);
+        try testTypeText(w, "draft");
+        try std.testing.expectEqualStrings("draft", o.text(empty.draft));
+        try std.testing.expect(try testShortcut(w, "\t", control | shift, 48));
+        try std.testing.expect(w.selected() != empty and w.palette_embedded);
+        try std.testing.expect(try testShortcut(w, "\t", control, 48));
+        try std.testing.expect(w.selected() == empty and w.palette_embedded);
+        try std.testing.expectEqualStrings("draft", ui.native.textField(w.input).text());
+        const input = w.input;
+        try std.testing.expect(broder_test_key(w.native, "\x1b", 0, 53));
+        try std.testing.expect(w.input == input and w.palette_embedded and w.web() == null);
+        try std.testing.expectEqualStrings("", ui.native.textField(w.input).text());
+        try std.testing.expectEqual(@as(usize, 3), w.tabs.items.len);
+        if (getenv("BRODER_SNAPSHOT")) |path| {
+            var filename: [2048]u8 = undefined;
+            try snapshot(w, try std.fmt.bufPrint(&filename, "{s}.{s}-new-tab.png", .{ std.mem.span(path), @tagName(mode) }));
+        }
+        // Embed at the same root coordinates as the modal palette at both sizes.
+        var embedded_frames: [2]o.Rect = undefined;
+        for ([_]o.Size{ .{ .width = 1180, .height = 800 }, .{ .width = 680, .height = 480 } }, 0..) |size, i| {
+            send(w.native, "setContentSize:", void, .{size});
+            w.layout();
+            try testPaletteGutter(w);
+            embedded_frames[i] = send(w.root, "convertRect:fromView:", o.Rect, .{ native_ui.bounds(w.surface), w.surface });
+        }
+        try testTypeText(w, "about:blank");
+        try std.testing.expect(broder_test_key(w.native, "\r", 0, 36));
+        try std.testing.expect(w.selected() == empty);
+        try std.testing.expectEqual(button, empty.cell.?.button);
+        try std.testing.expectEqual(@as(usize, 3), w.tabs.items.len);
+        try std.testing.expect(empty.web != null and empty.observation != null);
+        try std.testing.expectEqualStrings("about:blank", o.text(empty.url));
+        try std.testing.expect(w.input == null and w.native_page == null and !w.palette_embedded);
+        const web = empty.web;
+        try w.presentPalette(true);
+        try std.testing.expect(w.overlay != null);
+        ui.native.textField(w.input).setText("");
+        try w.search(); // Keep enough results to exercise a visible scrollbar at both sizes.
+        for ([_]o.Size{ .{ .width = 1180, .height = 800 }, .{ .width = 680, .height = 480 } }, 0..) |size, i| {
+            send(w.native, "setContentSize:", void, .{size});
+            w.layout();
+            try testPaletteGutter(w);
+            const frame = send(w.root, "convertRect:fromView:", o.Rect, .{ native_ui.bounds(w.surface), w.surface });
+            try std.testing.expectEqual(embedded_frames[i], frame);
+        }
+        try std.testing.expect(broder_test_key(w.native, "\x1b", 0, 53));
+        try std.testing.expect(w.input == null and empty.web == web);
+        try perform(w, .new_tab);
+        try testTypeText(w, "move this draft");
+        const native_tab = w.selected().?;
+        try moveTab(w, w.tabs.items.len - 1);
+        const moved = app.windows.items[app.windows.items.len - 1];
+        defer closeWindow(moved);
+        try std.testing.expect(moved.selected() == native_tab and moved.web() == null);
+        try std.testing.expect(moved.palette_embedded and moved.overlay == null);
+        try std.testing.expectEqualStrings("move this draft", ui.native.textField(moved.input).text());
+        // Switching to a result in another window must leave this native page intact.
+        try perform(w, .new_tab);
+        const source_input = w.input;
+        const source_tab = w.selected();
+        const target_index = for (w.results.items, 0..) |result, i| {
+            if (eq(result.tab, native_tab.id)) break i;
+        } else return error.MissingMovedTabResult;
+        w.selection = target_index;
+        try w.activateResult(0);
+        try std.testing.expect(w.input == source_input and w.palette_embedded and w.selected() == source_tab);
+        try std.testing.expect(moved.selected() == native_tab and moved.palette_embedded);
+    }
+}
+
+fn testNewWindowPalette(parent: *Window) !void {
+    const parent_count = parent.tabs.items.len;
+    const parent_tab = parent.selected();
+    for ([_]enum { startup, new_window }{ .startup, .new_window }) |creation| {
+        for ([_]bool{ true, false }) |use_return| {
+            const window_count = app.windows.items.len;
+            if (creation == .startup) {
+                // The fresh-start path uses this same window constructor.
+                _ = try makeWindow(null, null);
+            } else {
+                // Cmd+N follows the actual window/menu action, without desktop input.
+                try std.testing.expect(broder_test_key(parent.native, "n", command, 45));
+            }
+            try std.testing.expectEqual(window_count + 1, app.windows.items.len);
+            const created = app.windows.items[app.windows.items.len - 1];
+            defer if (!created.closed) send(created.native, "performClose:", void, .{@as(Id, null)});
+            try std.testing.expect(created != parent and created.input != null);
+            try std.testing.expectEqual(@as(usize, 1), created.tabs.items.len);
+            const empty = created.selected().?;
+            try std.testing.expect(empty.web == null and empty.observation == null);
+            try std.testing.expect(created.palette_embedded and created.overlay == null);
+            const cell = ui.native.id(empty.cell.?.root);
+            try std.testing.expect(empty.kind == .web and o.text(empty.url).len == 0);
+            const address = "about:blank";
+            // Real field-editor typing must filter through the native delegate;
+            // neither search() nor activateResult() is called directly by this test.
+            for (address) |letter| {
+                const character = [_:0]u8{letter};
+                try std.testing.expect(broder_test_key(created.native, &character, 0, 0));
+            }
+            try std.testing.expectEqualStrings(address, ui.native.textField(created.input).text());
+            try std.testing.expect(eqText(created.results.items[0].action, "navigate"));
+            try std.testing.expectEqualStrings("Open", created.palette_actions.?.primary_label.text());
+            if (use_return) {
+                try std.testing.expect(broder_test_key(created.native, "\r", 0, 36));
+            } else {
+                try testClick(ui.native.id(created.palette_actions.?.primary));
+            }
+            try std.testing.expectEqual(@as(usize, 1), created.tabs.items.len);
+            try std.testing.expectEqual(@as(usize, 1), try created.store.count());
+            try std.testing.expect(created.input == null and !created.store.palette);
+            try std.testing.expect(created.selected() == empty and empty.web != null);
+            try std.testing.expectEqual(cell, ui.native.id(empty.cell.?.root));
+            try std.testing.expectEqualStrings(address, o.text(empty.url));
+            try std.testing.expect(eq(try created.store.selected(), empty.id));
+            const web = empty.web;
+            const deadline = model.now() + 8;
+            while (!eqText(send(send(web, "URL", Id, .{}), "absoluteString", Id, .{}), address) and model.now() < deadline) pump();
+            try std.testing.expectEqualStrings(address, a.absolute(send(web, "URL", Id, .{})));
+            try std.testing.expectEqual(parent_count, parent.tabs.items.len);
+            try std.testing.expect(parent.selected() == parent_tab);
+            try std.testing.expect(broder_test_desktop_isolated());
+        }
+    }
+}
+
+fn expectFittingTabs(w: *Window) !void {
+    const width = native_ui.bounds(w.strip).size.width;
+    try std.testing.expect(!send(w.strip, "isKindOfClass:", bool, .{o.cls("NSScrollView")}));
+    try std.testing.expectEqual(width, native_ui.bounds(w.strip_doc).size.width);
+    const tab_width = w.tabs.items[0].cell.?.root.frame().size.width;
+    try std.testing.expect(tab_width > 0 and tab_width <= 234);
+    var previous_right: f64 = 0;
+    for (w.tabs.items, 0..) |tab, i| {
+        const cell = tab.cell.?;
+        const frame = cell.root.frame();
+        try std.testing.expectApproxEqAbs(tab_width, frame.size.width, 0.000001);
+        try std.testing.expect(frame.origin.x >= previous_right);
+        try std.testing.expect(frame.origin.x + frame.size.width <= width);
+        try std.testing.expectEqual(w.strip_tabs, send(ui.native.id(cell.root), "superview", Id, .{}));
+        try std.testing.expectEqual(@as(isize, @intCast(i)), cell.button.tag());
+        try std.testing.expectEqual(tab_width < 56, send(ui.native.id(cell.contents.title), "isHidden", bool, .{}));
+        try std.testing.expectApproxEqAbs(tab_width, cell.button.view().frame().size.width, 0.000001);
+        try std.testing.expect(cell.contents.title.view().frame().size.width >= 0);
+        try std.testing.expect(send(send(ui.native.id(cell.root), "layer", Id, .{}), "mask", Id, .{}) == null);
+        previous_right = frame.origin.x + frame.size.width;
+    }
+    const button = w.new_tab_button.?.view().frame();
+    try std.testing.expect(button.origin.x > previous_right and button.origin.x + button.size.width <= width);
+}
+
+fn tabSnapshot(w: *Window, appearance: []const u8, name: []const u8) !void {
+    const directory = getenv("BRODER_TAB_SNAPSHOTS") orelse return;
+    var filename: [4096]u8 = undefined;
+    const path = try std.fmt.bufPrint(&filename, "{s}/{s}-{s}.png", .{ std.mem.span(directory), appearance, name });
+    try snapshotRegion(w.root, o.rect(0, 0, native_ui.bounds(w.root).size.width, 112), path);
+}
+
+extern "c" fn broder_test_tab_snapshot(Id, [*:0]const u8) bool;
+
+fn tabGolden(w: *Window, appearance: []const u8, name: []const u8) !void {
+    try tabGoldenView(w.root, appearance, name);
+}
+
+fn tabGoldenView(view: Id, appearance: []const u8, name: []const u8) !void {
+    var filename: [256]u8 = undefined;
+    const path = try std.fmt.bufPrint(&filename, "{s}-{s}.png\x00", .{ appearance, name });
+    try std.testing.expect(broder_test_tab_snapshot(view, @ptrCast(path.ptr)));
+}
+
+extern "c" fn broder_test_layer_point_alpha(Id, f64, f64) f64;
+extern "c" fn broder_test_favicon_pixels(Id, Id, f64) bool;
+
+fn expectFaviconCenter(contents: page_contents.Contents) !void {
+    const position = send(contents.icon, "position", o.Point, .{});
+    const center = o.Point{ .x = tab_cell.glyph_size / 2, .y = tab_cell.glyph_size / 2 };
+    try std.testing.expectEqual(center, position);
+    try std.testing.expectEqual(o.Point{ .x = 0.5, .y = 0.5 }, send(contents.icon, "anchorPoint", o.Point, .{}));
+    try std.testing.expectEqual(tab_cell.icon_size, native_ui.bounds(contents.icon).size.width);
+    const scale = send(send(contents.icon, "valueForKeyPath:", Id, .{str("transform.scale")}), "doubleValue", f64, .{});
+    try std.testing.expectApproxEqAbs(@as(f64, if (contents.loading) tab_cell.loading_scale else 1), scale, 0.000001);
+    const circle = send(contents.loading_ring, "frame", o.Rect, .{});
+    try std.testing.expectEqual(center, o.Point{ .x = circle.origin.x + circle.size.width / 2, .y = circle.origin.y + circle.size.height / 2 });
+    try std.testing.expectEqual(contents.icon_clip, send(contents.icon, "mask", Id, .{}));
+    try std.testing.expectEqual(@as(f64, 1), broder_test_layer_point_alpha(contents.icon_clip, 8, 8));
+    if (contents.loading) {
+        // 12-point square corners are trimmed by the circle, not resized.
+        try std.testing.expect(broder_test_layer_point_alpha(contents.icon_clip, 0, 0) < 0.1);
+    } else try std.testing.expectEqual(@as(f64, 1), broder_test_layer_point_alpha(contents.icon_clip, 0, 0));
+}
+
+fn expectCenteredFaviconGrowth(cell: tab_cell.Cell) !void {
+    const animation = send(cell.contents.icon, "animationForKey:", Id, .{str("broder.favicon-pop")});
+    try std.testing.expect(animation != null);
+    try std.testing.expectEqualStrings("transform.scale", o.text(send(animation, "keyPath", Id, .{})));
+    const values = send(animation, "values", Id, .{});
+    try std.testing.expectEqual(@as(usize, 3), send(values, "count", usize, .{}));
+    try std.testing.expectEqual(tab_cell.loading_scale, send(send(values, "objectAtIndex:", Id, .{@as(usize, 0)}), "doubleValue", f64, .{}));
+    try std.testing.expect(send(send(values, "objectAtIndex:", Id, .{@as(usize, 1)}), "doubleValue", f64, .{}) > 1);
+    try std.testing.expectEqual(@as(f64, 1), send(send(values, "objectAtIndex:", Id, .{@as(usize, 2)}), "doubleValue", f64, .{}));
+    try std.testing.expectEqual(o.Point{ .x = tab_cell.glyph_size / 2, .y = tab_cell.glyph_size / 2 }, send(cell.contents.icon, "position", o.Point, .{}));
+}
+
+fn expectFaviconPixelGrowth(cell: tab_cell.Cell) !void {
+    const animation = send(cell.contents.icon, "animationForKey:", Id, .{str("broder.favicon-pop")});
+    const values = send(animation, "values", Id, .{});
+    var from: f64 = tab_cell.loading_scale;
+    for (0..send(values, "count", usize, .{})) |i| {
+        const to = send(send(values, "objectAtIndex:", Id, .{i}), "doubleValue", f64, .{});
+        // Render keyframes and intermediate scales, including the overshoot.
+        try std.testing.expect(broder_test_favicon_pixels(ui.native.id(cell.contents.glyph), cell.contents.icon, (from + to) / 2));
+        try std.testing.expect(broder_test_favicon_pixels(ui.native.id(cell.contents.glyph), cell.contents.icon, to));
+        from = to;
+    }
+}
+
+fn testTabLoading() !void {
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    const w = try makeWindowWithInitial(null, null, true);
+    defer closeWindow(w);
+    w.dismissPalette();
+    const tab = w.selected().?;
+    const cell = &tab.cell.?;
+    const button = cell.button;
+    var buffer: [160]u8 = undefined;
+    const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/tab-loading", .{port}));
+    const release = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/tab-loading-release", .{port}));
+    // A held subresource keeps real WebKit loading until the test releases it.
+    try load(w, tab, url);
+    const deadline = model.now() + 8;
+    while ((!cell.contents.loading or !eqText(send(tab.web, "title", Id, .{}), "Tab loading fixture")) and model.now() < deadline) pump();
+    try std.testing.expect(cell.contents.loading and send(tab.web, "isLoading", bool, .{}));
+    try std.testing.expectEqual(@as(f32, 1), send(cell.contents.loading_ring, "opacity", f32, .{}));
+    try std.testing.expectEqualStrings("Loading", o.text(send(ui.native.id(button), "accessibilityValue", Id, .{})));
+    try std.testing.expectEqual(tab_cell.icon_size, native_ui.bounds(cell.contents.icon).size.width);
+    try expectFaviconCenter(cell.contents);
+    if (tab_motion.enabled()) try std.testing.expect(send(cell.contents.loading_ring, "animationForKey:", Id, .{str("broder.loading-spin")}) != null);
+    _ = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{release});
+    try waitForPath(tab.web, "/tab-loading");
+    const settled = model.now() + 3;
+    while (cell.contents.loading and model.now() < settled) pump();
+    try std.testing.expect(!cell.contents.loading);
+    try std.testing.expectEqual(@as(f32, 0), send(cell.contents.loading_ring, "opacity", f32, .{}));
+    if (tab_motion.enabled()) {
+        try expectCenteredFaviconGrowth(cell.*);
+    }
+    // A second tab from the same origin must use the known icon before its
+    // first frame, throughout loading, and after the URL changes at commit.
+    const favicon_deadline = model.now() + 8;
+    while (tab.favicon == null and model.now() < favicon_deadline) pump();
+    try std.testing.expect(tab.favicon != null);
+    const cached_image = tab.favicon;
+    const cancel_url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/tab-loading-cancel", .{port}));
+    _ = try w.store.add(.web, cancel_url, false);
+    try w.sync();
+    const duplicate = w.tabs.items[1];
+    try std.testing.expectEqual(cached_image, duplicate.favicon);
+    try std.testing.expectEqual(cached_image, duplicate.cell.?.contents.image);
+    const cancelled = model.now() + 8;
+    while ((!duplicate.cell.?.contents.loading or !eqText(send(duplicate.web, "title", Id, .{}), "Tab cancellation fixture")) and model.now() < cancelled) pump();
+    try std.testing.expect(duplicate.cell.?.contents.loading);
+    try std.testing.expectEqual(cached_image, duplicate.cell.?.contents.image);
+    try expectFaviconCenter(duplicate.cell.?.contents);
+    // Cancellation must clear the ring too; it has no didFinish callback.
+    send(duplicate.web, "stopLoading", void, .{});
+    const stopped = model.now() + 3;
+    while ((duplicate.cell.?.contents.loading or send(duplicate.web, "isLoading", bool, .{})) and model.now() < stopped) pump();
+    try std.testing.expect(!send(duplicate.web, "isLoading", bool, .{}));
+    try std.testing.expect(!duplicate.cell.?.contents.loading);
+    try std.testing.expectEqual(cached_image, duplicate.cell.?.contents.image);
+    try expectFaviconCenter(duplicate.cell.?.contents);
+    try std.testing.expectEqual(button, cell.button);
+    // WebKit-created target=_blank tabs bypass load(); their navigation action
+    // must seed the same cached image before WebKit starts the popup request.
+    const popup_script = try std.fmt.bufPrint(&buffer, "window.open('http://127.0.0.1:{d}/tab-loading-cancel'); 'opened'", .{port});
+    const opened = try testJavaScript(tab.web, popup_script);
+    o.release(opened);
+    const popup_deadline = model.now() + 8;
+    while (w.tabs.items.len < 3 and model.now() < popup_deadline) pump();
+    try std.testing.expectEqual(@as(usize, 3), w.tabs.items.len);
+    const popup = w.tabs.items[1];
+    try std.testing.expect(popup != tab and popup != duplicate);
+    try std.testing.expectEqual(cached_image, popup.favicon);
+    try std.testing.expectEqual(cached_image, popup.cell.?.contents.image);
+    try w.store.close(popup.id);
+    try w.sync();
+    // Deterministic native pictures use the same favicon before/after loading.
+    const bytes = @embedFile("fixtures/favicon.png");
+    const data = send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ bytes.ptr, bytes.len });
+    const image = send(send(o.cls("NSImage"), "alloc", Id, .{}), "initWithData:", Id, .{data});
+    defer o.release(image);
+    const old_appearance = o.retain(send(app.application, "appearance", Id, .{}));
+    const old_current = o.retain(send(o.cls("NSAppearance"), "currentAppearance", Id, .{}));
+    defer {
+        send(app.application, "setAppearance:", void, .{old_appearance});
+        send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{old_current});
+        o.release(old_current);
+        o.release(old_appearance);
+    }
+    for ([_][]const u8{ "dark", "light" }) |appearance_name| {
+        const appearance = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str(if (std.mem.eql(u8, appearance_name, "dark")) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua")});
+        send(app.application, "setAppearance:", void, .{appearance});
+        send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{appearance});
+        cell.selected = null;
+        cell.update(0, "Loading a page", true, image, "globe");
+        for ([_]bool{ true, false }) |loading| {
+            cell.setLoading(loading);
+            try std.testing.expectEqual(image, send(cell.contents.picture, "contents", Id, .{}));
+            try expectFaviconCenter(cell.contents);
+            try std.testing.expect(broder_test_favicon_pixels(ui.native.id(cell.contents.glyph), cell.contents.icon, if (loading) tab_cell.loading_scale else 1));
+            if (!loading and tab_motion.enabled()) {
+                try expectCenteredFaviconGrowth(cell.*);
+                try expectFaviconPixelGrowth(cell.*);
+            }
+            try tabGoldenView(ui.native.id(cell.root), appearance_name, if (loading) "favicon-loading" else "favicon-loaded");
+            try tabSnapshot(w, appearance_name, if (loading) "favicon-loading" else "favicon-loaded");
+        }
+        cell.update(0, "Loading a page", false, image, "globe");
+        cell.setLoading(true);
+        try expectFaviconCenter(cell.contents);
+        try std.testing.expect(broder_test_favicon_pixels(ui.native.id(cell.contents.glyph), cell.contents.icon, tab_cell.loading_scale));
+        try tabGoldenView(ui.native.id(cell.root), appearance_name, "favicon-loading-inactive");
+        cell.setStyle(.filled);
+        cell.update(0, "Loading a page", true, image, "globe");
+        try expectFaviconCenter(cell.contents);
+        try std.testing.expect(broder_test_favicon_pixels(ui.native.id(cell.contents.glyph), cell.contents.icon, tab_cell.loading_scale));
+        try tabGoldenView(ui.native.id(cell.root), appearance_name, "favicon-loading-filled");
+        cell.setLoading(false);
+        cell.setStyle(.classic);
+    }
+}
+
+fn testTabSelectionPreviews() !void {
+    const directory = getenv("BRODER_SELECTION_SNAPSHOTS") orelse return;
+    const w = try makeWindowWithInitial(null, null, false);
+    defer send(w.native, "performClose:", void, .{@as(Id, null)});
+    for ([_][]const u8{ "ChatGPT", "OpenAI Help Center" }) |title| {
+        const id = try w.store.add(.web, null, false);
+        try w.store.db.execute("UPDATE tabs SET title=? WHERE id=?", &.{ .{ .text = title }, value(id) });
+    }
+    try w.sync();
+    // Assign addresses after construction so the preview never fetches remote pages.
+    for (w.tabs.items, [_][]const u8{ "https://chatgpt.com", "https://help.openai.com/en" }) |tab, url| {
+        o.release(tab.url);
+        tab.url = o.retain(str(url));
+    }
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 700, .height = 480 }});
+    const caption_box = native_ui.view("BroderView", o.rect(0, 41, 700, 71));
+    native_ui.add(w.root, caption_box);
+    o.release(caption_box);
+    const caption = ui.label(v(caption_box), .{ .frame = o.rect(20, 10, 660, 22), .font_size = 14, .weight = .medium });
+    const detail = ui.label(v(caption_box), .{ .frame = o.rect(20, 36, 660, 20), .font_size = 12, .color = .secondary });
+    const old_appearance = o.retain(send(app.application, "appearance", Id, .{}));
+    const old_current = o.retain(send(o.cls("NSAppearance"), "currentAppearance", Id, .{}));
+    defer {
+        send(app.application, "setAppearance:", void, .{old_appearance});
+        send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{old_current});
+        o.release(old_current);
+        o.release(old_appearance);
+    }
+    const Variant = struct { style: tab_cell.SelectionStyle, caption: []const u8, description: []const u8 };
+    const variants = [_]Variant{
+        .{ .style = .classic, .caption = "Glass · brighter selection", .description = "A frosted selected tab with quieter glass on inactive tabs." },
+        .{ .style = .soft, .caption = "Soft gray · Dia-inspired", .description = "A muted gray pill, dark text, and quieter inactive tabs." },
+        .{ .style = .contrast, .caption = "1 · Bright surface", .description = "A bright selected tab with dark text; inactive tabs recede." },
+        .{ .style = .filled, .caption = "2 · Blue fill", .description = "A solid blue selected tab with white text." },
+        .{ .style = .underline, .caption = "3 · Blue underline", .description = "A blue bottom edge identifies the selected tab." },
+        .{ .style = .outline, .caption = "4 · Blue outline", .description = "A two-point blue border frames the selected tab." },
+    };
+    for ([_][]const u8{ "dark", "light" }) |appearance_name| {
+        const appearance = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str(if (std.mem.eql(u8, appearance_name, "dark")) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua")});
+        send(app.application, "setAppearance:", void, .{appearance});
+        send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{appearance});
+        native_ui.background(caption_box, native_ui.color("windowBackgroundColor"), 0);
+        for (variants) |variant| {
+            for (w.tabs.items) |tab| tab.cell.?.setStyle(variant.style);
+            caption.setText(variant.caption);
+            detail.setText(variant.description);
+            // Capture either tab selected and exercise native selection/address hit testing.
+            for ([_]usize{ 1, 0 }) |selected_index| {
+                try w.store.select(w.tabs.items[selected_index].id);
+                try w.sync();
+                try expectFittingTabs(w);
+                const selected_cell = w.tabs.items[selected_index].cell.?;
+                try std.testing.expectEqual(variant.style == .underline, !send(selected_cell.indicator, "isHidden", bool, .{}));
+                var filename: [4096]u8 = undefined;
+                const path = try std.fmt.bufPrint(&filename, "{s}/{s}-{s}-{s}.png", .{ std.mem.span(directory), appearance_name, @tagName(variant.style), if (selected_index == 1) "right" else "left" });
+                try snapshotRegion(w.root, o.rect(0, 0, 700, 112), path);
+            }
+        }
+    }
+}
+
+fn testFittingTabs() !void {
+    const w = try makeWindowWithInitial(null, null, false);
+    defer send(w.native, "performClose:", void, .{@as(Id, null)});
+    const titles = [_][]const u8{ "Workspace", "Documentation — native browser behavior", "Project notes", "Issues", "Pull requests", "Research — Café, 日本語, Ελληνικά" };
+    for (0..24) |i| {
+        const id = try w.store.add(.web, null, false);
+        try w.store.db.execute("UPDATE tabs SET title=? WHERE id=?", &.{ .{ .text = titles[i % titles.len] }, value(id) });
+    }
+    try w.sync();
+    const original = w.tabs.items[5];
+    const original_button = original.cell.?.button;
+    const original_web = original.web;
+    const old_appearance = o.retain(send(app.application, "appearance", Id, .{}));
+    const old_current = o.retain(send(o.cls("NSAppearance"), "currentAppearance", Id, .{}));
+    defer {
+        send(app.application, "setAppearance:", void, .{old_appearance});
+        send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{old_current});
+        o.release(old_current);
+        o.release(old_appearance);
+    }
+    for ([_][]const u8{ "dark", "light" }) |appearance_name| {
+        const appearance = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str(if (std.mem.eql(u8, appearance_name, "dark")) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua")});
+        send(app.application, "setAppearance:", void, .{appearance});
+        send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{appearance});
+        for (w.tabs.items) |tab| tab.cell.?.selected = null;
+        for ([_]f64{ 1180, 680, 1600, 1180 }) |width| {
+            send(w.native, "setContentSize:", void, .{o.Size{ .width = width, .height = 480 }});
+            for ([_]usize{ 0, 5, 23 }) |index| {
+                try w.store.select(w.tabs.items[index].id);
+                try w.sync();
+                try expectFittingTabs(w);
+            }
+        }
+        try tabSnapshot(w, appearance_name, "24-tabs");
+        try tabGolden(w, appearance_name, "24-tabs");
+    }
+    try std.testing.expectEqual(original_button, original.cell.?.button);
+    try std.testing.expectEqual(original_web, original.web);
+    // Every icon-only tab remains selectable, including the final tab.
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 680, .height = 480 }});
+    for (0..w.tabs.items.len) |index| {
+        const tab = w.tabs.items[index];
+        const cell = tab.cell.?;
+        try std.testing.expect(broder_test_click(ui.native.id(cell.root), cell.root.frame().size.width - 2, 15, ui.native.id(cell.button), 0));
+        try std.testing.expect(w.selected() == tab);
+        w.dismissPalette();
+        send(ui.native.id(cell.root), "mouseExited:", void, .{@as(Id, null)});
+    }
+    // Removing tabs expands every surviving cell; controls keep their identities.
+    while (w.tabs.items.len > 2) {
+        try w.store.close(w.tabs.items[w.tabs.items.len - 1].id);
+        try w.sync();
+        if (w.tabs.items.len == 12 or w.tabs.items.len == 4 or w.tabs.items.len == 2) {
+            for ([_][]const u8{ "dark", "light" }) |appearance_name| {
+                const appearance = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str(if (std.mem.eql(u8, appearance_name, "dark")) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua")});
+                send(app.application, "setAppearance:", void, .{appearance});
+                send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{appearance});
+                for (w.tabs.items) |tab| tab.cell.?.selected = null;
+                try w.sync();
+                for ([_]f64{ 680, 1180 }) |width| {
+                    send(w.native, "setContentSize:", void, .{o.Size{ .width = width, .height = 480 }});
+                    try expectFittingTabs(w);
+                    var name: [80]u8 = undefined;
+                    const label = try std.fmt.bufPrint(&name, "{d}-tabs-{d:.0}pt", .{ w.tabs.items.len, width });
+                    try tabSnapshot(w, appearance_name, label);
+                    try tabGolden(w, appearance_name, label);
+                }
+            }
+        }
+    }
+    try std.testing.expectEqual(@as(f64, 234), w.tabs.items[0].cell.?.root.frame().size.width);
+    // The close target and New Tab work after all fitting transitions.
+    try testClick(ui.native.id(w.tabs.items[0].cell.?.close));
+    try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+    try testClick(ui.native.id(w.new_tab_button.?));
+    try std.testing.expect(w.input != null and w.palette_embedded);
+    w.dismissPalette();
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+fn testTabOpening() !void {
+    const w = try makeWindowWithInitial(null, null, false);
+    defer closeWindow(w);
+    const source = o.retain(try w.store.add(.history, null, true));
+    defer o.release(source);
+    _ = try w.store.add(.settings, null, false);
+    try w.sync();
+    const neighbor = w.tabs.items[1];
+    const button = neighbor.cell.?.button;
+    const old_x = neighbor.cell.?.root.frame().origin.x;
+    // With spare room, inserting after the source moves its neighbor a full tab.
+    _ = try w.addLinkTab(source, null, false);
+    try w.sync();
+    const added = w.tabs.items[1];
+    try std.testing.expect(w.tabs.items[2] == neighbor);
+    try std.testing.expectEqual(button, neighbor.cell.?.button);
+    try std.testing.expectApproxEqAbs(old_x + 239, neighbor.cell.?.root.frame().origin.x, 0.00001);
+    try expectFittingTabs(w);
+    if (tab_motion.enabled()) {
+        const layer = send(ui.native.id(added.cell.?.root), "layer", Id, .{});
+        const expansion = send(layer, "animationForKey:", Id, .{str("broder.tab-size")});
+        try std.testing.expect(expansion != null);
+        try std.testing.expectEqual(tab_cell.opening_width, send(send(expansion, "fromValue", Id, .{}), "rectValue", o.Rect, .{}).size.width);
+        try std.testing.expectEqual(@as(f64, 234), send(send(expansion, "toValue", Id, .{}), "rectValue", o.Rect, .{}).size.width);
+        const icon_layer = send(ui.native.id(added.cell.?.contents.glyph), "layer", Id, .{});
+        const icon_appear = send(icon_layer, "animationForKey:", Id, .{str("broder.tab-appear")});
+        try std.testing.expect(icon_appear != null);
+        const reveal = send(added.cell.?.contents.title_mask, "animationForKey:", Id, .{str("broder.tab-title-reveal")});
+        try std.testing.expect(reveal != null);
+        try std.testing.expectEqual(@as(f64, 0), send(send(reveal, "fromValue", Id, .{}), "doubleValue", f64, .{}));
+        try std.testing.expect(send(reveal, "beginTime", f64, .{}) > 0);
+        try std.testing.expectEqual(o.Point{}, send(added.cell.?.contents.title_mask, "anchorPoint", o.Point, .{}));
+        const neighbor_layer = send(ui.native.id(neighbor.cell.?.root), "layer", Id, .{});
+        try std.testing.expect(send(neighbor_layer, "animationForKey:", Id, .{str("broder.tab-position")}) != null);
+    }
+    // Metadata updates must preserve the in-flight insertion and title animations.
+    w.updateTabMetadata(added);
+    if (tab_motion.enabled()) try std.testing.expect(send(added.cell.?.contents.title_mask, "animationForKey:", Id, .{str("broder.tab-title-reveal")}) != null);
+    try std.testing.expectEqual(@as(f64, 234), added.cell.?.root.frame().size.width);
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+fn testTabInsertion() !void {
+    const w = try makeWindowWithInitial(null, null, false);
+    defer send(w.native, "performClose:", void, .{@as(Id, null)});
+    for (0..12) |i| {
+        const id = try w.store.add(.web, null, false);
+        var title: [160]u8 = undefined;
+        const text = try std.fmt.bufPrint(&title, "Tab {d} — a long article title about native browser behavior", .{i + 1});
+        try w.store.db.execute("UPDATE tabs SET title=? WHERE id=?", &.{ .{ .text = text }, value(id) });
+    }
+    try w.sync();
+    const source = w.tabs.items[5];
+    const next = w.tabs.items[6];
+    try load(w, source, a.url("about:blank"));
+    const source_web = source.web;
+    const source_button = source.cell.?.button;
+    const old_appearance = o.retain(send(app.application, "appearance", Id, .{}));
+    const old_current = o.retain(send(o.cls("NSAppearance"), "currentAppearance", Id, .{}));
+    defer {
+        send(app.application, "setAppearance:", void, .{old_appearance});
+        send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{old_current});
+        o.release(old_current);
+        o.release(old_appearance);
+    }
+    const caption_box = native_ui.view("BroderView", o.rect(0, 41, 1180, 71));
+    native_ui.add(w.root, caption_box);
+    o.release(caption_box);
+    const caption = ui.label(v(caption_box), .{ .frame = o.rect(20, 10, 1100, 22), .font_size = 14, .weight = .medium });
+    const detail = ui.label(v(caption_box), .{ .frame = o.rect(20, 36, 1100, 20), .font_size = 12, .color = .secondary });
+    for ([_][]const u8{ "dark", "light" }) |appearance_name| {
+        const appearance = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str(if (std.mem.eql(u8, appearance_name, "dark")) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua")});
+        send(app.application, "setAppearance:", void, .{appearance});
+        send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{appearance});
+        native_ui.background(caption_box, native_ui.color("windowBackgroundColor"), 0);
+        for (w.tabs.items) |tab| tab.cell.?.selected = null;
+        const Case = struct { name: []const u8, width: f64 };
+        for ([_]Case{
+            .{ .name = "narrow", .width = 680 },
+            .{ .name = "normal", .width = 1180 },
+            .{ .name = "wide", .width = 1800 },
+        }) |case| {
+            try w.store.select(source.id);
+            try w.sync();
+            send(w.native, "setContentSize:", void, .{o.Size{ .width = case.width, .height = 480 }});
+            try expectFittingTabs(w);
+            var name: [80]u8 = undefined;
+            var description: [200]u8 = undefined;
+            caption.setText(try std.fmt.bufPrint(&description, "Before opening links · selected tab {s}", .{case.name}));
+            detail.setText("The sixth tab is the source; new links will be inserted immediately after its group.");
+            try tabSnapshot(w, appearance_name, try std.fmt.bufPrint(&name, "insert-{s}-before", .{case.name}));
+            const first_menu = broder_test_context_menu(source.web, null, a.url("about:blank#first"), false);
+            defer o.release(first_menu);
+            send(first_menu, "performActionForItemAtIndex:", void, .{@as(usize, 0)});
+            try std.testing.expectEqual(@as(usize, 13), w.tabs.items.len);
+            const first = w.tabs.items[6];
+            if (tab_motion.enabled()) {
+                const root_layer = send(ui.native.id(first.cell.?.root), "layer", Id, .{});
+                const expansion = send(root_layer, "animationForKey:", Id, .{str("broder.tab-size")});
+                try std.testing.expect(expansion != null);
+                const from = send(send(expansion, "fromValue", Id, .{}), "rectValue", o.Rect, .{});
+                try std.testing.expectApproxEqAbs(@min(tab_cell.opening_width, first.cell.?.root.frame().size.width), from.size.width, 0.00001);
+                try std.testing.expect(send(first.cell.?.contents.title_mask, "animationForKey:", Id, .{str("broder.tab-title-reveal")}) != null);
+            }
+            try std.testing.expectEqualStrings("about:blank#first", o.text(first.url));
+            try std.testing.expect(w.tabs.items[7] == next);
+            try expectFittingTabs(w);
+            const second_menu = broder_test_context_menu(source.web, null, a.url("about:blank#second"), false);
+            defer o.release(second_menu);
+            send(second_menu, "performActionForItemAtIndex:", void, .{@as(usize, 0)});
+            try std.testing.expectEqual(@as(usize, 14), w.tabs.items.len);
+            const second = w.tabs.items[7];
+            try std.testing.expect(w.tabs.items[6] == first and w.tabs.items[8] == next);
+            try std.testing.expectEqualStrings("about:blank#second", o.text(second.url));
+            try std.testing.expect(w.selected() == source);
+            try std.testing.expectEqual(source_web, source.web);
+            try std.testing.expectEqual(source_button, source.cell.?.button);
+            try expectFittingTabs(w);
+            try expectFittingTabs(w);
+            first.cell.?.contents.title.setText("First opened link — stays first");
+            second.cell.?.contents.title.setText("Second opened link — follows first");
+            caption.setText(try std.fmt.bufPrint(&description, "After two links · equal widths in a {s} window", .{case.name}));
+            detail.setText("Order: source → first link → second link → original neighbor. Selection stays on the source.");
+            try tabSnapshot(w, appearance_name, try std.fmt.bufPrint(&name, "insert-{s}-after", .{case.name}));
+            try w.store.close(second.id);
+            try w.store.close(first.id);
+            try w.sync();
+        }
+    }
+    // Command-click and popup delegates must use the originating WebKit tab,
+    // even after a different tab becomes selected.
+    try std.testing.expect(broder_test_link_policy(source.web, a.url("about:blank#command"), command));
+    const first = w.tabs.items[6];
+    try std.testing.expectEqualStrings("about:blank#command", o.text(first.url));
+    try std.testing.expect(w.selected() == source);
+    try w.store.select(w.tabs.items[0].id);
+    try w.sync();
+    try std.testing.expect(broder_test_link_policy(source.web, a.url("about:blank#foreground"), command | shift));
+    try std.testing.expectEqualStrings("about:blank#foreground", o.text(w.tabs.items[7].url));
+    try std.testing.expect(w.selected() == w.tabs.items[7]);
+    const configuration = o.new("WKWebViewConfiguration");
+    defer o.release(configuration);
+    const popup = send(app.delegate, "webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:", Id, .{ source.web, configuration, @as(Id, null), @as(Id, null) });
+    try std.testing.expect(popup != null and w.tabs.items[8].web == popup);
+    try std.testing.expect(w.tabs.items[6] == first and w.tabs.items[9] == next);
+    try std.testing.expectEqualStrings(o.text(source.id), o.text(try w.store.db.string("SELECT source_tab_id FROM tab_sources WHERE tab_id=?", &.{value(w.tabs.items[8].id)})));
+
+    // Keystrokes belong to this window, not the global active-window fallback.
+    const other = active().?;
+    try std.testing.expect(other != w);
+    const other_selected = other.selected();
+    try w.store.select(w.tabs.items[w.tabs.items.len - 1].id);
+    try w.sync();
+    _ = send(w.native, "makeFirstResponder:", bool, .{w.web()});
+    try std.testing.expect(try testShortcut(w, "\t", control, 48));
+    try std.testing.expect(w.selected() == w.tabs.items[0]);
+    try std.testing.expect(try testShortcut(w, "\x19", control | shift, 48));
+    try std.testing.expect(w.selected() == w.tabs.items[w.tabs.items.len - 1]);
+    try std.testing.expect(try testShortcut(w, "}", command | shift, 30));
+    try std.testing.expect(w.selected() == w.tabs.items[0]);
+    try std.testing.expect(try testShortcut(w, "{", command | shift, 33));
+    try std.testing.expect(w.selected() == w.tabs.items[w.tabs.items.len - 1]);
+    try w.presentPalette(false);
+    try std.testing.expect(try testShortcut(w, "]", command | shift, 30));
+    try std.testing.expect(w.selected() == w.tabs.items[0]);
+    try std.testing.expect(w.store.palette and w.palette_embedded and w.overlay == null);
+    try std.testing.expect(try testShortcut(w, "[", command | shift, 33));
+    try std.testing.expect(w.selected() == w.tabs.items[w.tabs.items.len - 1]);
+    try std.testing.expect(other.selected() == other_selected);
+    while (w.tabs.items.len > 1) {
+        try w.store.close(w.tabs.items[0].id);
+        try w.sync();
+    }
+    try std.testing.expect(try testShortcut(w, "\t", control, 48));
+    try std.testing.expect(try testShortcut(w, "{", command | shift, 33));
+    try std.testing.expect(w.selected() == w.tabs.items[0]);
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn broder_test_link_policy(Id, Id, usize) bool;
+extern "c" fn broder_test_playback_probe(Id) Id;
+extern "c" fn broder_test_playback_ticks(Id) usize;
+
+fn testPlayingVideo(w: *Window, port: c_int) !Id {
+    const tab = w.selected().?;
+    w.ensureWebView(tab);
+    const probe = broder_test_playback_probe(tab.web);
+    errdefer o.release(probe);
+    var buffer: [128]u8 = undefined;
+    try load(w, tab, a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/playback", .{port})));
+    try w.sync();
+    try waitForPath(tab.web, "/playback");
+    o.release(try testJavaScript(tab.web, "video.volume=0.01; video.play().catch(e => window.playbackError=String(e)); true"));
+    const deadline = model.now() + 10;
+    while (model.now() < deadline) {
+        const result = try testJavaScript(tab.web, "!video.paused && video.currentTime > 0.1 && video.videoWidth > 0");
+        const playing = send(result, "boolValue", bool, .{});
+        o.release(result);
+        if (playing and send(tab.web, "_isPlayingAudio", bool, .{}) and broder_test_playback_ticks(probe) > 1) return probe;
+        pump();
+    }
+    return error.VideoDidNotStart;
+}
+
+test "direct video URLs play inline and support context downloads" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    app.download_manager = .{ .db = app.database.?, .delegate = app.delegate, .changed = downloadsChanged, .progress_changed = downloadsProgressChanged };
+    defer {
+        app.download_manager.?.deinit();
+        app.download_manager = null;
+    }
+    const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const directory = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(files, "removeItemAtURL:error:", bool, .{ directory, @as(Id, null) });
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer closeWindow(w);
+        w.dismissPalette();
+        try w.store.db.setSetting("downloads.directory", a.absolute(directory));
+        var buffer: [160]u8 = undefined;
+        const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/playback.mp4", .{port}));
+        const tab = w.selected().?;
+        try load(w, tab, url);
+        try w.sync();
+        try waitForPath(tab.web, "/playback.mp4");
+        try testWaitScript(tab.web, "!!document.querySelector('video') && document.querySelector('video').videoWidth > 0");
+        try testWaitScript(tab.web, "!document.querySelector('video').paused && document.querySelector('video').currentTime > 0.1");
+        try std.testing.expect(w.selected() == tab);
+        try testWaitScript(tab.web, "document.querySelector('video').controls");
+        // Exercise the same real WKDownload and delegate callback used by
+        // WebKit's preserved Download Video context-menu action.
+        try std.testing.expect(broder_test_context_download(tab.web, url));
+        const deadline = model.now() + 10;
+        while (try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{}) == 0 and model.now() < deadline) pump();
+        try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{}));
+        const destination = a.url(o.text(try w.store.db.string("SELECT destination FROM downloads WHERE status='completed'", &.{})));
+        const saved = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{destination});
+        const original = send(o.cls("NSData"), "dataWithContentsOfFile:", Id, .{str("test/fixtures/playback.mp4")});
+        try std.testing.expect(saved != null and send(saved, "isEqualToData:", bool, .{original}));
+        try std.testing.expectEqualStrings("/playback.mp4", o.text(send(send(tab.web, "URL", Id, .{}), "path", Id, .{})));
+        try w.store.db.execute("DELETE FROM settings WHERE key='downloads.directory'", &.{});
+    }
+}
+
+test "closing playing tabs and windows stops media and renderer activity" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        for (0..3) |route| {
+            const w = try makeWindowMode(null, null, true, mode, null);
+            defer closeWindow(w);
+            const probe = try testPlayingVideo(w, port);
+            defer o.release(probe);
+            const tab = w.selected().?;
+            // A snapshot, inspector, native event, or another client may still
+            // retain the view. Closing must dispose of the page independently.
+            const web = o.retain(tab.web);
+            defer o.release(web);
+            defer send(web, "_close", void, .{}); // Stop the fixture even on regression failure.
+            if (route == 0) {
+                try std.testing.expect(try testShortcut(w, "w", command, 13));
+            } else if (route == 1) {
+                _ = try w.store.add(.web, a.url("about:blank#survivor"), true);
+                try w.sync();
+                try testClick(ui.native.id(tab.cell.?.close));
+                try std.testing.expect(w.tabs.items.len == 1);
+                const alive = try testJavaScript(w.web(), "'alive'");
+                defer o.release(alive);
+                try std.testing.expectEqualStrings("alive", o.text(alive));
+            } else {
+                send(w.native, "performClose:", void, .{@as(Id, null)});
+                try std.testing.expect(w.closed);
+            }
+            // Allow already-delivered IPC to drain, then observe a full second.
+            const drain = model.now() + 0.2;
+            while (model.now() < drain) pump();
+            const ticks = broder_test_playback_ticks(probe);
+            const deadline = model.now() + 1;
+            while (model.now() < deadline) pump();
+            try std.testing.expectEqual(ticks, broder_test_playback_ticks(probe));
+            try std.testing.expect(send(web, "_isClosed", bool, .{}));
+            try std.testing.expect(!send(web, "_isPlayingAudio", bool, .{}));
+            var evaluation = Evaluation{};
+            broder_evaluate(web, str("'still running'"), &evaluation, evaluated);
+            const evaluated_by = model.now() + 5;
+            while (!evaluation.done and model.now() < evaluated_by) pump();
+            defer o.release(evaluation.result);
+            try std.testing.expect(evaluation.done and evaluation.failed);
+        }
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn broder_gpu_connection_count(Id, ?*anyopaque, *const fn (?*anyopaque, isize) callconv(.c) void) void;
+const ConnectionCount = struct {
+    done: bool = false,
+    value: isize = -1,
+    fn counted(context: ?*anyopaque, connections: isize) callconv(.c) void {
+        const self: *ConnectionCount = @ptrCast(@alignCast(context.?));
+        self.* = .{ .done = true, .value = connections };
+    }
+};
+fn testVideoTime(web: Id) !f64 {
+    const result = try testJavaScript(web, "video.error ? -1 : video.currentTime");
+    defer o.release(result);
+    return send(result, "doubleValue", f64, .{});
+}
+
+test "recycling the GPU process keeps pages and playback running" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    const w = try makeWindowMode(null, null, true, .regular, null);
+    defer closeWindow(w);
+    const probe = try testPlayingVideo(w, port);
+    defer o.release(probe);
+    const tab = w.selected().?;
+
+    var views: std.ArrayList(Id) = .empty;
+    defer views.deinit(alloc);
+    collectWebViews(&views);
+    try std.testing.expect(std.mem.indexOfScalar(Id, views.items, tab.web) != null);
+    try std.testing.expect(gpu_process.busy(views.items));
+
+    // Without a leak, every connection belongs to a web process WebKit counts.
+    // Pages closed by earlier tests may take a moment to disconnect.
+    var count = ConnectionCount{};
+    const settled_by = model.now() + 10;
+    while (model.now() < settled_by) {
+        count = .{};
+        broder_gpu_connection_count(tab.web, &count, ConnectionCount.counted);
+        const counted_by = model.now() + 5;
+        while (!count.done and model.now() < counted_by) pump();
+        try std.testing.expect(count.done);
+        if (count.value >= 1 and count.value <= gpu_process.webProcesses().?) break;
+        pump();
+    }
+    try std.testing.expect(count.value >= 1);
+    try std.testing.expect(count.value <= gpu_process.webProcesses().?);
+
+    const page_process = send(tab.web, "_webProcessIdentifier", c_int, .{});
+    const before = gpu_process.gpuProcess(tab.web) orelse return error.NoGPUProcess;
+    try std.testing.expect(gpu_process.recycle(tab.web));
+    const relaunched_by = model.now() + 10;
+    while (model.now() < relaunched_by) {
+        if (gpu_process.gpuProcess(tab.web)) |pid| if (pid != before) break;
+        pump();
+    }
+    const after = gpu_process.gpuProcess(tab.web) orelse return error.NoGPUProcess;
+    try std.testing.expect(after != before);
+    // The page keeps its web process and its media element recovers.
+    try std.testing.expectEqual(page_process, send(tab.web, "_webProcessIdentifier", c_int, .{}));
+    // The fixture loops, so require playback to advance rather than grow.
+    const settle = model.now() + 2;
+    while (model.now() < settle) pump();
+    const resumed = try testVideoTime(tab.web);
+    const later_by = model.now() + 0.5;
+    while (model.now() < later_by) pump();
+    const later = try testVideoTime(tab.web);
+    try std.testing.expect(resumed >= 0 and later >= 0 and later != resumed);
+    const playing = try testJavaScript(tab.web, "!video.paused && !video.error");
+    defer o.release(playing);
+    try std.testing.expect(send(playing, "boolValue", bool, .{}));
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "closing a tab recycles a leaking GPU process once playback stops" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    const saved = gpu_process.policy;
+    defer gpu_process.policy = saved;
+    defer gpu_process.enabled = false;
+    // Without YouTube, treat every connection as stale. Only a busy tab defers.
+    gpu_process.policy = .{ .soft = 0, .hard = std.math.maxInt(usize), .cooldown = 0, .recheck = 0.2 };
+    gpu_process.enabled = true;
+    const w = try makeWindowMode(null, null, true, .regular, null);
+    defer closeWindow(w);
+    const probe = try testPlayingVideo(w, port);
+    defer o.release(probe);
+    const survivor = w.selected().?;
+    const closing_id = try w.store.add(.web, a.url("about:blank#closing"), true);
+    try w.sync();
+    const closing_tab = w.selected().?;
+    try std.testing.expect(eq(closing_tab.id, closing_id));
+    w.ensureWebView(closing_tab);
+    const rendered = try testJavaScript(closing_tab.web, "document.body.style.background='red'; 1");
+    o.release(rendered);
+    const before = gpu_process.gpuProcess(survivor.web) orelse return error.NoGPUProcess;
+    try w.store.close(closing_id);
+    try w.sync();
+    try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+    // The check runs, but waits while the surviving tab plays audio.
+    try std.testing.expect(send(survivor.web, "_isPlayingAudio", bool, .{}));
+    const deferred_until = model.now() + gpu_process.check_delay + 1.5;
+    while (model.now() < deferred_until) pump();
+    try std.testing.expect(send(survivor.web, "_isPlayingAudio", bool, .{}));
+    try std.testing.expectEqual(before, gpu_process.gpuProcess(survivor.web).?);
+    // Once playback stops, a recheck recycles without another tab closing.
+    o.release(try testJavaScript(survivor.web, "video.pause(); true"));
+    const recycled_by = model.now() + 10;
+    while (model.now() < recycled_by) {
+        if (gpu_process.gpuProcess(survivor.web)) |pid| if (pid != before) break;
+        pump();
+    }
+    const after = gpu_process.gpuProcess(survivor.web) orelse return error.NoGPUProcess;
+    try std.testing.expect(after != before);
+    const alive = try testJavaScript(survivor.web, "'alive'");
+    defer o.release(alive);
+    try std.testing.expectEqualStrings("alive", o.text(alive));
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn broder_test_context_menu(Id, Id, Id, bool) Id;
+
+fn testAudioIndicator(tab: *Tab, playing: bool) !void {
+    const deadline = model.now() + 8;
+    while ((tab.cell.?.contents.playing_audio != playing or send(tab.web, "_isPlayingAudio", bool, .{}) != playing) and model.now() < deadline) pump();
+    try std.testing.expectEqual(playing, send(tab.web, "_isPlayingAudio", bool, .{}));
+    try std.testing.expectEqual(playing, tab.cell.?.contents.playing_audio);
+    try std.testing.expectEqual(!playing, send(ui.native.id(tab.cell.?.contents.audio), "isHidden", bool, .{}));
+    try std.testing.expectEqualStrings(if (playing) "Playing audio" else "", o.text(send(ui.native.id(tab.cell.?.button), "accessibilityValue", Id, .{})));
+}
+
+test "tab audio indicator follows real playback in background and moved tabs" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer closeWindow(w);
+        try std.testing.expect(!w.selected().?.cell.?.contents.playing_audio);
+        const probe = try testPlayingVideo(w, port);
+        defer o.release(probe);
+        const tab = w.selected().?;
+        try testAudioIndicator(tab, true);
+        const cell = &tab.cell.?;
+        for ([_]f64{ 234, 90, 56, 50, 24, 8 }) |width| {
+            cell.layout(.{ .count = 1, .width = width, .gap = 0 }, false);
+            const audio = cell.contents.audio.frame();
+            const glyph = cell.contents.glyph.frame();
+            const close = cell.close.view().frame();
+            try std.testing.expect(audio.origin.x >= glyph.origin.x + glyph.size.width);
+            try std.testing.expect(audio.origin.x >= close.origin.x + close.size.width);
+            try std.testing.expect(audio.origin.x + audio.size.width <= width);
+            // The speaker is decoration: clicking its slot still selects the tab,
+            // and hovering the close slot must not hide it.
+            const root = ui.native.id(cell.root);
+            const frame = cell.root.frame();
+            const hit = send(root, "hitTest:", Id, .{o.Point{ .x = frame.origin.x + audio.origin.x + audio.size.width / 2, .y = frame.origin.y + 15 }});
+            try std.testing.expect(hit == ui.native.id(cell.button));
+            try std.testing.expect(!send(ui.native.id(cell.contents.audio), "isHidden", bool, .{}));
+            send(root, "mouseExited:", void, .{@as(Id, null)});
+            if (width >= 90) {
+                const title = cell.contents.title.view().frame();
+                try std.testing.expect(title.origin.x + title.size.width < audio.origin.x);
+            }
+        }
+        w.layoutTabs();
+        if (getenv("BRODER_SNAPSHOT")) |path| {
+            var buffer: [1024]u8 = undefined;
+            try snapshotRegion(w.root, o.rect(0, 0, native_ui.bounds(w.root).size.width, 50), try std.fmt.bufPrint(&buffer, "{s}.{s}-audio.png", .{ std.mem.span(path), @tagName(mode) }));
+        }
+        _ = try w.store.add(.web, a.url("about:blank#silent"), true);
+        try w.sync();
+        try std.testing.expect(!w.selected().?.cell.?.contents.playing_audio);
+        try testAudioIndicator(tab, true);
+        // No explicit render/sync calls: each transition must arrive through KVO.
+        for ([_]struct { script: []const u8, playing: bool }{
+            .{ .script = "video.pause(); true", .playing = false },
+            .{ .script = "video.play(); true", .playing = true },
+            .{ .script = "video.muted=true; true", .playing = false },
+            .{ .script = "video.muted=false; true", .playing = true },
+            .{ .script = "video.volume=0; true", .playing = false },
+            // WebKit can suspend silent video in an unordered/background view.
+            .{ .script = "video.pause(); video.volume=0.01; video.play(); true", .playing = true },
+            .{ .script = "video.loop=false; video.currentTime=video.duration-0.1; true", .playing = false },
+            .{ .script = "video.loop=true; video.currentTime=0; video.play(); true", .playing = true },
+        }) |transition| {
+            errdefer {
+                const state = testJavaScript(tab.web, "JSON.stringify({paused:video.paused,muted:video.muted,time:video.currentTime,ended:video.ended,error:window.playbackError})") catch null;
+                defer o.release(state);
+                std.debug.print("Audio transition failed ({s}): {s}; state={s}\n", .{ @tagName(mode), transition.script, o.text(state) });
+            }
+            o.release(try testJavaScript(tab.web, transition.script));
+            try testAudioIndicator(tab, transition.playing);
+        }
+        try moveTab(w, 0);
+        const moved = forWeb(tab.web).?.window;
+        defer closeWindow(moved);
+        try std.testing.expect(moved != w and moved.mode == mode);
+        try testAudioIndicator(tab, true);
+        o.release(try testJavaScript(tab.web, "video.pause(); true"));
+        try testAudioIndicator(tab, false);
+        // Web Audio has no <audio>/<video> play event; the native state must
+        // still identify it, including when the context belongs to a subframe.
+        o.release(try testJavaScript(tab.web,
+            \\window.frame=document.createElement('iframe'); document.body.append(frame);
+            \\window.audioContext=new frame.contentWindow.AudioContext();
+            \\window.osc=audioContext.createOscillator(); window.gain=audioContext.createGain();
+            \\gain.gain.value=0.001; osc.connect(gain).connect(audioContext.destination);
+            \\osc.start(); audioContext.resume(); true
+        ));
+        try testAudioIndicator(tab, true);
+        try load(moved, tab, a.url("about:blank#navigated"));
+        try waitForPath(tab.web, "");
+        try std.testing.expectEqualStrings("about:blank#navigated", a.absolute(send(tab.web, "URL", Id, .{})));
+        try testAudioIndicator(tab, false);
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn broder_test_context_media_menu(Id, Id, Id, Id, Id, isize, bool) Id;
+extern "c" fn broder_test_clipboard_install(bool) void;
+extern "c" fn broder_test_inspector_guard_ready() bool;
+extern "c" fn broder_test_inspector_presentation_attempted() bool;
+
+fn testWaitScript(web: Id, expression: []const u8) !void {
+    const deadline = model.now() + 10;
+    while (model.now() < deadline) {
+        const result = testJavaScript(web, expression) catch {
+            pump();
+            continue;
+        };
+        defer o.release(result);
+        if (send(result, "boolValue", bool, .{})) return;
+        pump();
+    }
+    std.debug.print("Internal page timed out: {s}\n", .{expression});
+    return error.InternalPageTimeout;
+}
+fn testInternalRequest(web: Id, method: []const u8, params: []const u8) !Id {
+    try testWaitScript(web, "typeof window.__broderDocument === 'string' && typeof window.__broderChanged === 'function'");
+    // Test inputs here are source-controlled JSON or decimal visit IDs.
+    var buffer: [4096]u8 = undefined;
+    const script = try std.fmt.bufPrint(&buffer, "window.testReply=null;webkit.messageHandlers.broder.postMessage({{version:1,id:'native-test',document:window.__broderDocument,method:'{s}',params:{s}}}).then(r=>window.testReply=r,e=>window.testReply={{error:{{message:String(e)}}}});true", .{ method, params });
+    o.release(try testJavaScript(web, script));
+    try testWaitScript(web, "window.testReply !== null");
+    const reply = try testJavaScript(web, "window.testReply");
+    defer o.release(reply);
+    if (j.get(reply, "error") != null) {
+        std.debug.print("Internal request {s}: {s}\n", .{ method, o.text(send(j.get(reply, "error"), "description", Id, .{})) });
+        return error.InternalRequestFailed;
+    }
+    return o.retain(j.get(reply, "result"));
+}
+fn testOpenHistory(w: *Window, visit: i64) !void {
+    try perform(w, .history);
+    var buffer: [64]u8 = undefined;
+    o.release(try testInternalRequest(w.web(), "history.open", try std.fmt.bufPrint(&buffer, "{{\"id\":\"{d}\"}}", .{visit})));
+}
+
+test "page controls relinquish focus for tab switches and the command palette" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    const tab = w.selected().?;
+    w.ensureWebView(tab);
+    w.dismissPalette();
+    const web = tab.web;
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Transient controls</title>" ++
+        "<select id=select><option>Original</option><option>Other</option></select>" ++
+        "<input id=input list=choices value=Original><datalist id=choices><option value=Original><option value=Other></datalist>" ++
+        "<iframe sandbox=allow-scripts srcdoc=\"<input id=child list=choices value=Original><datalist id=choices><option value=Original></datalist><script>onmessage=()=>{child.focus();parent.postMessage('focused','*')};child.onblur=()=>parent.postMessage('blurred','*')</script>\"></iframe>" ++
+        "<script>window.events=[];addEventListener('message',e=>events.push(e.data));</script>"), a.url("https://controls.broder.test/") });
+    try testWaitScript(web, "document.title === 'Transient controls' && document.readyState === 'complete'");
+    try w.sync();
+    for ([_][]const u8{ "select", "input" }) |id| {
+        var buffer: [512]u8 = undefined;
+        const focus = try std.fmt.bufPrint(&buffer, "document.getElementById('{s}').focus(); document.activeElement.id === '{s}'", .{ id, id });
+        const focused = try testJavaScript(web, focus);
+        defer o.release(focused);
+        try std.testing.expect(send(focused, "boolValue", bool, .{}));
+        try w.presentPalette(false);
+        try testWaitScript(web, "document.activeElement === document.body");
+        try std.testing.expect(w.input != null and w.overlay != null);
+        try std.testing.expect(send(w.native, "firstResponder", Id, .{}) != web);
+        w.dismissPalette();
+
+        o.release(try testJavaScript(web, focus));
+        const other = try w.store.add(.web, null, true);
+        try w.sync();
+        try testWaitScript(web, "document.activeElement === document.body");
+        try std.testing.expect(send(web, "isHidden", bool, .{}));
+        try w.store.select(tab.id);
+        try w.store.close(other);
+        try w.sync();
+        try std.testing.expect(w.web() == web);
+        try testWaitScript(web, "select.value === 'Original' && input.value === 'Original'");
+    }
+    // An opaque-origin frame cannot be reached through the main document's JS.
+    o.release(try testJavaScript(web, "document.querySelector('iframe').contentWindow.postMessage('focus','*'); true"));
+    try testWaitScript(web, "events.includes('focused')");
+    try w.presentPalette(false);
+    try testWaitScript(web, "events.includes('blurred')");
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "page focus after loading keeps the command palette focused" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    const tab = w.selected().?;
+    const pages = [_][]const u8{
+        // Autofocus processed once the document finishes parsing.
+        "<!doctype html><title>Loaded</title><input id=field autofocus>",
+        // A script focusing a field after the load event.
+        "<!doctype html><title>Loaded</title><input id=field><script>addEventListener('load',()=>setTimeout(()=>field.focus(),200))</script>",
+        // window.focus() before focusing the field, as some sign-in pages do.
+        "<!doctype html><title>Loaded</title><input id=field><script>addEventListener('load',()=>setTimeout(()=>{window.focus();field.focus()},200))</script>",
+    };
+    const focused = "document.readyState === 'complete' && document.activeElement && document.activeElement.id === 'field'";
+    for (pages) |page| for ([_]bool{ true, false }) |new_tab| {
+        w.ensureWebView(tab);
+        const web = tab.web;
+        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(page), a.url("https://focus.broder.test/") });
+        try w.sync();
+        _ = send(w.native, "makeFirstResponder:", bool, .{web});
+        // Use the real shortcuts while the page is still loading: Command-T
+        // hides this tab behind a new one, Command-K covers the visible page.
+        try std.testing.expect(try testShortcut(w, if (new_tab) "t" else "k", command, if (new_tab) 17 else 40));
+        try std.testing.expect(w.input != null and w.palette_embedded == new_tab);
+        const editor = send(w.input, "currentEditor", Id, .{});
+        try std.testing.expect(editor != null and send(w.native, "firstResponder", Id, .{}) == editor);
+        try testWaitScript(web, focused);
+        const deadline = model.now() + 0.5;
+        while (model.now() < deadline) pump();
+        try std.testing.expect(send(w.native, "firstResponder", Id, .{}) == editor);
+        try std.testing.expect(send(w.input, "currentEditor", Id, .{}) == editor);
+        if (new_tab) {
+            try w.store.close(try w.store.selected());
+            try w.store.select(tab.id);
+            try w.sync();
+        } else w.dismissPalette();
+        // Returning to the page gives its focused field the keyboard again.
+        try std.testing.expect(w.input == null and w.web() == web);
+        try std.testing.expect(send(w.native, "firstResponder", Id, .{}) == web);
+        try testWaitScript(web, focused);
+    };
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+fn testJavaScript(web: Id, script: []const u8) !Id {
+    var evaluation = Evaluation{};
+    broder_evaluate(web, str(script), &evaluation, evaluated);
+    const deadline = model.now() + 8;
+    while (!evaluation.done and model.now() < deadline) pump();
+    try std.testing.expect(evaluation.done and !evaluation.failed);
+    return evaluation.result;
+}
+
+extern "c" fn broder_test_key_fallback_install(Id) void;
+extern "c" fn broder_test_key_fallback_count() usize;
+extern "c" fn broder_test_key_fallback_remove() void;
+extern "c" fn broder_test_key_up(Id, [*:0]const u8, usize, u16) bool;
+
+test "recently closed windows share the reopen shortcut and appear in menu and palette" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    const extra = try makeWindow(null, null);
+    _ = try extra.store.add(.web, a.url("about:blank#second"), true);
+    try extra.sync();
+    const selected = o.retain(try extra.store.selected());
+    defer o.release(selected);
+    send(extra.native, "performClose:", void, .{@as(Id, null)});
+    try std.testing.expect(extra.closed);
+    const file = send(send(send(app.application, "mainMenu", Id, .{}), "itemWithTitle:", Id, .{str("File")}), "submenu", Id, .{});
+    const shared = send(file, "itemWithTitle:", Id, .{str("Reopen Last Closed")});
+    try std.testing.expect(shared != null);
+    try std.testing.expectEqualStrings("t", o.text(send(shared, "keyEquivalent", Id, .{})));
+    try std.testing.expectEqual(command | shift, send(shared, "keyEquivalentModifierMask", usize, .{}));
+    try std.testing.expect(send(file, "itemWithTitle:", Id, .{str("Reopen Closed Tab")}) != null);
+    try std.testing.expect(send(file, "itemWithTitle:", Id, .{str("Reopen Closed Window")}) != null);
+    const recently_closed_tab = try w.store.add(.web, a.url("about:blank#recent"), true);
+    try w.store.close(recently_closed_tab);
+    try w.sync();
+    try std.testing.expect(try testShortcut(w, "T", command | shift, 17));
+    try std.testing.expectEqualStrings("about:blank#recent", o.text(try w.store.db.string("SELECT url FROM tabs WHERE id=?", &.{value(try w.store.selected())})));
+    try std.testing.expect(try testShortcut(w, "T", command | shift, 17));
+    const restored = app.windows.items[app.windows.items.len - 1];
+    try std.testing.expect(restored != extra and !restored.closed);
+    try std.testing.expectEqual(@as(usize, 2), restored.tabs.items.len);
+    try std.testing.expect(eq(selected, try restored.store.selected()));
+    send(restored.native, "performClose:", void, .{@as(Id, null)});
+    try w.presentPalette(false);
+    inline for (.{ .{ "Reopen Last Closed", "reopen" }, .{ "Reopen Closed Tab", "reopenTab" }, .{ "Reopen Closed Window", "reopenWindow" } }) |entry| {
+        ui.native.textField(w.input).setText(entry[0]);
+        try w.search();
+        var present = false;
+        for (w.results.items) |result| if (eqText(result.action, entry[1])) {
+            present = true;
+            break;
+        };
+        try std.testing.expect(present);
+    }
+    ui.native.textField(w.input).setText("Reopen Closed Window");
+    try w.search();
+    var found = false;
+    for (w.results.items, 0..) |result, i| if (eqText(result.action, "reopenWindow")) {
+        w.selection = i;
+        found = true;
+        break;
+    };
+    try std.testing.expect(found);
+    try w.activateResult(0);
+    const restored_regular = app.windows.items[app.windows.items.len - 1];
+    try std.testing.expectEqual(@as(usize, 2), restored_regular.tabs.items.len);
+    const private = try makeWindowMode(null, null, true, .private, null);
+    const private_child = try private.childWindow(null, true);
+    send(private_child.native, "performClose:", void, .{@as(Id, null)});
+    try perform(private, .reopen_window);
+    const restored_private = app.windows.items[app.windows.items.len - 1];
+    try std.testing.expectEqual(Window.Mode.private, restored_private.mode);
+    try std.testing.expect(restored_private.store.db.handle == private.store.db.handle);
+    send(restored_private.native, "performClose:", void, .{@as(Id, null)});
+    send(private.native, "performClose:", void, .{@as(Id, null)});
+    send(restored_regular.native, "performClose:", void, .{@as(Id, null)});
+    send(w.native, "performClose:", void, .{@as(Id, null)});
+    try std.testing.expect(active() == null);
+    actionCallback(app.delegate, o.sel("action:"), shared);
+    try std.testing.expect(active() != null);
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "WebKit unhandled gallery keys are silent and editing still works" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, a.url("about:blank"));
+    w.dismissPalette();
+    const web = w.web();
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(@embedFile("fixtures/keyboard.html")), a.url("https://keyboard.broder.test/") });
+    const deadline = model.now() + 8;
+    while ((!eqText(send(web, "title", Id, .{}), "Keyboard fixture") or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings("Keyboard fixture", o.text(send(web, "title", Id, .{})));
+    try std.testing.expect(send(w.native, "makeFirstResponder:", bool, .{web}));
+    broder_test_key_fallback_install(w.native);
+    defer broder_test_key_fallback_remove();
+    // Prove the probe observes the native path that would normally beep.
+    const event = broder_test_key_event(w.native, "\u{f703}", 0, 124);
+    defer o.release(event);
+    _ = send(w.native, "makeFirstResponder:", bool, .{w.native});
+    send(w.native, "keyDown:", void, .{event});
+    try std.testing.expectEqual(@as(usize, 1), broder_test_key_fallback_count());
+    try std.testing.expect(send(w.native, "makeFirstResponder:", bool, .{web}));
+    o.release(try testJavaScript(web, "gallery.focus(); true"));
+    try std.testing.expect(broder_test_key(w.native, "\u{f703}", 0, 124));
+    o.release(try testJavaScript(web, "String(downs)"));
+    try std.testing.expect(broder_test_key_up(w.native, "\u{f703}", 0, 124));
+    const result = try testJavaScript(web, "JSON.stringify([downs, ups, slide, canceled])");
+    defer o.release(result);
+    try std.testing.expectEqualStrings("[1,1,1,false]", o.text(result));
+    try std.testing.expectEqual(@as(usize, 1), broder_test_key_fallback_count());
+    // Also exercise the final native fallback directly, independent of whether
+    // NSApplication resends keyboard events to a hidden window on this OS.
+    send(w.native, "keyDown:", void, .{event});
+    try std.testing.expectEqual(@as(usize, 1), broder_test_key_fallback_count());
+
+    try std.testing.expect(broder_test_key(w.native, "\u{f702}", 0, 123));
+    o.release(try testJavaScript(web, "String(downs)"));
+    try std.testing.expect(broder_test_key_up(w.native, "\u{f702}", 0, 123));
+    const left = try testJavaScript(web, "JSON.stringify([downs, ups, slide, canceled])");
+    defer o.release(left);
+    try std.testing.expectEqualStrings("[2,2,0,false]", o.text(left));
+    o.release(try testJavaScript(web, "cancelDown = true; true"));
+    try std.testing.expect(broder_test_key(w.native, "\u{f703}", 0, 124));
+    const canceled = try testJavaScript(web, "String(canceled)");
+    defer o.release(canceled);
+    try std.testing.expectEqualStrings("true", o.text(canceled));
+
+    for ([_][]const u8{ "input", "editor" }) |element| {
+        var script: [256]u8 = undefined;
+        o.release(try testJavaScript(web, try std.fmt.bufPrint(&script, "cancelDown = false; document.getElementById('{s}').focus(); true", .{element})));
+        try std.testing.expect(broder_test_key(w.native, "a", 0, 0));
+        try expectKeyboardText(web, element, "a");
+        try std.testing.expect(broder_test_key(w.native, "b", 0, 11));
+        try expectKeyboardText(web, element, "ab");
+        try std.testing.expect(broder_test_key(w.native, "\u{f702}", 0, 123));
+        o.release(try testJavaScript(web, "true"));
+        try std.testing.expect(broder_test_key(w.native, "X", shift, 7));
+        try expectKeyboardText(web, element, "aXb");
+        try std.testing.expect(broder_test_key(w.native, "\u{7f}", 0, 51));
+        try expectKeyboardText(web, element, "ab");
+    }
+    try std.testing.expectEqual(@as(usize, 1), broder_test_key_fallback_count());
+    // The native palette must retain normal text editing and arrow navigation.
+    try std.testing.expect(broder_test_key(w.native, "l", command, 37));
+    try std.testing.expect(w.store.palette);
+    ui.native.textField(w.input).selectAll();
+    try std.testing.expect(broder_test_key(w.native, "z", 0, 6));
+    try std.testing.expectEqualStrings("z", ui.native.textField(w.input).text());
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+fn expectKeyboardText(web: Id, element: []const u8, expected: []const u8) !void {
+    var script: [256]u8 = undefined;
+    const result = try testJavaScript(web, try std.fmt.bufPrint(&script, "document.getElementById('{s}').{s}", .{ element, if (std.mem.eql(u8, element, "input")) "value" else "textContent" }));
+    defer o.release(result);
+    try std.testing.expectEqualStrings(expected, o.text(result));
+}
+
+extern "c" fn broder_test_send_scroll(Id, Id) void;
+extern "c" fn broder_test_scroll_event(Id, f64, f64, f64, bool, usize) Id;
+extern "c" fn broder_test_trackpad_event(Id, f64, f64, f64, usize, i64, i64) Id;
+extern "c" fn broder_test_magnify(Id, f64, f64, f64, usize) void;
+extern "c" fn broder_test_web_anchor_distance(Id, f64, f64) f64;
+fn testScroll(w: *Window, reference: Id, point: o.Point, delta: f64, precise: bool, modifiers: usize) !void {
+    const event = broder_test_scroll_event(reference, point.x, point.y, delta, precise, modifiers);
+    defer o.release(event);
+    try std.testing.expectEqual(@as(usize, 22), send(event, "type", usize, .{}));
+    try std.testing.expectEqual(precise, send(event, "hasPreciseScrollingDeltas", bool, .{}));
+    const location = send(reference, "convertPoint:fromView:", o.Point, .{ send(event, "locationInWindow", o.Point, .{}), @as(Id, null) });
+    try std.testing.expectApproxEqAbs(point.x, location.x, 0.01);
+    try std.testing.expectApproxEqAbs(point.y, location.y, 0.01);
+    broder_test_send_scroll(w.native, event);
+}
+fn expectMagnification(web: Id, expected: f64) !void {
+    const deadline = model.now() + 3;
+    while (@abs(send(web, "magnification", f64, .{}) - expected) > 0.000001 and model.now() < deadline) pump();
+    try std.testing.expectApproxEqAbs(expected, send(web, "magnification", f64, .{}), 0.000001);
+}
+
+fn expectZoomAnchor(web: Id) !void {
+    const deadline = model.now() + 3;
+    var distance: f64 = std.math.inf(f64);
+    while (model.now() < deadline) {
+        distance = broder_test_web_anchor_distance(web, 300, 250);
+        if (distance < 2) return;
+        pump();
+    }
+    try std.testing.expectApproxEqAbs(@as(f64, 0), distance, 2);
+}
+
+fn expectZoomEventCount(web: Id, expression: []const u8, expected: isize) !void {
+    const deadline = model.now() + 3;
+    var count: isize = 0;
+    while (model.now() < deadline) {
+        const result = try testJavaScript(web, expression);
+        count = send(result, "integerValue", isize, .{});
+        o.release(result);
+        if (count >= expected) break;
+        pump();
+    }
+    try std.testing.expectEqual(expected, count);
+}
+
+fn loadZoomInput(w: *Window, claimed: bool) !Id {
+    w.dismissPalette();
+    const web = w.web();
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(@embedFile("fixtures/zoom-input.html")), a.url("https://zoom.broder.test/input") });
+    const deadline = model.now() + 8;
+    while ((!eqText(send(web, "title", Id, .{}), "Zoom input regression") or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings("Zoom input regression", o.text(send(web, "title", Id, .{})));
+    try std.testing.expect(send(w.native, "makeFirstResponder:", bool, .{web}));
+    o.release(try testJavaScript(web, if (claimed) "claimZoom=true;scrollTo(600,700);true" else "scrollTo(600,700);true"));
+    try expectZoomAnchor(web);
+    // Wait for WebKit to publish the page's wheel-event regions.
+    const input_ready = model.now() + 0.5;
+    while (model.now() < input_ready) pump();
+    return web;
+}
+
+fn expectZoomNumber(web: Id, expression: []const u8, expected: f64) !void {
+    const result = try testJavaScript(web, expression);
+    defer o.release(result);
+    try std.testing.expectApproxEqAbs(expected, send(result, "doubleValue", f64, .{}), 0.00001);
+}
+
+fn expectPageZoom(web: Id, expected: f64) !void {
+    const deadline = model.now() + 3;
+    while (@abs(send(web, "pageZoom", f64, .{}) - expected) > 0.000001 and model.now() < deadline) pump();
+    try std.testing.expectApproxEqAbs(expected, send(web, "pageZoom", f64, .{}), 0.000001);
+}
+
+test "zoom input keyboard page cancellation and browser fallback" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        for ([_]bool{ false, true }) |claimed| {
+            const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+            defer if (!w.closed) closeWindow(w);
+            try w.store.db.exec("DELETE FROM site_zoom");
+            const web = try loadZoomInput(w, claimed);
+            // One native key-down/up pair per shortcut. Any retry must come
+            // from WebKit itself via NSApp, never from the test.
+            inline for (.{
+                .{ "=", @as(u16, 24), command, @as(f64, 1.1) },
+                .{ "+", @as(u16, 24), command | shift, @as(f64, 1.2) },
+                .{ "-", @as(u16, 27), command, @as(f64, 1.1) },
+                .{ "0", @as(u16, 29), command, @as(f64, 1) },
+            }, 0..) |key, index| {
+                try std.testing.expect(broder_test_key(w.native, key[0], key[2], key[1]));
+                try std.testing.expect(broder_test_key_up(w.native, key[0], key[2], key[1]));
+                try expectZoomEventCount(web, "keys.length", index + 1);
+                try expectPageZoom(web, if (claimed) 1 else key[3]);
+                try expectZoomNumber(web, "appZoom", if (claimed) key[3] else 1);
+            }
+            const settled = model.now() + 0.3;
+            while (model.now() < settled) pump();
+            try expectZoomEventCount(web, "keys.length", 4);
+            try expectZoomNumber(web, "keys.filter(e=>e[2] && e[1]===claimZoom).length", 4);
+            try std.testing.expectEqual(@as(i64, if (claimed) 0 else 1), try w.store.db.scalar("SELECT count(*) FROM site_zoom", &.{}));
+            try std.testing.expect(broder_test_desktop_isolated());
+        }
+    }
+}
+
+test "zoom input local HTML shortcuts use document zoom without site settings" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const files = try TestFiles.init();
+    defer files.deinit();
+    const url = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("Local zoom # 100%.html")});
+    try std.testing.expect(send(str(@embedFile("fixtures/zoom-input.html")), "writeToURL:atomically:encoding:error:", bool, .{ url, true, @as(usize, 4), @as(Id, null) }));
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, url, true, mode, null);
+        defer closeWindow(w);
+        const source = w.selected().?;
+        const web = source.web;
+        try testWaitScript(web, "document.title === 'Zoom input regression' && document.readyState === 'complete'");
+        try std.testing.expect(send(send(web, "URL", Id, .{}), "isFileURL", bool, .{}));
+        try std.testing.expect(send(w.native, "makeFirstResponder:", bool, .{web}));
+        for ([_]bool{ false, true }) |claimed| {
+            o.release(try testJavaScript(web, if (claimed) "keys=[];claimZoom=true;true" else "keys=[];claimZoom=false;true"));
+            inline for (.{
+                .{ "=", @as(u16, 24), command, @as(f64, 1.1) },
+                .{ "+", @as(u16, 24), command | shift, @as(f64, 1.2) },
+                .{ "-", @as(u16, 27), command, @as(f64, 1.1) },
+                .{ "0", @as(u16, 29), command, @as(f64, 1) },
+            }, 0..) |key, index| {
+                try std.testing.expect(broder_test_key(w.native, key[0], key[2], key[1]));
+                try std.testing.expect(broder_test_key_up(w.native, key[0], key[2], key[1]));
+                try expectZoomEventCount(web, "keys.length", index + 1);
+                try expectPageZoom(web, if (claimed) 1 else key[3]);
+                try expectZoomNumber(web, "appZoom", if (claimed) key[3] else 1);
+            }
+        }
+        try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM site_zoom", &.{}));
+        try std.testing.expectEqual(@as(f64, 1), try model.zoom(w.store.db, null));
+        o.release(try testJavaScript(web, "claimZoom=false;true"));
+        try testUnhandledZoomShortcut(w, "=", 24);
+        const other_id = try w.store.add(.web, url, true);
+        try w.sync();
+        const other_web = w.web();
+        try testWaitScript(other_web, "document.title === 'Zoom input regression' && document.readyState === 'complete'");
+        try expectPageZoom(other_web, 1);
+        try std.testing.expect(send(w.native, "makeFirstResponder:", bool, .{other_web}));
+        try testUnhandledZoomShortcut(w, "-", 27);
+        try expectPageZoom(web, 1.1);
+        _ = try w.store.add(.web, a.url("about:blank"), true);
+        try w.sync();
+        _ = try loadZoomInput(w, false);
+        try testUnhandledZoomShortcut(w, "=", 24);
+        try expectPageZoom(web, 1.1);
+        try expectPageZoom(other_web, 0.9);
+        try w.store.select(other_id);
+        try w.sync();
+        try perform(w, .zoom_reset);
+        try expectPageZoom(other_web, 1);
+        try expectPageZoom(web, 1.1);
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+fn sendZoomInput(w: *Window, web: Id, point: o.Point, source: usize, direction: f64) !void {
+    switch (source) {
+        0 => try testScroll(w, web, point, 2 * direction, false, command),
+        1 => {
+            // CoreGraphics scroll phases, including a zero-delta end.
+            for ([_]i64{ 1, 2, 2, 2, 4 }) |phase| {
+                const event = broder_test_trackpad_event(web, point.x, point.y, if (phase == 4) 0 else 10 * direction, command, phase, 0);
+                broder_test_send_scroll(w.native, event);
+                o.release(event);
+            }
+        },
+        2 => {
+            // Mac Mouse Fix delivers a native pinch, not a wheel. Send the
+            // entire burst without pumping between begin/change/end.
+            broder_test_magnify(web, point.x, point.y, 0, 1);
+            broder_test_magnify(web, point.x, point.y, @exp(0.2 * direction) - 1, 4);
+            broder_test_magnify(web, -20, -20, 0, 8);
+        },
+        else => unreachable,
+    }
+}
+
+test "zoom input raw wheels and remapped pinches share page and browser handling" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        for ([_]bool{ false, true }) |claimed| {
+            // Each input source starts with the same scrollable document and
+            // handlers. There is no dependency on an installed mouse utility.
+            for (0..3) |source| {
+                const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+                defer if (!w.closed) closeWindow(w);
+                const web = try loadZoomInput(w, claimed);
+                const point = o.Point{ .x = 300, .y = 250 };
+                try sendZoomInput(w, web, point, source, 1);
+                const settled = model.now() + 0.7;
+                while (model.now() < settled) pump();
+                try expectMagnification(web, if (claimed) 1 else @exp(@as(f64, 0.2)));
+                try expectPageZoom(web, 1);
+                try expectZoomNumber(web, "appZoom", if (claimed) @exp(@as(f64, 0.2)) else 1);
+                try expectZoomNumber(web, "wheels.length", 0);
+                if (claimed) {
+                    try expectZoomNumber(web, "scrollY", 700);
+                    try expectZoomNumber(web, "gestures.filter(e=>e[0]==='gestureend' && e[2]).length", 1);
+                    try expectZoomNumber(web, "gestures.filter(e=>!e[2] || (e[0]!=='gestureend' && !e[1])).length", 0);
+                } else try expectZoomAnchor(web);
+                try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM site_zoom", &.{}));
+                try std.testing.expect(!broder_web_zoom_is_pinching(web));
+                // Reverse the same input after commit; both directions must
+                // work without carrying gesture state across bursts.
+                try sendZoomInput(w, web, point, source, -1);
+                const reverse_settled = model.now() + 0.7;
+                while (model.now() < reverse_settled) pump();
+                try expectMagnification(web, 1);
+                try expectZoomNumber(web, "appZoom", 1);
+                // A nested scroller must not consume Command-wheel either.
+                o.release(try testJavaScript(web, "nested.scrollTop=400;true"));
+                try sendZoomInput(w, web, .{ .x = 80, .y = 80 }, source, 1);
+                const nested_settled = model.now() + 0.7;
+                while (model.now() < nested_settled) pump();
+                try expectMagnification(web, if (claimed) 1 else @exp(@as(f64, 0.2)));
+                try expectZoomNumber(web, "nested.scrollTop", 400);
+                // Ordinary wheel input must still scroll and never zoom.
+                const before = try testJavaScript(web, "scrollY");
+                const scroll_before = send(before, "doubleValue", f64, .{});
+                o.release(before);
+                try testScroll(w, web, point, -2, false, 0);
+                try expectZoomEventCount(web, "wheels.length", 1);
+                const scroll_settled = model.now() + 0.5;
+                while (model.now() < scroll_settled) pump();
+                const after = try testJavaScript(web, "scrollY");
+                defer o.release(after);
+                try std.testing.expect(send(after, "doubleValue", f64, .{}) > scroll_before);
+                try expectMagnification(web, if (claimed) 1 else @exp(@as(f64, 0.2)));
+                try std.testing.expect(broder_test_desktop_isolated());
+            }
+        }
+    }
+}
+
+test "WebKit canvas wheel and remapped pinch zoom belong to the page" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer if (!w.closed) closeWindow(w);
+        w.dismissPalette();
+        const web = w.web();
+        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(@embedFile("fixtures/canvas-wheel.html")), a.url("https://zoom.broder.test/canvas") });
+        const deadline = model.now() + 8;
+        while ((!eqText(send(web, "title", Id, .{}), "Canvas wheel fixture") or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+        try std.testing.expectEqualStrings("Canvas wheel fixture", o.text(send(web, "title", Id, .{})));
+        const wheel_ready = model.now() + 0.5;
+        while (model.now() < wheel_ready) pump();
+        try testScroll(w, web, .{ .x = 300, .y = 250 }, 2, false, command);
+        try expectZoomEventCount(web, "gestureEvents.length", 3);
+        try expectZoomNumber(web, "canvasZoom", @exp(@as(f64, 0.2)));
+        try expectZoomEventCount(web, "wheelEvents.length", 0);
+        try expectMagnification(web, 1);
+        o.release(try testJavaScript(web, "gestureEvents=[];true"));
+        // Mac Mouse Fix's Command-wheel mapping arrives as native magnify
+        // events. Figma's Safari path cancels DOM gestures at document level.
+        // A wheel-only fixture never exercises this route.
+        o.release(try testJavaScript(web, "canvasZoom=1;true"));
+        broder_test_magnify(web, 300, 250, 0, 1);
+        try std.testing.expect(broder_web_zoom_is_pinching(web));
+        try expectZoomEventCount(web, "gestureEvents.length", 1);
+        broder_test_magnify(web, 300, 250, 0.2, 4);
+        try expectZoomEventCount(web, "gestureEvents.length", 2);
+        broder_test_magnify(web, -20, -20, 0, 8);
+        try std.testing.expect(!broder_web_zoom_is_pinching(web));
+        try expectZoomEventCount(web, "gestureEvents.length", 3);
+        const gesture_settled = model.now() + 0.5;
+        while (model.now() < gesture_settled) pump();
+        const gestures = try testJavaScript(web, "JSON.stringify(gestureEvents)");
+        defer o.release(gestures);
+        try std.testing.expectEqualStrings("[[\"gesturestart\",1,\"canvas\",true,true],[\"gesturechange\",1.2,\"canvas\",true,true],[\"gestureend\",1.2,\"canvas\",false,true]]", o.text(gestures));
+        const canvas_zoom = try testJavaScript(web, "canvasZoom");
+        defer o.release(canvas_zoom);
+        try std.testing.expectApproxEqAbs(@as(f64, 1.2), send(canvas_zoom, "doubleValue", f64, .{}), 0.000001);
+        try expectMagnification(web, 1);
+        try std.testing.expectEqual(@as(f64, 1), send(web, "pageZoom", f64, .{}));
+        const viewport_scale = try testJavaScript(web, "visualViewport.scale");
+        defer o.release(viewport_scale);
+        try std.testing.expectEqual(@as(f64, 1), send(viewport_scale, "doubleValue", f64, .{}));
+        try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM site_zoom", &.{}));
+        // Cancelling an in-progress page gesture must release native routing.
+        broder_test_magnify(web, 300, 250, 0, 1);
+        try expectZoomEventCount(web, "gestureEvents.length", 4);
+        broder_web_zoom_cancel(web);
+        try expectZoomEventCount(web, "gestureEvents.length", 5);
+        try std.testing.expect(!broder_web_zoom_is_pinching(web));
+        // Switching from raw wheel to a remapped pinch closes the first
+        // stream before starting the next, even during asynchronous setup.
+        try testScroll(w, web, .{ .x = 300, .y = 250 }, 2, true, command);
+        broder_test_magnify(web, 300, 250, 0, 1);
+        broder_test_magnify(web, 300, 250, 0.2, 4);
+        broder_test_magnify(web, 300, 250, 0, 8);
+        try expectZoomEventCount(web, "gestureEvents.length", 11);
+        const queued_gestures = try testJavaScript(web, "JSON.stringify(gestureEvents.slice(-3))");
+        defer o.release(queued_gestures);
+        try std.testing.expectEqualStrings("[[\"gesturestart\",1,\"canvas\",true,true],[\"gesturechange\",1.2,\"canvas\",true,true],[\"gestureend\",1.2,\"canvas\",false,true]]", o.text(queued_gestures));
+        try std.testing.expect(broder_test_desktop_isolated());
+    }
+}
+
+test "WebKit cursor anchored wheel zoom and routed pinch gestures" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer if (!w.closed) closeWindow(w);
+        w.dismissPalette();
+        const web = w.web();
+        try std.testing.expect(send(web, "allowsMagnification", bool, .{}));
+        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(@embedFile("fixtures/zoom.html")), a.url("https://zoom.broder.test/page") });
+        const deadline = model.now() + 8;
+        while ((!eqText(send(web, "title", Id, .{}), "Zoom fixture") or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+        try std.testing.expectEqualStrings("Zoom fixture", o.text(send(web, "title", Id, .{})));
+        o.release(try testJavaScript(web, "scrollTo(600,700); true"));
+        try expectZoomAnchor(web);
+        const point = o.Point{ .x = 300, .y = 250 };
+        o.release(try testJavaScript(web, "window.gestures=0;window.pageGesture=e=>{gestures++;e.preventDefault()};addEventListener('gesturestart',pageGesture);addEventListener('gesturechange',pageGesture);true"));
+        try testScroll(w, web, point, 2, false, command);
+        try expectZoomEventCount(web, "gestures", 2);
+        try expectMagnification(web, 1);
+        const gesture_end = model.now() + 0.3;
+        while (model.now() < gesture_end) pump();
+        o.release(try testJavaScript(web, "removeEventListener('gesturestart',pageGesture);removeEventListener('gesturechange',pageGesture);true"));
+        broder_test_magnify(web, point.x, point.y, 0, 1);
+        for (0..20) |_| pump();
+        broder_test_magnify(web, point.x, point.y, 0.2, 4);
+        try expectMagnification(web, 1.2);
+        // The end must reach the original page even after leaving its bounds.
+        broder_test_magnify(web, -20, -20, 0, 8);
+        try std.testing.expect(!broder_web_zoom_is_pinching(web));
+        try expectMagnification(web, 1.2);
+        try expectZoomAnchor(web);
+        try testUnhandledZoomShortcut(w, "0", 29);
+        try expectMagnification(web, 1);
+        try w.store.db.exec("DELETE FROM site_zoom");
+        o.release(try testJavaScript(web, "scrollTo(600,700); true"));
+        // The document remains scrollable. Command-wheel must magnify
+        // about the marker rather than being consumed as a default scroll.
+        try testScroll(w, web, point, 2, false, command);
+        try expectMagnification(web, @exp(@as(f64, 0.2)));
+        try testUnhandledZoomShortcut(w, "0", 29);
+        try expectMagnification(web, 1);
+        try w.store.db.exec("DELETE FROM site_zoom");
+        o.release(try testJavaScript(web, "scrollTo(600,700);true"));
+        try expectZoomAnchor(web);
+
+        // Pixel deltas must produce small continuous changes, including during a
+        // burst that arrives before the web process has finished drawing.
+        for (0..10) |_| try testScroll(w, web, point, 2, true, command);
+        try expectMagnification(web, @exp(@as(f64, 0.1)));
+        // A burst must be visible interactively, before waiting for the idle
+        // commit. The native gesture owns the live scale in the meantime.
+        try expectZoomAnchor(web);
+        try std.testing.expectEqual(@as(f64, 1), send(web, "pageZoom", f64, .{}));
+        try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM site_zoom", &.{}));
+
+        try testScroll(w, web, point, 1000, false, command);
+        try expectMagnification(web, 3);
+        try testScroll(w, web, point, -1000, false, command);
+        try expectMagnification(web, 1);
+        try testScroll(w, web, point, 2, false, command);
+        try expectMagnification(web, @exp(@as(f64, 0.2)));
+        // Window routing must leave the toolbar and palette alone, and ordinary
+        // scrolling must never change the page's magnification.
+        try testScroll(w, w.strip, .{ .x = 10, .y = 20 }, 2, false, command);
+        try testScroll(w, web, point, -2, true, 0);
+        try expectMagnification(web, @exp(@as(f64, 0.2)));
+        try w.presentPalette(false);
+        try testScroll(w, web, point, 2, false, command);
+        try expectMagnification(web, @exp(@as(f64, 0.2)));
+        w.dismissPalette();
+        o.release(try testJavaScript(web, "window.pageZoomKeys=0; window.pageZoomKey=e=>{if(e.metaKey && e.key==='='){pageZoomKeys++;e.preventDefault()}}; addEventListener('keydown',pageZoomKey); true"));
+        try std.testing.expect(try testShortcut(w, "=", command, 24));
+        const key_count = try testJavaScript(web, "pageZoomKeys");
+        defer o.release(key_count);
+        try std.testing.expectEqual(@as(isize, 1), send(key_count, "integerValue", isize, .{}));
+        try std.testing.expectEqual(@as(f64, 1), send(web, "pageZoom", f64, .{}));
+        o.release(try testJavaScript(web, "removeEventListener('keydown',pageZoomKey); true"));
+        try testUnhandledZoomShortcut(w, "=", 24);
+        try std.testing.expectApproxEqAbs(@as(f64, 1.1), send(web, "pageZoom", f64, .{}), 0.000001);
+        try std.testing.expectApproxEqAbs(@as(f64, 1.1), try model.zoom(w.store.db, a.url("https://zoom.broder.test/other")), 0.000001);
+        try testUnhandledZoomShortcut(w, "-", 27);
+        try std.testing.expectEqual(@as(f64, 1), send(web, "pageZoom", f64, .{}));
+        try testUnhandledZoomShortcut(w, "+", 24);
+        try std.testing.expectApproxEqAbs(@as(f64, 1.1), send(web, "pageZoom", f64, .{}), 0.000001);
+        try testUnhandledZoomShortcut(w, "0", 29);
+        try expectMagnification(web, 1);
+        try std.testing.expectEqual(@as(f64, 1), send(web, "pageZoom", f64, .{}));
+        // Reset during setup, then immediately start another burst. Neither
+        // the delayed geometry reply nor the previous commit may undo it.
+        try testScroll(w, web, point, 2, false, command);
+        try testUnhandledZoomShortcut(w, "0", 29);
+        try testScroll(w, web, point, 2, false, command);
+        try expectMagnification(web, @exp(@as(f64, 0.2)));
+        try testUnhandledZoomShortcut(w, "0", 29);
+        try expectMagnification(web, 1);
+        const actual_scale = try testJavaScript(web, "visualViewport.scale");
+        defer o.release(actual_scale);
+        try std.testing.expectApproxEqAbs(@as(f64, 1), send(actual_scale, "doubleValue", f64, .{}), 0.000001);
+        const preferences = send(send(web, "configuration", Id, .{}), "preferences", Id, .{});
+        send(preferences, "setJavaScriptCanOpenWindowsAutomatically:", void, .{true});
+        o.release(try testJavaScript(web, "window.open('about:blank'); true"));
+        try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+        try std.testing.expect(send(w.tabs.items[1].web, "allowsMagnification", bool, .{}));
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "WebKit location and website permission checks" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    try std.testing.expect(broder_test_location_source(true));
+    defer _ = broder_test_location_source(false);
+    // Check the actual registered delegate: a settings-only policy test missed
+    // the absent location callback and left WebKit handling it independently.
+    try std.testing.expect(send(app.delegate, "respondsToSelector:", bool, .{o.sel("webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:")}));
+    try std.testing.expect(send(app.delegate, "respondsToSelector:", bool, .{o.sel("_webView:queryPermission:forOrigin:completionHandler:")}));
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer if (!w.closed) closeWindow(w);
+        w.dismissPalette();
+        const web = o.retain(w.web());
+        defer o.release(web);
+        send(web, "_setWindowOcclusionDetectionEnabled:", void, .{false});
+        const preferences = send(send(web, "configuration", Id, .{}), "preferences", Id, .{});
+        send(preferences, "_setMockCaptureDevicesEnabled:", void, .{true});
+        send(preferences, "_setMockCaptureDevicesPromptEnabled:", void, .{true});
+        send(preferences, "_setGetUserMediaRequiresFocus:", void, .{false});
+        const origin = "https://permissions.broder.test";
+        try testPermissionPage(web);
+        const before = try w.store.db.scalar("SELECT count(*) FROM permission_sites", &.{});
+        for ([_][]const u8{ "geolocation", "camera", "microphone" }) |name| {
+            try testPermissionQuery(web, name, "prompt");
+        }
+        try std.testing.expect(w.dialog == null);
+        try std.testing.expectEqual(before, try w.store.db.scalar("SELECT count(*) FROM permission_sites", &.{}));
+
+        // All request types use the same prompt and save policy. These native
+        // completions deliberately stop before WebKit can start a camera/mic.
+        for ([_]isize{ 0, 1, 2, 3 }) |request_type| {
+            try policies.remove(w.store.db, origin);
+            try testPermissionPrompt(w, origin, request_type, "Not Now", 2);
+            try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM permission_overrides", &.{}));
+            try testPermissionPrompt(w, origin, request_type, "Block", 2);
+            var blocked = PermissionReply{};
+            broder_test_permission_call(web, a.url(origin), null, request_type, &blocked, permissionReplied);
+            try blocked.expect(2);
+            try std.testing.expect(w.dialog == null);
+            try policies.remove(w.store.db, origin);
+            try testPermissionPrompt(w, origin, request_type, "Allow", 1);
+            var allowed = PermissionReply{};
+            broder_test_permission_call(web, a.url(origin), null, request_type, &allowed, permissionReplied);
+            try allowed.expect(1);
+        }
+        try policies.remove(w.store.db, origin);
+        for ([_]policies.Kind{ .location, .camera, .microphone }) |kind| {
+            const name = if (kind == .location) "geolocation" else @tagName(kind);
+            try policies.set(w.store.db, kind, null, .block);
+            try testNativePermissionQuery(web, origin, name, 2);
+            try policies.set(w.store.db, kind, origin, .allow);
+            try testNativePermissionQuery(web, origin, name, 1);
+            try policies.set(w.store.db, kind, origin, .ask);
+            try testNativePermissionQuery(web, origin, name, 0);
+            try policies.set(w.store.db, kind, null, .ask);
+        }
+        try policies.remove(w.store.db, origin);
+
+        broder_test_permission_visibility(w.native, true);
+        defer broder_test_permission_visibility(w.native, false);
+        // The real JS API reaches Broder's location dialog, then receives the
+        // coordinates through Broder's production Core Location provider. Only
+        // its CLLocationManager hardware boundary is replaced by the test.
+        const initial_starts = broder_test_location_starts();
+        o.release(try testJavaScript(web, "locate(); 'started'"));
+        const deadline = model.now() + 8;
+        while (w.dialog == null and model.now() < deadline) pump();
+        try std.testing.expect(w.dialog != null);
+        try std.testing.expectEqualStrings(origin, o.text(w.dialog.?.origin));
+        send(try permissionButton(w.surface, "Allow"), "performClick:", void, .{@as(Id, null)});
+        try testPermissionResult(web, "52.2297,21.0122,5");
+        try std.testing.expect(broder_test_location_starts() > initial_starts);
+        try std.testing.expectEqual(policies.Decision.allow, try policies.get(w.store.db, .location, origin));
+        try testPermissionQuery(web, "geolocation", "granted");
+        o.release(try testJavaScript(web, "locate(true); 'started'"));
+        try testPermissionResult(web, "52.2297,21.0122,5");
+        try std.testing.expect(w.dialog == null);
+        try testLocationStopped();
+        o.release(try testJavaScript(web, "locate(true, true, true); 'started'"));
+        try testPermissionResult(web, "52.2297,21.0122,5");
+        try std.testing.expect(broder_test_location_starts() > broder_test_location_stops());
+        try testPermissionPage(web);
+        try testLocationStopped();
+
+        // Exercise system denial, a source failure, first-use authorization,
+        // transient LocationUnknown, disabled services, and high accuracy.
+        // A missing production provider previously returned TIMEOUT (3).
+        for ([_]isize{ 1, 2, 3, 4, 5 }) |source_mode| {
+            broder_test_location_mode(source_mode);
+            const authorization_before = broder_test_location_authorization_requests();
+            try testPermissionPage(web);
+            o.release(try testJavaScript(web, "locate(false, true); 'started'"));
+            try testPermissionResult(web, if (source_mode == 3 or source_mode == 4) "52.2297,21.0122,5" else "error:2");
+            if (source_mode == 3) try std.testing.expectEqual(authorization_before + 1, broder_test_location_authorization_requests());
+            if (source_mode == 3 or source_mode == 4) try std.testing.expect(broder_test_location_high_accuracy());
+            try testLocationStopped();
+        }
+        broder_test_location_mode(0);
+
+        // A new document must obey a changed setting, including watchPosition.
+        try policies.set(w.store.db, .location, origin, .block);
+        try testPermissionPage(web);
+        o.release(try testJavaScript(web, "locate(); 'started'"));
+        try testPermissionResult(web, "error:1");
+        o.release(try testJavaScript(web, "locate(true); 'started'"));
+        try testPermissionResult(web, "error:1");
+        try std.testing.expect(w.dialog == null);
+        try testPermissionQuery(web, "geolocation", "denied");
+        // Real getUserMedia calls use WebKit's mock devices, never TCC or the
+        // Mac's camera/microphone. Query state is unmasked after an API request.
+        for ([_]policies.Kind{ .camera, .microphone }) |kind| {
+            const name = @tagName(kind);
+            var capture_script: [128]u8 = undefined;
+            try policies.set(w.store.db, kind, origin, .block);
+            o.release(try testJavaScript(web, try std.fmt.bufPrint(&capture_script, "capture('{s}'); 'started'", .{name})));
+            try testPermissionResult(web, "NotAllowedError");
+            try testPermissionQuery(web, name, "denied");
+            try policies.set(w.store.db, kind, origin, .allow);
+            try testPermissionPage(web);
+            o.release(try testJavaScript(web, try std.fmt.bufPrint(&capture_script, "capture('{s}'); 'started'", .{name})));
+            try testPermissionResult(web, "captured");
+            try testPermissionQuery(web, name, "granted");
+        }
+
+        // Navigation, selection changes and closure each resolve retained
+        // permission blocks exactly once, without persisting a dismissal.
+        try policies.remove(w.store.db, origin);
+        var cancelled = PermissionReply{};
+        broder_test_permission_call(web, a.url(origin), null, 3, &cancelled, permissionReplied);
+        try std.testing.expect(w.dialog != null);
+        try load(w, w.selected().?, a.url("about:blank"));
+        try cancelled.expect(2);
+        try std.testing.expectEqual(policies.Decision.ask, try policies.get(w.store.db, .location, origin));
+        var switched = PermissionReply{};
+        broder_test_permission_call(web, a.url(origin), null, 3, &switched, permissionReplied);
+        _ = try w.store.add(.web, a.url("about:blank"), true);
+        try w.sync();
+        try switched.expect(2);
+        var background = PermissionReply{};
+        broder_test_permission_call(web, a.url(origin), null, 3, &background, permissionReplied);
+        try background.expect(2);
+        try std.testing.expect(w.dialog == null);
+        var insecure = PermissionReply{};
+        broder_test_permission_call(w.web(), a.url("http://insecure.broder.test"), null, 3, &insecure, permissionReplied);
+        try insecure.expect(2);
+        var closed = PermissionReply{};
+        broder_test_permission_call(w.web(), a.url(origin), null, 3, &closed, permissionReplied);
+        broder_test_permission_visibility(w.native, false);
+        closeWindow(w);
+        try closed.expect(2);
+        if (mode == .private) try std.testing.expectEqual(@as(i64, 0), try app.database.?.scalar("SELECT count(*) FROM permission_overrides", &.{}));
+        // The regular window's decisions must not become private defaults.
+        if (mode == .regular) try app.database.?.exec("DELETE FROM permission_sites; DELETE FROM settings WHERE key LIKE 'permission.%'");
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn broder_test_permission_call(Id, Id, Id, isize, ?*anyopaque, *const fn (?*anyopaque, isize) callconv(.c) void) void;
+extern "c" fn broder_test_location_source(bool) bool;
+extern "c" fn broder_test_location_mode(isize) void;
+extern "c" fn broder_test_location_starts() usize;
+extern "c" fn broder_test_location_stops() usize;
+extern "c" fn broder_test_location_authorization_requests() usize;
+extern "c" fn broder_test_location_high_accuracy() bool;
+extern "c" fn broder_test_permission_visibility(Id, bool) void;
+fn testLocationStopped() !void {
+    const deadline = model.now() + 8;
+    while (broder_test_location_starts() != broder_test_location_stops() and model.now() < deadline) pump();
+    try std.testing.expectEqual(broder_test_location_starts(), broder_test_location_stops());
+}
+const PermissionReply = struct {
+    calls: usize = 0,
+    decision: isize = -1,
+    fn expect(self: PermissionReply, decision: isize) !void {
+        try std.testing.expectEqual(@as(usize, 1), self.calls);
+        try std.testing.expectEqual(decision, self.decision);
+    }
+};
+fn permissionReplied(context: ?*anyopaque, decision: isize) callconv(.c) void {
+    const reply: *PermissionReply = @ptrCast(@alignCast(context.?));
+    reply.calls += 1;
+    reply.decision = decision;
+}
+fn permissionButton(parent: Id, title: []const u8) !Id {
+    const children = send(parent, "subviews", Id, .{});
+    for (0..send(children, "count", usize, .{})) |i| {
+        const child = send(children, "objectAtIndex:", Id, .{i});
+        if (send(child, "isKindOfClass:", bool, .{o.cls("NSButton")}) and eqText(send(child, "title", Id, .{}), title)) return child;
+    }
+    return error.PermissionButtonMissing;
+}
+fn testPermissionPrompt(w: *Window, origin: []const u8, request_type: isize, button: []const u8, expected: isize) !void {
+    var reply = PermissionReply{};
+    defer if (w.dialog != null) w.finishDialog(false);
+    broder_test_permission_call(w.web(), a.url(origin), null, request_type, &reply, permissionReplied);
+    try std.testing.expectEqual(@as(usize, 0), reply.calls);
+    try std.testing.expect(w.dialog != null);
+    try std.testing.expectEqualStrings(origin, o.text(w.dialog.?.origin));
+    send(try permissionButton(w.surface, button), "performClick:", void, .{@as(Id, null)});
+    try reply.expect(expected);
+    try std.testing.expect(w.dialog == null);
+}
+var permission_fixture_sequence: usize = 0;
+fn testPermissionPage(web: Id) !void {
+    permission_fixture_sequence += 1;
+    var title_buffer: [80]u8 = undefined;
+    const title = try std.fmt.bufPrint(&title_buffer, "Website permissions fixture {d}", .{permission_fixture_sequence});
+    var html_buffer: [4096]u8 = undefined;
+    const html = try std.fmt.bufPrint(&html_buffer, "{s}<script>document.title='{s}'</script>", .{ @embedFile("fixtures/permissions.html"), title });
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(html), a.url("https://permissions.broder.test/page") });
+    const deadline = model.now() + 8;
+    while ((!eqText(send(web, "title", Id, .{}), title) or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings(title, o.text(send(web, "title", Id, .{})));
+    try std.testing.expect(!send(web, "isLoading", bool, .{}));
+}
+fn testNativePermissionQuery(web: Id, origin: []const u8, name: []const u8, expected: isize) !void {
+    var reply = PermissionReply{};
+    broder_test_permission_call(web, a.url(origin), str(name), -1, &reply, permissionReplied);
+    try reply.expect(expected);
+}
+fn testPermissionQuery(web: Id, name: []const u8, expected: []const u8) !void {
+    var buffer: [256]u8 = undefined;
+    o.release(try testJavaScript(web, try std.fmt.bufPrint(&buffer, "checkPermission('{s}'); 'started'", .{name})));
+    try testPermissionResult(web, expected);
+}
+fn testPermissionResult(web: Id, expected: []const u8) !void {
+    const deadline = model.now() + 8;
+    var result: Id = null;
+    defer o.release(result);
+    while (model.now() < deadline) {
+        o.release(result);
+        result = try testJavaScript(web, "window.result");
+        if (eqText(result, expected)) return;
+        pump();
+    }
+    try std.testing.expectEqualStrings(expected, o.text(result));
+}
+
+fn testNavigationMenu(web: Id, back: bool, forward: bool) !Id {
+    try std.testing.expectEqual(back, send(web, "canGoBack", bool, .{}));
+    try std.testing.expectEqual(forward, send(web, "canGoForward", bool, .{}));
+    const menu = broder_test_context_menu(web, null, null, false);
+    errdefer o.release(menu);
+    try std.testing.expect(menu != null);
+    // Auto-validation must not re-enable unavailable navigation commands.
+    send(menu, "update", void, .{});
+    try std.testing.expectEqual(@as(usize, 2), send(menu, "numberOfItems", usize, .{}));
+    const first = send(menu, "itemAtIndex:", Id, .{@as(usize, 0)});
+    const second = send(menu, "itemAtIndex:", Id, .{@as(usize, 1)});
+    try std.testing.expectEqualStrings("Back", o.text(send(first, "title", Id, .{})));
+    try std.testing.expectEqualStrings("Forward", o.text(send(second, "title", Id, .{})));
+    try std.testing.expectEqual(back, send(first, "isEnabled", bool, .{}));
+    try std.testing.expectEqual(forward, send(second, "isEnabled", bool, .{}));
+    return menu;
+}
+
+extern "c" fn broder_test_menu_action_while_tracking(Id, usize) bool;
+extern "c" fn broder_test_presented_window() Id;
+extern "c" fn broder_test_window_presentation_count() usize;
+extern "c" fn broder_test_external_urls_install(bool) void;
+extern "c" fn broder_test_external_url_count() usize;
+extern "c" fn broder_test_external_url() Id;
+extern "c" fn broder_test_external_app() Id;
+extern "c" fn broder_test_external_default() Id;
+extern "c" fn broder_test_external_lookup_count() usize;
+extern "c" fn broder_test_external_installed(isize) void;
+extern "c" fn broder_test_external_open_fails(bool) void;
+extern "c" fn broder_test_navigation_policy(Id, Id, bool, bool) isize;
+
+fn testDialog(w: *Window, tab: *Tab, kind: @FieldType(Dialog, "kind")) !Dialog {
+    const deadline = model.now() + 8;
+    while ((w.dialog == null or w.dialog.?.kind != kind) and model.now() < deadline) pump();
+    const d = w.dialog orelse return error.MissingDialog;
+    try std.testing.expect(d.kind == kind and d.tab == tab);
+    return d;
+}
+/// Accepts the app prompt and checks the link reached the app.
+fn testOpenAppLink(w: *Window, tab: *Tab, expected: []const u8) !void {
+    _ = try testDialog(w, tab, .app_link);
+    const before = broder_test_external_url_count();
+    w.finishDialog(true);
+    try std.testing.expectEqual(before + 1, broder_test_external_url_count());
+    try std.testing.expectEqualStrings(expected, a.absolute(broder_test_external_url()));
+}
+fn testSettle() void {
+    const settle = model.now() + 0.5;
+    while (model.now() < settle) pump();
+}
+
+test "OAuth app callback routing preserves frame and popup boundaries" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    broder_test_external_urls_install(true);
+    defer broder_test_external_urls_install(false);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer closeWindow(w);
+        const tab = w.selected().?;
+        try waitForPath(tab.web, "");
+        try testWaitScript(tab.web, "document.readyState === 'complete'");
+        const callback = a.url("broder-oauth-test://callback?code=fixture%2Btoken%2F%3D&state=roundtrip#done");
+        const before = broder_test_external_url_count();
+        const lookups = broder_test_external_lookup_count();
+        try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, callback, false, false));
+        try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, callback, true, true));
+        for ([_][]const u8{ "broder://settings/", "BRODER://history/", "webkit-extension://fixture/page.html", "WEBKIT-EXTENSION://fixture/page.html" }) |blocked| {
+            try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, a.url(blocked), true, false));
+        }
+        try std.testing.expectEqual(lookups, broder_test_external_lookup_count());
+        // Pages probe for apps without a gesture; nothing explains a missing one.
+        try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, a.url("broder-unregistered-test://callback"), true, false));
+        try std.testing.expectEqual(lookups + 1, broder_test_external_lookup_count());
+        try std.testing.expect(w.dialog == null);
+        try std.testing.expectEqual(before, broder_test_external_url_count());
+        for ([_]usize{ command, command | shift, command | option }) |flags| {
+            try std.testing.expect(broder_test_link_policy(tab.web, callback, flags));
+            const d = try testDialog(w, tab, .app_link);
+            // An opaque origin cannot be remembered.
+            try std.testing.expect(d.app_link.?.always == null and d.app_link.?.picker != null);
+            try testOpenAppLink(w, tab, "broder-oauth-test://callback?code=fixture%2Btoken%2F%3D&state=roundtrip#done");
+            try std.testing.expectEqualStrings("TextEdit.app", o.text(broder_test_external_app()));
+        }
+        try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+
+        const preferences = send(send(tab.web, "configuration", Id, .{}), "preferences", Id, .{});
+        send(preferences, "setJavaScriptCanOpenWindowsAutomatically:", void, .{true});
+        o.release(try testJavaScript(tab.web, "window.open('broder-oauth-test://callback?state=popup'); true"));
+        try testOpenAppLink(w, tab, "broder-oauth-test://callback?state=popup");
+        try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+
+        const opened = try testJavaScript(tab.web, "window.popup=window.open('', 'oauth-popup'); String(!!popup)");
+        defer o.release(opened);
+        try std.testing.expectEqualStrings("true", o.text(opened));
+        try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+        const popup = for (w.tabs.items) |candidate| {
+            if (candidate != tab) break candidate;
+        } else unreachable;
+        o.release(try testJavaScript(tab.web, "popup.location.href='broder-oauth-test://callback?state=blank-popup'; true"));
+        const deadline = model.now() + 8;
+        while (popup.pending_app_link == null and model.now() < deadline) pump();
+        // A background tab's prompt waits until the user selects the tab.
+        try std.testing.expect(popup.pending_app_link != null and w.dialog == null);
+        try std.testing.expect(w.selected() == tab);
+        try w.store.select(popup.id);
+        try w.sync();
+        try std.testing.expect(popup.pending_app_link == null);
+        try testOpenAppLink(w, popup, "broder-oauth-test://callback?state=blank-popup");
+        try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+
+        // Navigation discards a waiting prompt.
+        try w.store.select(tab.id);
+        try w.sync();
+        o.release(try testJavaScript(tab.web, "popup.location.href='broder-oauth-test://callback?state=discarded'; true"));
+        const discard_deadline = model.now() + 8;
+        while (popup.pending_app_link == null and model.now() < discard_deadline) pump();
+        try std.testing.expect(popup.pending_app_link != null);
+        try load(w, popup, a.url("data:text/html,navigated"));
+        const navigation_deadline = model.now() + 8;
+        while (popup.pending_app_link != null and model.now() < navigation_deadline) pump();
+        try std.testing.expect(popup.pending_app_link == null);
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "frames hand off app URLs only from user gestures" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    broder_test_external_urls_install(true);
+    defer broder_test_external_urls_install(false);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer closeWindow(w);
+        const tab = w.selected().?;
+        try waitForPath(tab.web, "");
+        try testWaitScript(tab.web, "document.readyState === 'complete'");
+        // Script evaluation runs as a user gesture, like a download button's click handler.
+        o.release(try testJavaScript(tab.web, "var f=document.createElement('iframe');f.style.display='none';f.src='broder-oauth-test://callback?state=frame';document.body.appendChild(f);true"));
+        try testOpenAppLink(w, tab, "broder-oauth-test://callback?state=frame");
+
+        const before = broder_test_external_url_count();
+        o.release(try testJavaScript(tab.web, "var g=document.createElement('iframe');g.srcdoc='<a href=\"broder-oauth-test://callback?state=unprompted\">x</a>';g.onload=()=>{g.contentDocument.querySelector('a').click();window.unprompted=true};document.body.appendChild(g);true"));
+        try testWaitScript(tab.web, "window.unprompted === true");
+        testSettle();
+        try std.testing.expect(w.dialog == null and tab.pending_app_link == null);
+        try std.testing.expectEqual(before, broder_test_external_url_count());
+        try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "app link prompts remember sites, choose apps and recover when apps change" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    broder_test_external_urls_install(true);
+    defer broder_test_external_urls_install(false);
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    var buffer: [128]u8 = undefined;
+    const origin = try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}", .{port});
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        broder_test_external_installed(0);
+        broder_test_external_open_fails(false);
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer closeWindow(w);
+        const tab = w.selected().?;
+        var page: [128]u8 = undefined;
+        try load(w, tab, a.url(try std.fmt.bufPrint(&page, "{s}/oauth/page", .{origin})));
+        try testWaitScript(tab.web, "location.pathname === '/oauth/page' && document.readyState === 'complete'");
+        const open_link = "location.href='broder-oauth-test://site'; true";
+
+        o.release(try testJavaScript(tab.web, open_link));
+        const first = (try testDialog(w, tab, .app_link)).app_link.?;
+        try std.testing.expectEqualStrings("Open \u{201C}TextEdit\u{201D}?", first.title.text());
+        try std.testing.expect(first.always != null and first.picker != null and !first.always.?.checked());
+        try std.testing.expect(send(ui.native.id(first.make_default.?), "isHidden", bool, .{}));
+        const before = broder_test_external_url_count();
+        w.finishDialog(false);
+        try std.testing.expect(tab.app_link_dismissed);
+        // After a cancel, only a user gesture can ask again.
+        try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, a.url("broder-oauth-test://site"), true, false));
+        try std.testing.expect(w.dialog == null);
+
+        o.release(try testJavaScript(tab.web, open_link));
+        const second = (try testDialog(w, tab, .app_link)).app_link.?;
+        try std.testing.expect(second.picker.?.select(1));
+        w.updateAppLink();
+        try std.testing.expectEqualStrings("Open \u{201C}Preview\u{201D}?", second.title.text());
+        try std.testing.expect(!send(ui.native.id(second.make_default.?), "isHidden", bool, .{}));
+        second.always.?.setChecked(true);
+        second.make_default.?.setChecked(true);
+        w.finishDialog(true);
+        try std.testing.expect(!tab.app_link_dismissed);
+        try std.testing.expectEqual(before + 1, broder_test_external_url_count());
+        try std.testing.expectEqualStrings("Preview.app", o.text(broder_test_external_app()));
+        try std.testing.expectEqualStrings("broder-oauth-test Preview.app", o.text(broder_test_external_default()));
+        try std.testing.expectEqualStrings("com.apple.Preview", o.text(try w.store.db.string("SELECT bundle_id FROM app_link_sites WHERE origin=? AND scheme='broder-oauth-test'", &.{.{ .text = origin }})));
+
+        // The remembered site opens its chosen app without asking.
+        o.release(try testJavaScript(tab.web, open_link));
+        testSettle();
+        try std.testing.expect(w.dialog == null);
+        try std.testing.expectEqual(before + 2, broder_test_external_url_count());
+        try std.testing.expectEqualStrings("Preview.app", o.text(broder_test_external_app()));
+
+        const settings = try settingsSnapshot(w);
+        const remembered = j.get(j.get(j.get(j.get(settings, "values"), "links.sites"), origin), "broder-oauth-test");
+        try std.testing.expectEqualStrings("Preview", try j.string(j.get(remembered, "app")));
+
+        // The chosen app was removed: forget it and ask again.
+        broder_test_external_installed(1);
+        o.release(try testJavaScript(tab.web, open_link));
+        const third = (try testDialog(w, tab, .app_link)).app_link.?;
+        try std.testing.expect(third.picker == null and third.make_default == null);
+        try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM app_link_sites", &.{}));
+        third.always.?.setChecked(true);
+        w.finishDialog(true);
+        try std.testing.expectEqualStrings("TextEdit.app", o.text(broder_test_external_app()));
+        try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT count(*) FROM app_link_sites WHERE bundle_id IS NULL", &.{}));
+
+        // Allowing the default app follows a later change of default.
+        broder_test_external_installed(3);
+        const count = broder_test_external_url_count();
+        o.release(try testJavaScript(tab.web, open_link));
+        testSettle();
+        try std.testing.expect(w.dialog == null);
+        try std.testing.expectEqual(count + 1, broder_test_external_url_count());
+        try std.testing.expectEqualStrings("Preview.app", o.text(broder_test_external_app()));
+
+        // No app can open the link anymore.
+        broder_test_external_installed(2);
+        o.release(try testJavaScript(tab.web, open_link));
+        const missing = try testDialog(w, tab, .notice);
+        try std.testing.expect(missing.app_link == null);
+        w.finishDialog(true);
+        try std.testing.expectEqual(count + 1, broder_test_external_url_count());
+        try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT count(*) FROM app_link_sites", &.{}));
+
+        // The app fails to launch.
+        broder_test_external_installed(0);
+        broder_test_external_open_fails(true);
+        o.release(try testJavaScript(tab.web, open_link));
+        _ = try testDialog(w, tab, .notice);
+        w.finishDialog(true);
+        broder_test_external_open_fails(false);
+
+        // Mail links open in the default mail app without asking, like Chrome.
+        o.release(try testJavaScript(tab.web, "location.href='mailto:someone@example.test'; true"));
+        testSettle();
+        try std.testing.expect(w.dialog == null);
+        try std.testing.expectEqualStrings("mailto:someone@example.test", a.absolute(broder_test_external_url()));
+
+        const removal = j.object();
+        const sites = j.object();
+        j.set(sites, origin, j.nullValue());
+        j.set(removal, "links.sites", sites);
+        try patchSettings(w, removal);
+        try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM app_link_sites", &.{}));
+        o.release(try testJavaScript(tab.web, open_link));
+        _ = try testDialog(w, tab, .app_link);
+        w.finishDialog(false);
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "OAuth HTTP and JavaScript redirects hand off app callbacks" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    broder_test_external_urls_install(true);
+    defer broder_test_external_urls_install(false);
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer closeWindow(w);
+        const tab = w.selected().?;
+        for ([_][]const u8{ "http?status=302", "http?status=307", "javascript?method=assign", "javascript?method=replace", "javascript?method=href" }) |redirect| {
+            var buffer: [512]u8 = undefined;
+            const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/oauth/{s}&target=broder-oauth-test%3A%2F%2Fcallback%3Fcode%3Dfixture%252Btoken%252F%253D%26state%3Droundtrip%23done", .{ port, redirect }));
+            try load(w, tab, url);
+            errdefer std.debug.print("App callback failed ({s}): {s}\n", .{ @tagName(mode), redirect });
+            try testOpenAppLink(w, tab, "broder-oauth-test://callback?code=fixture%2Btoken%2F%3D&state=roundtrip#done");
+            try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+        }
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "OAuth HTTP and JavaScript redirects reach local callbacks" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    var callback_port: c_int = 0;
+    const callback_server = broder_test_private_server_start(&callback_port);
+    try std.testing.expect(callback_server != null);
+    defer broder_test_private_server_stop(callback_server);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer closeWindow(w);
+        const tab = w.selected().?;
+        for ([_][]const u8{
+            "http?status=301",          "http?status=302",           "http?status=303",        "http?status=307", "http?status=308",
+            "javascript?method=assign", "javascript?method=replace", "javascript?method=href",
+        }) |redirect| {
+            errdefer std.debug.print("OAuth redirect failed ({s}): {s}; URL={s}\n", .{ @tagName(mode), redirect, a.absolute(send(tab.web, "URL", Id, .{})) });
+            var buffer: [512]u8 = undefined;
+            const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/oauth/{s}&target=http%3A%2F%2Flocalhost%3A{d}%2Foauth%2Fcallback%3Fcode%3Dfixture%252Btoken%252F%253D%26state%3Droundtrip%23done", .{ port, redirect, callback_port }));
+            try load(w, tab, url);
+            try waitForPath(tab.web, "/oauth/callback");
+            try testWaitScript(tab.web, "document.title === 'OAuth callback'");
+            const expected = try std.fmt.bufPrint(&buffer, "http://localhost:{d}/oauth/callback?code=fixture%2Btoken%2F%3D&state=roundtrip#done", .{callback_port});
+            try std.testing.expectEqualStrings(expected, a.absolute(send(tab.web, "URL", Id, .{})));
+            try std.testing.expectEqualStrings(expected, o.text(tab.url));
+            try std.testing.expectEqualStrings("OAuth callback", o.text(send(tab.web, "title", Id, .{})));
+            try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+        }
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn broder_test_https_server_start(*c_int) Id;
+extern "c" fn broder_test_tls_delegate(Id, c_int) Id;
+
+test "OAuth 303 redirects from a loaded provider page reach IPv4 callbacks" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    var tls_port: c_int = 0;
+    const tls_server = broder_test_https_server_start(&tls_port);
+    try std.testing.expect(tls_server != null);
+    defer broder_test_private_server_stop(tls_server);
+    var callback_port: c_int = 0;
+    const callbacks = broder_test_private_server_start(&callback_port);
+    try std.testing.expect(callbacks != null);
+    defer broder_test_private_server_stop(callbacks);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer closeWindow(w);
+        const tab = w.selected().?;
+        const tls_delegate = broder_test_tls_delegate(tab.web, tls_port);
+        defer {
+            send(tab.web, "setNavigationDelegate:", void, .{app.delegate});
+            o.release(tls_delegate);
+        }
+        for ([_][]const u8{ "http", "https" }) |scheme| {
+            const source_port = if (std.mem.eql(u8, scheme, "https")) tls_port else port;
+            for ([_][]const u8{ "GET", "POST" }) |method| {
+                var buffer: [1024]u8 = undefined;
+                try load(w, tab, a.url(try std.fmt.bufPrint(&buffer, "{s}://localhost:{d}/oauth/provider", .{ scheme, source_port })));
+                try waitForPath(tab.web, "/oauth/provider");
+                const redirect = a.url(try std.fmt.bufPrint(&buffer, "{s}://localhost:{d}/oauth/http?status=303&target=http%3A%2F%2F127.0.0.1%3A{d}%2Fcallback%3Fstate%3Dabc%26iss%3Dhttps%253A%252F%252Fadex.page%26code%3Dfixture%252Btoken%252F%253D", .{ scheme, source_port, callback_port }));
+                const request = send(o.cls("NSMutableURLRequest"), "requestWithURL:", Id, .{redirect});
+                send(request, "setHTTPMethod:", void, .{str(method)});
+                if (std.mem.eql(u8, method, "POST")) send(request, "setHTTPBody:", void, .{send(str("login=fixture"), "dataUsingEncoding:", Id, .{@as(usize, 4)})});
+                _ = send(tab.web, "loadRequest:", Id, .{request});
+                try waitForPath(tab.web, "/callback");
+                try testWaitScript(tab.web, "document.title === 'Loopback callback'");
+                const expected = try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/callback?state=abc&iss=https%3A%2F%2Fadex.page&code=fixture%2Btoken%2F%3D", .{callback_port});
+                try std.testing.expectEqualStrings(expected, a.absolute(send(tab.web, "URL", Id, .{})));
+                try std.testing.expectEqualStrings(expected, o.text(tab.url));
+                try w.presentPalette(true);
+                try std.testing.expectEqualStrings(expected, ui.native.textField(w.input).text());
+                w.dismissPalette();
+            }
+        }
+    }
+    var buffer: [128]u8 = undefined;
+    const data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/oauth/received", .{callback_port}))});
+    const received = send(o.cls("NSJSONSerialization"), "JSONObjectWithData:options:error:", Id, .{ data, @as(usize, 0), @as(Id, null) });
+    try std.testing.expectEqual(@as(usize, 8), send(received, "count", usize, .{}));
+    for (0..send(received, "count", usize, .{})) |i| {
+        try std.testing.expectEqualStrings("GET", o.text(send(send(received, "objectAtIndex:", Id, .{i}), "objectForKey:", Id, .{str("method")})));
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "OAuth 303 redirects keep the callback destination when its connection fails" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    var unavailable_port: c_int = 0;
+    const unavailable = broder_test_private_server_start(&unavailable_port);
+    try std.testing.expect(unavailable != null);
+    broder_test_private_server_stop(unavailable);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer closeWindow(w);
+        const tab = w.selected().?;
+        for ([_][]const u8{ "disconnect", "refused", "retry" }) |response| {
+            var buffer: [1024]u8 = undefined;
+            _ = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/oauth/retry?enabled=0", .{port}))});
+            try load(w, tab, a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/oauth/provider", .{port})));
+            try waitForPath(tab.web, "/oauth/provider");
+            const provider_visit = tab.visit.?;
+            const callback_port = if (std.mem.eql(u8, response, "refused")) unavailable_port else port;
+            const redirect = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/oauth/http?status=303&target=http%3A%2F%2F127.0.0.1%3A{d}%2Fcallback%3Fstate%3Dabc%26iss%3Dhttps%253A%252F%252Fadex.page%26code%3Dfixture%26response%3D{s}", .{ port, callback_port, response }));
+            _ = send(tab.web, "loadRequest:", Id, .{send(o.cls("NSURLRequest"), "requestWithURL:", Id, .{redirect})});
+            try testWaitScript(tab.web, "document.title === 'Unable to open this page' && document.readyState === 'complete'");
+            const expected = try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/callback?state=abc&iss=https%3A%2F%2Fadex.page&code=fixture&response={s}", .{ callback_port, response });
+            try std.testing.expectEqualStrings(expected, a.absolute(send(tab.web, "URL", Id, .{})));
+            try std.testing.expectEqualStrings(expected, o.text(tab.url));
+            try w.presentPalette(true);
+            try std.testing.expectEqualStrings(expected, ui.native.textField(w.input).text());
+            w.dismissPalette();
+            try std.testing.expect(!tab.navigation_pending);
+            try std.testing.expectEqualStrings(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/oauth/provider", .{port}), o.text(try w.store.db.string("SELECT url FROM visits WHERE id=?", &.{.{ .integer = provider_visit }})));
+            if (std.mem.eql(u8, response, "retry")) {
+                _ = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/oauth/retry?enabled=1", .{port}))});
+                try perform(w, .reload);
+                try testWaitScript(tab.web, "document.title === 'Loopback callback'");
+                try std.testing.expectEqualStrings("/callback", o.text(send(send(tab.web, "URL", Id, .{}), "path", Id, .{})));
+                try std.testing.expectEqualStrings("state=abc&iss=https%3A%2F%2Fadex.page&code=fixture&response=retry", o.text(send(send(tab.web, "URL", Id, .{}), "query", Id, .{})));
+            }
+        }
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "OAuth failure pages preserve error addresses without replacing canceled navigation" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, a.url("about:blank"));
+    const tab = w.selected().?;
+    try waitForPath(tab.web, "");
+    try std.testing.expect(!web_host.showFailure(tab.web, null));
+    const missing_url = send(o.cls("NSError"), "errorWithDomain:code:userInfo:", Id, .{ str("NSURLErrorDomain"), @as(isize, -1004), @as(Id, null) });
+    try std.testing.expect(!web_host.showFailure(tab.web, missing_url));
+    const info = j.object();
+    j.set(info, "NSErrorFailingURLStringKey", str("http://127.0.0.1:4455/callback?state=abc&iss=https%3A%2F%2Fadex.page&code=fixture"));
+    j.set(info, "NSLocalizedDescription", str("Connection failed <script>window.injected=true</script> & closed."));
+    for ([_]struct { domain: []const u8, code: isize }{
+        .{ .domain = "NSURLErrorDomain", .code = -999 },
+        .{ .domain = "WebKitErrorDomain", .code = 102 },
+        .{ .domain = "WebKitErrorDomain", .code = 204 },
+    }) |ignored| {
+        const failure = send(o.cls("NSError"), "errorWithDomain:code:userInfo:", Id, .{ str(ignored.domain), ignored.code, info });
+        try std.testing.expect(!web_host.showFailure(tab.web, failure));
+    }
+    const failure = send(o.cls("NSError"), "errorWithDomain:code:userInfo:", Id, .{ str("NSURLErrorDomain"), @as(isize, -1004), info });
+    try std.testing.expect(web_host.showFailure(tab.web, failure));
+    try testWaitScript(tab.web, "document.title === 'Unable to open this page' && document.readyState === 'complete'");
+    try std.testing.expectEqualStrings("http://127.0.0.1:4455/callback?state=abc&iss=https%3A%2F%2Fadex.page&code=fixture", o.text(tab.url));
+    try testWaitScript(tab.web, "!window.injected && !document.querySelector('script') && document.querySelector('p').textContent === 'Connection failed <script>window.injected=true</script> & closed.'");
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "context menu new windows request foreground after tracking ends" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const source = try makeWindowMode(null, a.url("about:blank#source"), true, mode, null);
+        defer closeWindow(source);
+        const source_tab = source.selected().?;
+        for ([_][]const u8{ "/two", "/redirect", "/tab-loading" }) |path| {
+            var buffer: [160]u8 = undefined;
+            const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}{s}", .{ port, path }));
+            const before_windows = app.windows.items.len;
+            const before_presentations = broder_test_window_presentation_count();
+            const menu = broder_test_context_menu(source_tab.web, null, url, false);
+            try std.testing.expect(menu != null);
+            // A real NSMenu action in AppKit's tracking mode. No website or
+            // WindowServer input is needed to reproduce the ordering problem.
+            const dispatched = broder_test_menu_action_while_tracking(menu, 1);
+            o.release(menu);
+            try std.testing.expect(dispatched);
+            try std.testing.expectEqual(before_presentations, broder_test_window_presentation_count());
+            const deadline = model.now() + 8;
+            while ((app.windows.items.len == before_windows or broder_test_window_presentation_count() == before_presentations) and model.now() < deadline) pump();
+            try std.testing.expectEqual(before_windows + 1, app.windows.items.len);
+            const destination = app.windows.items[app.windows.items.len - 1];
+            defer send(destination.native, "performClose:", void, .{@as(Id, null)});
+            try std.testing.expectEqual(mode, destination.mode);
+            try std.testing.expect(source.selected() == source_tab);
+            if (mode == .private) try std.testing.expect(destination.session == source.session);
+            try std.testing.expectEqual(before_presentations + 1, broder_test_window_presentation_count());
+            try std.testing.expect(broder_test_presented_window() == destination.native);
+            if (std.mem.eql(u8, path, "/tab-loading")) {
+                while (!eqText(send(destination.web(), "title", Id, .{}), "Tab loading fixture") and model.now() < deadline) pump();
+                try std.testing.expect(send(destination.web(), "isLoading", bool, .{}));
+                o.release(try testJavaScript(destination.web(), "fetch('/tab-loading-release'); true"));
+            }
+            try waitForPath(destination.web(), if (std.mem.eql(u8, path, "/redirect")) "/target" else path);
+            try std.testing.expect(broder_test_presented_window() == destination.native);
+            try std.testing.expect(broder_test_desktop_isolated());
+        }
+        // Closing a requested window before tracking finishes must not let a
+        // retained native window reopen or steal focus from a later request.
+        const menu = broder_test_context_menu(source_tab.web, null, a.url("about:blank#queued"), false);
+        defer o.release(menu);
+        const before_presentations = broder_test_window_presentation_count();
+        try std.testing.expect(broder_test_menu_action_while_tracking(menu, 1));
+        const cancelled = app.windows.items[app.windows.items.len - 1];
+        closeWindow(cancelled);
+        try std.testing.expect(broder_test_menu_action_while_tracking(menu, 1));
+        const surviving = app.windows.items[app.windows.items.len - 1];
+        defer closeWindow(surviving);
+        try std.testing.expect(surviving != cancelled);
+        const deadline = model.now() + 2;
+        while (broder_test_window_presentation_count() == before_presentations and model.now() < deadline) pump();
+        try std.testing.expectEqual(before_presentations + 1, broder_test_window_presentation_count());
+        try std.testing.expect(broder_test_presented_window() == surviving.native);
+        try std.testing.expect(cancelled.closed);
+        try std.testing.expect(broder_test_desktop_isolated());
+    }
+}
+
+fn testWebMenus(w: *Window) !void {
+    _ = try w.store.add(.web, null, true);
+    try w.sync();
+    const tab = w.selected().?;
+    // Context-menu history starts with an unvisited WebView, without an
+    // about:blank entry preceding the two real local navigation fixtures.
+    w.ensureWebView(tab);
+    w.dismissPalette();
+    try w.attach();
+    const web = tab.web;
+    const empty = try testNavigationMenu(web, false, false);
+    o.release(empty);
+
+    const plus = ui.native.id(w.new_tab_button.?);
+    const plus_image = send(send(plus, "subviews", Id, .{}), "firstObject", Id, .{});
+    try std.testing.expectEqual(o.Size{ .width = 16, .height = 16 }, native_ui.bounds(plus_image).size);
+    try std.testing.expectEqual(native_ui.bounds(tab.cell.?.contents.icon).size, native_ui.bounds(plus_image).size);
+    try std.testing.expectEqualStrings("New Tab", o.text(send(plus, "accessibilityLabel", Id, .{})));
+    _ = send(plus, "scrollRectToVisible:", bool, .{native_ui.bounds(plus)});
+    try testClick(plus);
+    try std.testing.expect(w.input != null and w.palette_embedded and w.web() == null);
+    try perform(w, .close_tab);
+    try std.testing.expect(w.selected() == tab);
+
+    // Localized titles, tags, and identifiers must not leave duplicate native
+    // navigation. Keep editing and Inspect Element objects/targets untouched.
+    const proposed = o.new("NSMenu");
+    defer o.release(proposed);
+    _ = menuItem(proposed, "Weiter", null, "", 0, 10);
+    const old_back = menuItem(proposed, "Zurück", null, "", 0, 0);
+    send(old_back, "setIdentifier:", void, .{str("WKMenuItemIdentifierGoBack")});
+    send(proposed, "addItem:", void, .{send(o.cls("NSMenuItem"), "separatorItem", Id, .{})});
+    const copy = menuItem(proposed, "Copy", "copy:", "", 0, 8);
+    send(copy, "setTarget:", void, .{web});
+    const inspect = menuItem(proposed, "Inspect Element", "inspectElement:", "", 0, 0);
+    send(inspect, "setIdentifier:", void, .{str("WKMenuItemIdentifierInspectElement")});
+    send(inspect, "setTarget:", void, .{web});
+    const clicked_node = str("native hit-test node");
+    send(inspect, "setRepresentedObject:", void, .{clicked_node});
+    const page = broder_test_context_menu(web, proposed, null, false);
+    defer o.release(page);
+    try std.testing.expectEqual(@as(usize, 5), send(page, "numberOfItems", usize, .{}));
+    try std.testing.expect(send(page, "itemAtIndex:", Id, .{@as(usize, 3)}) == copy);
+    try std.testing.expect(send(page, "itemAtIndex:", Id, .{@as(usize, 4)}) == inspect);
+    try std.testing.expect(send(inspect, "target", Id, .{}) == web);
+    try std.testing.expect(send(inspect, "action", o.Sel, .{}) == o.sel("inspectElement:"));
+    try std.testing.expect(send(inspect, "representedObject", Id, .{}) == clicked_node);
+
+    const duplicate_window = menuItem(proposed, "Neues Fenster", null, "", 0, 0);
+    send(duplicate_window, "setIdentifier:", void, .{str("WKMenuItemIdentifierOpenLinkInNewWindow")});
+    const link = broder_test_context_menu(web, proposed, a.url("about:blank#clicked-link"), false);
+    defer o.release(link);
+    try std.testing.expect(send(link, "numberOfItems", usize, .{}) >= 5);
+    const link_inspect = send(link, "itemWithTitle:", Id, .{str("Inspect Element")});
+    try std.testing.expect(link_inspect != null and send(link_inspect, "target", Id, .{}) == web);
+    try std.testing.expect(send(link_inspect, "representedObject", Id, .{}) == clicked_node);
+    try std.testing.expect(send(link, "itemWithTitle:", Id, .{str("Neues Fenster")}) == null);
+    send(proposed, "removeItem:", void, .{duplicate_window});
+    try std.testing.expectEqualStrings("Open Link in New Tab", o.text(send(send(link, "itemAtIndex:", Id, .{@as(usize, 0)}), "title", Id, .{})));
+    try std.testing.expectEqualStrings("Open Link in New Window", o.text(send(send(link, "itemAtIndex:", Id, .{@as(usize, 1)}), "title", Id, .{})));
+    try std.testing.expect(!send(link, "allowsContextMenuPlugIns", bool, .{}));
+    const later_link = broder_test_context_menu(web, null, a.url("about:blank#other-link"), false);
+    defer o.release(later_link);
+    const before_tabs = w.tabs.items.len;
+    send(link, "performActionForItemAtIndex:", void, .{@as(usize, 0)});
+    try std.testing.expectEqual(before_tabs + 1, w.tabs.items.len);
+    try std.testing.expect(w.selected() == tab);
+    try std.testing.expectEqualStrings("about:blank#clicked-link", o.text(w.tabs.items[w.tabs.items.len - 1].url));
+    const before_windows = app.windows.items.len;
+    send(link, "performActionForItemAtIndex:", void, .{@as(usize, 1)});
+    try std.testing.expectEqual(before_windows + 1, app.windows.items.len);
+    const new_window = app.windows.items[app.windows.items.len - 1];
+    try std.testing.expectEqualStrings("about:blank#clicked-link", o.text(new_window.selected().?.url));
+    const other_window_link = broder_test_context_menu(new_window.web(), null, a.url("about:blank#owning-window"), false);
+    defer o.release(other_window_link);
+    send(other_window_link, "performActionForItemAtIndex:", void, .{@as(usize, 0)});
+    try std.testing.expectEqual(@as(usize, 2), new_window.tabs.items.len);
+    try std.testing.expectEqualStrings("about:blank#owning-window", o.text(new_window.tabs.items[1].url));
+    try std.testing.expectEqual(before_tabs + 1, w.tabs.items.len);
+    send(new_window.native, "performClose:", void, .{@as(Id, null)});
+    const editable = broder_test_context_menu(web, proposed, a.url("https://broder.test/editable-link"), true);
+    defer o.release(editable);
+    try std.testing.expectEqual(@as(usize, 5), send(editable, "numberOfItems", usize, .{}));
+    try std.testing.expect(send(editable, "itemAtIndex:", Id, .{@as(usize, 3)}) == copy);
+
+    broder_test_clipboard_install(true);
+    defer broder_test_clipboard_install(false);
+    const pasteboard = send(o.cls("NSPasteboard"), "generalPasteboard", Id, .{});
+    const media_cases = .{
+        .{ "Copy Image URL", "https://broder.test/image%20one.png?size=2#image", @as(isize, 0) },
+        .{ "Copy Video URL", "https://broder.test/movie.mp4?token=123#t=2", @as(isize, 2) },
+        .{ "Copy Audio URL", "https://broder.test/sound.ogg?token=456#audio", @as(isize, 1) },
+    };
+    inline for (media_cases) |case| {
+        const url = a.url(case[1]);
+        const image = if (case[2] == 0) url else null;
+        const media = if (case[2] != 0) url else null;
+        for ([_]bool{ false, true }) |linked| {
+            const menu = broder_test_context_media_menu(web, if (linked) null else proposed, if (linked) a.url("about:blank#media-link") else null, image, media, case[2], false);
+            defer o.release(menu);
+            send(menu, "update", void, .{});
+            const item = send(menu, "itemWithTitle:", Id, .{str(case[0])});
+            // Each production request supplies a fresh proposed menu. Reuse
+            // this native-item fixture without keeping the previous Copy item.
+            defer if (!linked and item != null) send(menu, "removeItem:", void, .{item});
+            try std.testing.expect(item != null and send(item, "isEnabled", bool, .{}));
+            try std.testing.expect(!send(item, "isHidden", bool, .{}));
+            try std.testing.expectEqual(@as(usize, if (linked) 3 else 6), send(menu, "numberOfItems", usize, .{}));
+            if (linked) {
+                try std.testing.expectEqualStrings("Open Link in New Tab", o.text(send(send(menu, "itemAtIndex:", Id, .{@as(usize, 0)}), "title", Id, .{})));
+            } else {
+                try std.testing.expect(send(menu, "itemAtIndex:", Id, .{@as(usize, 3)}) == copy);
+                try std.testing.expect(send(menu, "itemAtIndex:", Id, .{@as(usize, 4)}) == inspect);
+            }
+            // A later hit and another selected tab must not change this URL.
+            const later = broder_test_context_media_menu(web, null, null, a.url("https://broder.test/later.png"), null, 0, false);
+            o.release(later);
+            try w.store.select(w.tabs.items[w.tabs.items.len - 1].id);
+            try w.sync();
+            const index = send(menu, "indexOfItem:", isize, .{item});
+            send(menu, "performActionForItemAtIndex:", void, .{index});
+            try std.testing.expectEqualStrings(case[1], o.text(send(pasteboard, "stringForType:", Id, .{str("public.utf8-plain-text")})));
+        }
+    }
+    try w.store.select(tab.id);
+    try w.sync();
+
+    // Real document navigations exercise WebKit's back/forward list and its
+    // native navigation actions without depending on any external website.
+    const manager = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const directory = send(send(manager, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(manager, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(manager, "removeItemAtURL:error:", bool, .{ directory, @as(Id, null) });
+    const one = send(directory, "URLByAppendingPathComponent:", Id, .{str("one.html")});
+    const two = send(directory, "URLByAppendingPathComponent:", Id, .{str("two.html")});
+    const three = send(directory, "URLByAppendingPathComponent:", Id, .{str("three.html")});
+    for ([_]Id{ one, two, three }) |url| {
+        const html = str("<!doctype html><title>Context menu fixture</title><h1 id=target>Inspect this element</h1>");
+        try std.testing.expect(send(html, "writeToURL:atomically:encoding:error:", bool, .{ url, true, @as(usize, 4), @as(Id, null) }));
+        _ = send(web, "loadFileURL:allowingReadAccessToURL:", Id, .{ url, directory });
+        try waitForPath(web, o.text(send(url, "path", Id, .{})));
+    }
+    const last = try testNavigationMenu(web, true, false);
+    defer o.release(last);
+    send(last, "performActionForItemAtIndex:", void, .{@as(usize, 0)});
+    try waitForPath(web, o.text(send(two, "path", Id, .{})));
+    const middle = try testNavigationMenu(web, true, true);
+    defer o.release(middle);
+    send(middle, "performActionForItemAtIndex:", void, .{@as(usize, 0)});
+    try waitForPath(web, o.text(send(one, "path", Id, .{})));
+    const first = try testNavigationMenu(web, false, true);
+    defer o.release(first);
+    send(first, "performActionForItemAtIndex:", void, .{@as(usize, 1)});
+    try waitForPath(web, o.text(send(two, "path", Id, .{})));
+
+    const develop = send(send(send(app.application, "mainMenu", Id, .{}), "itemWithTitle:", Id, .{str("Develop")}), "submenu", Id, .{});
+    try std.testing.expect(develop != null);
+    const inspector_item = send(develop, "itemAtIndex:", Id, .{@as(usize, 0)});
+    try std.testing.expectEqualStrings("Show Web Inspector", o.text(send(inspector_item, "title", Id, .{})));
+    try std.testing.expectEqualStrings("i", o.text(send(inspector_item, "keyEquivalent", Id, .{})));
+    try std.testing.expectEqual(command | option, send(inspector_item, "keyEquivalentModifierMask", usize, .{}));
+    try perform(w, .settings);
+    send(develop, "update", void, .{});
+    try std.testing.expect(!send(inspector_item, "isEnabled", bool, .{}));
+    try w.store.select(tab.id);
+    try w.sync();
+    send(develop, "update", void, .{});
+    try std.testing.expect(send(inspector_item, "isEnabled", bool, .{}));
+    const preferences = send(send(web, "configuration", Id, .{}), "preferences", Id, .{});
+    try std.testing.expect(send(preferences, "_developerExtrasEnabled", bool, .{}));
+    const viewport = native_ui.bounds(web);
+    const time_origin = try testJavaScript(web, "String(performance.timeOrigin)");
+    defer o.release(time_origin);
+    // Refuse to exercise show unless the native window suppression is active.
+    try std.testing.expect(broder_test_inspector_guard_ready());
+    const inspector = o.retain(web_inspector.get(web));
+    defer o.release(inspector);
+    try std.testing.expect(inspector != null);
+    try std.testing.expect(try testShortcut(w, "i", command | option, 34));
+    var frontend: Id = null;
+    const inspected = model.now() + 12;
+    while (model.now() < inspected) {
+        frontend = send(inspector, "extensionHostWebView", Id, .{});
+        if (frontend != null and send(frontend, "window", Id, .{}) != null and eqText(send(send(frontend, "URL", Id, .{}), "lastPathComponent", Id, .{}), "Main.html") and !send(frontend, "isLoading", bool, .{}) and send(inspector, "isConnected", bool, .{})) break;
+        pump();
+    }
+    try std.testing.expect(frontend != null and send(inspector, "isConnected", bool, .{}));
+    try std.testing.expectEqualStrings("Main.html", o.text(send(send(frontend, "URL", Id, .{}), "lastPathComponent", Id, .{})));
+    try std.testing.expect(send(frontend, "window", Id, .{}) != null and send(frontend, "window", Id, .{}) != w.native);
+    try std.testing.expect(broder_test_inspector_presentation_attempted());
+    try std.testing.expectEqual(viewport, native_ui.bounds(web));
+    try std.testing.expect(send(web, "window", Id, .{}) == w.native);
+    const after_origin = try testJavaScript(web, "String(performance.timeOrigin)");
+    defer o.release(after_origin);
+    try std.testing.expect(eq(time_origin, after_origin));
+    try std.testing.expect(send(inspector, "delegate", Id, .{}) == app.delegate);
+    const before_inspector_windows = app.windows.items.len;
+    const opened = try testJavaScript(frontend, "InspectorFrontendHost.openURLExternally('about:blank#inspector-resource'); true");
+    o.release(opened);
+    const open_deadline = model.now() + 8;
+    while (app.windows.items.len == before_inspector_windows and model.now() < open_deadline) pump();
+    try std.testing.expectEqual(before_inspector_windows + 1, app.windows.items.len);
+    const inspector_window = app.windows.items[app.windows.items.len - 1];
+    try std.testing.expectEqualStrings("about:blank#inspector-resource", o.text(inspector_window.selected().?.url));
+    try std.testing.expectEqual(w.mode, inspector_window.mode);
+    send(inspector_window.native, "performClose:", void, .{@as(Id, null)});
+    try std.testing.expect(broder_test_desktop_isolated());
+    try w.store.close(tab.id);
+    try w.sync();
+    const closed = model.now() + 8;
+    while (send(inspector, "isConnected", bool, .{}) and model.now() < closed) pump();
+    try std.testing.expect(!send(inspector, "isConnected", bool, .{}));
+    try std.testing.expect(!send(inspector, "isVisible", bool, .{}));
+    try std.testing.expect(send(inspector, "delegate", Id, .{}) == null);
+}
+
+fn waitForPath(web: Id, path: []const u8) !void {
+    const deadline = model.now() + 8;
+    while ((!eqText(send(send(web, "URL", Id, .{}), "path", Id, .{}), path) or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings(path, o.text(send(send(web, "URL", Id, .{}), "path", Id, .{})));
+    try std.testing.expect(!send(web, "isLoading", bool, .{}));
+}
+
+fn snapshot(w: *Window, path: []const u8) !void {
+    send(w.native, "displayIfNeeded", void, .{});
+    try snapshotRegion(w.root, native_ui.bounds(w.root), path);
+}
+
+fn snapshotRegion(view: Id, rect: o.Rect, path: []const u8) !void {
+    send(view, "displayIfNeeded", void, .{});
+    const bitmap = send(view, "bitmapImageRepForCachingDisplayInRect:", Id, .{rect});
+    send(view, "cacheDisplayInRect:toBitmapImageRep:", void, .{ rect, bitmap });
+    const properties = o.new("NSDictionary");
+    defer o.release(properties);
+    const data = send(bitmap, "representationUsingType:properties:", Id, .{ @as(usize, 4), properties });
+    try std.testing.expect(send(data, "writeToFile:atomically:", bool, .{ str(path), true }));
+}
+
+extern "c" fn broder_test_icon_fetch(Id, ?*anyopaque, *const fn (?*anyopaque, Id) callconv(.c) void) Id;
+extern "c" fn broder_test_icons_start(Id) void;
+extern "c" fn broder_test_icons_stop() void;
+extern "c" fn broder_test_icon_requests() c_int;
+extern "c" fn broder_test_prepare(Id, bool) void;
+extern "c" fn broder_test_desktop_isolated() bool;
+extern "c" fn broder_test_click(Id, f64, f64, Id, usize) bool;
+extern "c" fn broder_test_key(Id, [*:0]const u8, usize, u16) bool;
+fn testClick(control_: Id) !void {
+    const bounds = native_ui.bounds(control_);
+    try std.testing.expect(broder_test_click(control_, bounds.origin.x + bounds.size.width / 2, bounds.origin.y + bounds.size.height / 2, control_, 0));
+}
+extern "c" fn broder_test_wait_keys(Id) bool;
+extern "c" fn broder_test_key_event(Id, [*:0]const u8, usize, u16) Id;
+fn testShortcut(w: *Window, chars: [*:0]const u8, modifiers: usize, code: u16) !bool {
+    const event = broder_test_key_event(w.native, chars, modifiers, code);
+    defer o.release(event);
+    return send(w.native, "performKeyEquivalent:", bool, .{event});
+}
+fn testUnhandledZoomShortcut(w: *Window, chars: [*:0]const u8, code: u16) !void {
+    const level = send(w.web(), "pageZoom", f64, .{});
+    const expected = if (std.mem.eql(u8, std.mem.span(chars), "0")) 1 else level + @as(f64, if (std.mem.eql(u8, std.mem.span(chars), "-")) -0.1 else 0.1);
+    try std.testing.expect(broder_test_key(w.native, chars, command, code));
+    try std.testing.expect(broder_test_key_up(w.native, chars, command, code));
+    try std.testing.expect(broder_test_wait_keys(w.web()));
+    try expectPageZoom(w.web(), expected);
+    // Reset can leave pageZoom unchanged while magnification commits.
+    if (std.mem.eql(u8, std.mem.span(chars), "0")) try expectMagnification(w.web(), 1);
+}
+const Evaluation = struct { done: bool = false, failed: bool = false, result: Id = null };
+fn evaluated(context: ?*anyopaque, result: Id, error_: Id) callconv(.c) void {
+    const e: *Evaluation = @ptrCast(@alignCast(context.?));
+    e.* = .{ .done = true, .failed = error_ != null, .result = o.retain(result) };
+}
+fn pump() void {
+    const runloop = send(o.cls("NSRunLoop"), "currentRunLoop", Id, .{});
+    const until = send(o.cls("NSDate"), "dateWithTimeIntervalSinceNow:", Id, .{@as(f64, 0.01)});
+    _ = send(runloop, "runMode:beforeDate:", bool, .{ str("kCFRunLoopDefaultMode"), until });
+}
+
+extern "c" fn broder_test_clock() f64;
+fn benchmarkPalette(w: *Window) !void {
+    std.debug.print("PALETTE_MODE hidden={any} render=update_and_displayIfNeeded\n", .{hiddenTests()});
+    const db = w.store.db;
+    const queries = [_][]const u8{ "", "e", "ex", "exa", "example", "example 9", "zz-no-such-page-zz", "example 9", "example", "exa", "ex", "" };
+    for ([_]usize{ 1000, 10000, 100000 }) |count| {
+        try db.exec("DELETE FROM visits");
+        var buffer: [1024]u8 = undefined;
+        const insert = try std.fmt.bufPrint(&buffer, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < {d}) INSERT INTO visits(url,title,visited_at) SELECT 'https://example.test/page/' || i,'Example page ' || i,i FROM n", .{count});
+        try db.execute(insert, &.{});
+        try db.exec("VACUUM");
+        const bytes = try db.scalar("PRAGMA page_count", &.{}) * try db.scalar("PRAGMA page_size", &.{});
+        std.debug.print("PALETTE_STORAGE visits={d} database_bytes={d}\n", .{ count, bytes });
+        var query_ms: [24]f64 = undefined;
+        var render_ms: [24]f64 = undefined;
+        var total_ms: [24]f64 = undefined;
+        // One complete warmup, then two measured typing/backspace sequences.
+        for (0..3) |pass| for (queries, 0..) |query, i| {
+            const pool = o.pool();
+            ui.native.textField(w.input).setText(query);
+            const began = broder_test_clock();
+            try w.filterResults();
+            const searched = broder_test_clock();
+            w.renderResults();
+            send(w.native, "displayIfNeeded", void, .{});
+            const finished = broder_test_clock();
+            if (pass == 2) std.debug.print("PALETTE_QUERY query={s} query_ms={d:.3} render_ms={d:.3}\n", .{ query, (searched - began) * 1000, (finished - searched) * 1000 });
+            if (pass > 0) {
+                const index = (pass - 1) * queries.len + i;
+                query_ms[index] = (searched - began) * 1000;
+                render_ms[index] = (finished - searched) * 1000;
+                total_ms[index] = (finished - began) * 1000;
+            }
+            o.release(pool);
+        };
+        inline for (.{ .{ "query", &query_ms }, .{ "render", &render_ms }, .{ "total", &total_ms } }) |entry| {
+            std.mem.sort(f64, entry[1], {}, struct {
+                fn less(_: void, x: f64, y: f64) bool {
+                    return x < y;
+                }
+            }.less);
+            std.debug.print("PALETTE_BENCH visits={d} stage={s} median_ms={d:.3} p95_ms={d:.3} max_ms={d:.3} samples=24\n", .{ count, entry[0], (entry[1][11] + entry[1][12]) / 2, entry[1][22], entry[1][23] });
+        }
+    }
+    try benchmarkScans(w);
+}
+fn benchmarkScans(w: *Window) !void {
+    const queries = [_][]const u8{ "absentneedle", "example", "cafe", "é", "ＴＹＰＥ" };
+    for ([_]bool{ false, true }) |unicode| {
+        if (unicode) try w.store.db.exec("UPDATE visits SET title='Café Ｔｙｐｅ—safe page '||id");
+        for (queries) |query| {
+            var samples: [5]f64 = undefined;
+            for (0..6) |pass| {
+                const pool = o.pool();
+                ui.native.textField(w.input).setText(query);
+                const began = broder_test_clock();
+                try w.filterResults();
+                const finished = broder_test_clock();
+                if (pass > 0) samples[pass - 1] = (finished - began) * 1000;
+                o.release(pool);
+            }
+            std.mem.sort(f64, &samples, {}, struct {
+                fn less(_: void, x: f64, y: f64) bool {
+                    return x < y;
+                }
+            }.less);
+            std.debug.print("PALETTE_SCAN visits=100000 unicode={any} query={s} median_ms={d:.3} max_ms={d:.3} samples=5\n", .{ unicode, query, samples[2], samples[4] });
+        }
+    }
+}
+
+extern "c" fn broder_test_cookie_set(Id, [*:0]const u8) bool;
+extern "c" fn broder_test_cookie_has(Id, [*:0]const u8) c_int;
+extern "c" fn broder_test_private_download() Id;
+fn websiteData(web: Id) Id {
+    return send(send(web, "configuration", Id, .{}), "websiteDataStore", Id, .{});
+}
+fn testPrivateWindows(regular: *Window) !void {
+    _ = try regular.store.add(.web, a.url("about:blank"), true);
+    try regular.sync();
+    regular.dismissPalette();
+    const disk = regular.store.db;
+    const regular_windows = try disk.scalar("SELECT count(*) FROM windows", &.{});
+    const regular_visits = try disk.scalar("SELECT count(*) FROM visits", &.{});
+    const before_private = app.windows.items.len;
+    try std.testing.expect(try testShortcut(regular, "N", command | shift, 45));
+    try std.testing.expectEqual(before_private + 1, app.windows.items.len);
+    const private = app.windows.items[app.windows.items.len - 1];
+    try std.testing.expectEqual(Window.Mode.private, private.mode);
+    try std.testing.expectEqualStrings("New Tab — Broder — Private Browsing", o.text(send(private.native, "title", Id, .{})));
+    defer if (!private.closed) send(private.native, "performClose:", void, .{@as(Id, null)});
+    const separate = try makeWindowMode(null, null, true, .private, null);
+    defer if (!separate.closed) send(separate.native, "performClose:", void, .{@as(Id, null)});
+    // A separately requested private window starts clean; related windows inherit.
+    try std.testing.expect(private.store.db.handle != disk.handle);
+    try std.testing.expect(private.store.db.handle != separate.store.db.handle);
+    try std.testing.expect(!send(private.session.?.website_data, "isPersistent", bool, .{}));
+    try std.testing.expect(private.session.?.website_data != separate.session.?.website_data);
+    try std.testing.expect(send(websiteData(regular.web()), "isPersistent", bool, .{}));
+    const files = try private.store.db.query("PRAGMA database_list", &.{});
+    {
+        defer files.deinit();
+        while (try files.next()) try std.testing.expectEqualStrings("", files.text(2));
+    }
+    try std.testing.expectEqual(@as(i64, 2), try private.store.db.scalar("PRAGMA temp_store", &.{}));
+    try std.testing.expect(broder_test_cookie_set(private.session.?.website_data, "private-secret"));
+    try std.testing.expectEqual(@as(c_int, 1), broder_test_cookie_has(private.session.?.website_data, "private-secret"));
+    try std.testing.expectEqual(@as(c_int, 0), broder_test_cookie_has(separate.session.?.website_data, "private-secret"));
+    try std.testing.expectEqual(@as(c_int, 0), broder_test_cookie_has(websiteData(regular.web()), "private-secret"));
+
+    private.session.?.icons.fetch = broder_test_icon_fetch;
+    const source = private.selected().?;
+    try std.testing.expect(source.web == null and private.palette_embedded);
+    try load(private, source, a.url("about:blank"));
+    _ = send(source.web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Private sentinel</title><link rel=icon href=https://broder.test/private-only.png><h1>Private fixture</h1>"), a.url("https://private.broder.test/sentinel") });
+    const deadline = model.now() + 8;
+    while ((!eqText(send(source.web, "title", Id, .{}), "Private sentinel") or send(source.web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings("Private sentinel", o.text(send(source.web, "title", Id, .{})));
+    // Exercise the same completion/recording path as ordinary browsing.
+    didFinish(app.delegate, o.sel("webView:didFinishNavigation:"), source.web, source.navigation);
+    try std.testing.expect(try private.store.db.scalar("SELECT count(*) FROM visits WHERE title='Private sentinel'", &.{}) > 0);
+    const stored = try testJavaScript(source.web, "localStorage.setItem('private-sentinel','secret'); localStorage.getItem('private-sentinel')");
+    defer o.release(stored);
+    try std.testing.expectEqualStrings("secret", o.text(stored));
+    const icon_deadline = model.now() + 8;
+    while (source.favicon == null and model.now() < icon_deadline) pump();
+    try std.testing.expect(source.favicon != null);
+    try std.testing.expect(private.session.?.icons.entries.items.len > 0);
+    try std.testing.expectEqual(@as(usize, 0), separate.session.?.icons.entries.items.len);
+    for (app.icon_cache.entries.items) |entry| try std.testing.expect(!eqText(entry.key, "https://broder.test/private-only.png"));
+    separate.session.?.icons.fetch = broder_test_icon_fetch;
+    try load(separate, separate.selected().?, a.url("about:blank"));
+    _ = send(separate.web(), "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Separate private root</title><link rel=icon href=https://broder.test/private-only.png>"), a.url("https://private.broder.test/other") });
+    const separate_deadline = model.now() + 8;
+    while ((!eqText(send(separate.web(), "title", Id, .{}), "Separate private root") or send(separate.web(), "isLoading", bool, .{})) and model.now() < separate_deadline) pump();
+    try std.testing.expectEqualStrings("Separate private root", o.text(send(separate.web(), "title", Id, .{})));
+    const isolated_storage = try testJavaScript(separate.web(), "localStorage.getItem('private-sentinel') || ''");
+    defer o.release(isolated_storage);
+    try std.testing.expectEqualStrings("", o.text(isolated_storage));
+    const separate_icon_deadline = model.now() + 8;
+    while (separate.selected().?.favicon == null and model.now() < separate_icon_deadline) pump();
+    try std.testing.expect(separate.selected().?.favicon != null);
+    // Identical icon URLs in independent groups are fetched and decoded separately.
+    try std.testing.expect(separate.selected().?.favicon != source.favicon);
+    for (app.icon_cache.entries.items) |entry| try std.testing.expect(!eqText(entry.key, "https://broder.test/private-only.png"));
+
+    const closed = try private.store.add(.web, null, true);
+    try private.store.db.execute("UPDATE tabs SET url='https://private.broder.test/closed',title='Closed private sentinel' WHERE id=?", &.{value(closed)});
+    try private.store.close(closed);
+    const reopened_tab = try private.store.reopen();
+    try std.testing.expect(reopened_tab != null);
+    try std.testing.expectEqualStrings("https://private.broder.test/closed", o.text(try private.store.db.string("SELECT url FROM tabs WHERE id=?", &.{value(reopened_tab)})));
+    // Remove the fixture before sync to avoid contacting any external server.
+    try private.store.close(reopened_tab);
+    try private.store.select(source.id);
+    try private.sync();
+    try policies.set(private.store.db, .camera, "https://private.broder.test", .allow);
+    try model.setZoom(private.store.db, a.url("https://private.broder.test"), 1.5);
+    try std.testing.expectEqual(policies.Decision.ask, try policies.get(disk, .camera, "https://private.broder.test"));
+    try std.testing.expectEqual(@as(f64, 1), try model.zoom(separate.store.db, a.url("https://private.broder.test")));
+    const results = try regular.store.search("Private sentinel");
+    {
+        defer results.deinit();
+        try std.testing.expect(!try results.next());
+    }
+
+    // Context-menu child window retains private storage and survives its parent.
+    const menu = broder_test_context_menu(source.web, null, a.url("about:blank#private-child"), false);
+    defer o.release(menu);
+    send(menu, "performActionForItemAtIndex:", void, .{@as(usize, 1)});
+    const child = app.windows.items[app.windows.items.len - 1];
+    defer if (!child.closed) send(child.native, "performClose:", void, .{@as(Id, null)});
+    try std.testing.expect(child.store.db.handle == private.store.db.handle);
+    try std.testing.expect(websiteData(child.web()) == websiteData(source.web));
+    try std.testing.expectEqual(Window.Mode.private, child.mode);
+    try std.testing.expect(child.session == private.session);
+    try std.testing.expect(child.iconCache() == private.iconCache());
+    const child_results = try separate.store.search("Private sentinel");
+    {
+        defer child_results.deinit();
+        while (try child_results.next()) try std.testing.expect(!std.mem.eql(u8, child_results.text(4), "tab"));
+    }
+    const config = o.new("WKWebViewConfiguration");
+    defer o.release(config);
+    const popup = createWeb(app.delegate, o.sel("webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:"), source.web, config, null, null);
+    try std.testing.expect(popup != null);
+    try std.testing.expect(websiteData(popup) == websiteData(source.web));
+
+    // Move the actual live web view; don't reload it or lose its DOM/storage.
+    const original_web = source.web;
+    try moveTab(private, 0);
+    const moved = app.windows.items[app.windows.items.len - 1];
+    defer if (!moved.closed) send(moved.native, "performClose:", void, .{@as(Id, null)});
+    try std.testing.expect(moved.web() == original_web);
+    // Inspector resources follow the inspected view after a move and inherit
+    // its private session, even when another regular window is active.
+    const moved_inspector = web_inspector.get(original_web);
+    try std.testing.expect(send(moved_inspector, "delegate", Id, .{}) == app.delegate);
+    send(app.delegate, "windowDidBecomeKey:", void, .{send(o.cls("NSNotification"), "notificationWithName:object:", Id, .{ str("NSWindowDidBecomeKeyNotification"), regular.native })});
+    const before_inspector_windows = app.windows.items.len;
+    send(send(moved_inspector, "delegate", Id, .{}), "inspector:openURLExternally:", void, .{ moved_inspector, a.url("about:blank#private-inspector-resource") });
+    try std.testing.expectEqual(before_inspector_windows + 1, app.windows.items.len);
+    const resource_window = app.windows.items[app.windows.items.len - 1];
+    try std.testing.expectEqualStrings("about:blank#private-inspector-resource", o.text(resource_window.selected().?.url));
+    try std.testing.expectEqual(Window.Mode.private, resource_window.mode);
+    try std.testing.expect(resource_window.store.db.handle == moved.store.db.handle);
+    try std.testing.expect(websiteData(resource_window.web()) == websiteData(original_web));
+    send(resource_window.native, "performClose:", void, .{@as(Id, null)});
+    const still_stored = try testJavaScript(moved.web(), "localStorage.getItem('private-sentinel')");
+    defer o.release(still_stored);
+    try std.testing.expectEqualStrings("secret", o.text(still_stored));
+    const download = broder_test_private_download();
+    defer o.release(download);
+    becameDownload(app.delegate, o.sel("webView:navigationAction:didBecomeDownload:"), moved.web(), null, download);
+    try std.testing.expectEqual(@as(i64, 1), try moved.store.db.scalar("SELECT count(*) FROM downloads WHERE source LIKE '%secret-download'", &.{}));
+    try std.testing.expectEqual(@as(i64, 0), try disk.scalar("SELECT count(*) FROM downloads WHERE source LIKE '%secret-download'", &.{}));
+    downloadFinished(app.delegate, o.sel("downloadDidFinish:"), download);
+    try moved.store.select(source.id);
+    try moved.sync();
+
+    send(private.native, "performClose:", void, .{@as(Id, null)});
+    try std.testing.expect(private.downloadManager() == null);
+    try std.testing.expectEqual(@as(c_int, 1), broder_test_cookie_has(websiteData(child.web()), "private-secret"));
+    try std.testing.expect(try child.store.db.scalar("SELECT count(*) FROM visits", &.{}) > 0);
+    try std.testing.expectEqual(regular_windows, try disk.scalar("SELECT count(*) FROM windows", &.{}));
+    try std.testing.expectEqual(regular_visits, try disk.scalar("SELECT count(*) FROM visits", &.{}));
+    try std.testing.expectEqual(@as(i64, 0), try disk.scalar("SELECT count(*) FROM tabs WHERE url LIKE '%private.broder.test%'", &.{}));
+    send(child.native, "performClose:", void, .{@as(Id, null)});
+    try testPrivateDownload(moved, disk);
+    try std.testing.expect(private.session == null and child.session == null and moved.session == null);
+    try std.testing.expectError(error.InvalidParentWindow, makeWindowMode(null, null, true, .private, private));
+    const fresh = try makeWindowMode(null, null, true, .private, null);
+    defer send(fresh.native, "performClose:", void, .{@as(Id, null)});
+    try std.testing.expectEqual(@as(c_int, 0), broder_test_cookie_has(fresh.session.?.website_data, "private-secret"));
+    try std.testing.expectEqual(@as(i64, 0), try fresh.store.db.scalar("SELECT count(*) FROM visits", &.{}));
+    try std.testing.expect(try fresh.store.reopen() == null);
+    if (getenv("BRODER_SNAPSHOT")) |path| {
+        var screenshot_path: [4096]u8 = undefined;
+        try snapshot(fresh, try std.fmt.bufPrint(&screenshot_path, "{s}.private.png", .{std.mem.span(path)}));
+        try fresh.presentPalette(false);
+        try snapshot(fresh, try std.fmt.bufPrint(&screenshot_path, "{s}.private-palette.png", .{std.mem.span(path)}));
+        fresh.dismissPalette();
+        // Capture each built-in surface with the same chrome in both modes.
+        for ([_]Window.Mode{ .regular, .private }) |mode| {
+            const preview = try makeWindowMode(null, null, false, mode, null);
+            defer send(preview.native, "performClose:", void, .{@as(Id, null)});
+            try snapshot(preview, try std.fmt.bufPrint(&screenshot_path, "{s}.{s}-empty.png", .{ std.mem.span(path), @tagName(mode) }));
+            for ([_]model.Kind{ .web, .history, .settings, .downloads }) |kind| {
+                _ = try preview.store.add(kind, null, true);
+                try preview.sync();
+                try snapshot(preview, try std.fmt.bufPrint(&screenshot_path, "{s}.{s}-{s}.png", .{ std.mem.span(path), @tagName(mode), @tagName(kind) }));
+            }
+        }
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn broder_test_private_server_start(*c_int) Id;
+extern "c" fn broder_test_private_server_stop(Id) void;
+extern "c" fn broder_test_context_download(Id, Id) bool;
+fn testPrivateDownload(w: *Window, regular: sql.Database) !void {
+    const source_web = w.web();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const directory = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(files, "removeItemAtURL:error:", bool, .{ directory, @as(Id, null) });
+    try w.store.db.setSetting("downloads.directory", a.absolute(directory));
+    var buffer: [128]u8 = undefined;
+    const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/download", .{port}));
+    try load(w, w.selected().?, url);
+    const deadline = model.now() + 10;
+    while (try w.store.db.scalar("SELECT count(*) FROM downloads WHERE source=? AND status='completed'", &.{value(str(a.absolute(url)))}) == 0 and model.now() < deadline) pump();
+    const destination = try w.store.db.string("SELECT destination FROM downloads WHERE source=? AND status='completed'", &.{value(str(a.absolute(url)))});
+    try std.testing.expect(destination != null);
+    try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT received_bytes=21 AND total_bytes=21 AND fraction=1 FROM downloads WHERE source=? AND status='completed'", &.{value(str(a.absolute(url)))}));
+    const saved = o.retain(a.url(o.text(destination)));
+    defer o.release(saved);
+    const data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{saved});
+    const content = send(send(o.cls("NSString"), "alloc", Id, .{}), "initWithData:encoding:", Id, .{ data, @as(usize, 4) });
+    defer o.release(content);
+    try std.testing.expectEqualStrings("Broder download test\n", o.text(content));
+    try std.testing.expectEqual(@as(i64, 0), try regular.scalar("SELECT count(*) FROM downloads WHERE source=?", &.{value(str(a.absolute(url)))}));
+    try w.store.db.execute("INSERT INTO downloads(id,source,name,status,started_at) VALUES ('retry-private',?,'report','failed',0)", &.{value(str(a.absolute(url)))});
+    const button = w.ui_scope.button(v(w.content), .{ .identifier = "retry-private" });
+    retryDownload(w, button);
+    const retried_deadline = model.now() + 10;
+    while (!eqText(try w.store.db.string("SELECT status FROM downloads WHERE id='retry-private'", &.{}), "completed") and model.now() < retried_deadline) pump();
+    try std.testing.expectEqualStrings("completed", o.text(try w.store.db.string("SELECT status FROM downloads WHERE id='retry-private'", &.{})));
+    try std.testing.expect(websiteData(w.session.?.download_host) == websiteData(source_web));
+    try std.testing.expect(!send(websiteData(w.session.?.download_host), "isPersistent", bool, .{}));
+    send(w.native, "performClose:", void, .{@as(Id, null)});
+    // Closing private storage forgets the record but never deletes saved files.
+    try std.testing.expect(send(files, "fileExistsAtPath:", bool, .{send(saved, "path", Id, .{})}));
+}
+
+fn testDownloadInitiation() !void {
+    app.download_manager = .{ .db = app.database.?, .delegate = app.delegate, .changed = downloadsChanged, .progress_changed = downloadsProgressChanged };
+    defer {
+        app.download_manager.?.deinit();
+        app.download_manager = null;
+    }
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const directory = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(files, "removeItemAtURL:error:", bool, .{ directory, @as(Id, null) });
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer closeWindow(w);
+        w.dismissPalette();
+        // The selected destination need not exist yet.
+        const download_directory = send(directory, "URLByAppendingPathComponent:", Id, .{str(@tagName(mode))});
+        try w.store.db.setSetting("downloads.directory", a.absolute(download_directory));
+        var buffer: [128]u8 = undefined;
+        const page_url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/download-page", .{port}));
+        try load(w, w.selected().?, page_url);
+        try waitForPath(w.web(), "/download-page");
+        const source = w.selected().?;
+        const web = source.web;
+        // Context-menu downloads use a separate WebKit delegate callback.
+        // Deliver real image transfers through that registered selector.
+        const image_url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/download-image.png", .{port}));
+        for (0..2) |attempt| {
+            try w.store.select(source.id);
+            try w.sync();
+            const before = try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{});
+            try std.testing.expect(broder_test_context_download(web, image_url));
+            const deadline = model.now() + 8;
+            while (try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{}) == before and model.now() < deadline) pump();
+            try std.testing.expectEqual(before + 1, try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{}));
+            try std.testing.expectEqual(model.Kind.downloads, w.selected().?.kind);
+            try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT count(*) FROM tabs WHERE window_id=? AND kind='downloads'", &.{value(w.store.window)}));
+            const destination = a.url(o.text(try w.store.db.string("SELECT destination FROM downloads WHERE source=? ORDER BY started_at DESC LIMIT 1", &.{value(str(a.absolute(image_url)))})));
+            try std.testing.expectEqualStrings(if (attempt == 0) "download-image.png" else "download-image (1).png", o.text(send(destination, "lastPathComponent", Id, .{})));
+            const data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{destination});
+            const expected = @embedFile("fixtures/favicon.png");
+            try std.testing.expectEqual(expected.len, send(data, "length", usize, .{}));
+            try std.testing.expectEqualSlices(u8, expected, send(data, "bytes", [*]const u8, .{})[0..expected.len]);
+            try std.testing.expectEqualStrings("/download-page", o.text(send(send(web, "URL", Id, .{}), "path", Id, .{})));
+        }
+        const cases = .{
+            .{ "document.getElementById('attachment').click(); true", "Broder attachment test\n", "attachment.txt" },
+            .{ "save('/inline-download', 'javascript.txt'); true", "Broder attachment test\n", "javascript.txt" },
+            .{ "saveBlob(); true", "Broder blob test\n", "blob.txt" },
+            .{ "fetch('/inline-download').then(r => r.blob()).then(b => save(URL.createObjectURL(b), 'fetch.txt')); true", "Broder attachment test\n", "fetch.txt" },
+            .{ "save('data:text/plain,Broder%20data%20test%0A', 'data.txt'); true", "Broder data test\n", "data.txt" },
+        };
+        inline for (cases) |case| {
+            errdefer std.debug.print("Download fixture failed ({s}): {s}; status={s}; error={s}\n", .{ @tagName(mode), case[0], o.text(w.store.db.string("SELECT status FROM downloads ORDER BY started_at DESC LIMIT 1", &.{}) catch null), o.text(w.store.db.string("SELECT error FROM downloads ORDER BY started_at DESC LIMIT 1", &.{}) catch null) });
+            const before = try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{});
+            try w.store.select(source.id);
+            try w.sync();
+            const result = try testJavaScript(web, case[0]);
+            o.release(result);
+            const deadline = model.now() + 8;
+            while (try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{}) == before and model.now() < deadline) pump();
+            try std.testing.expectEqual(before + 1, try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{}));
+            const destination = try w.store.db.string("SELECT destination FROM downloads WHERE status='completed' ORDER BY started_at DESC LIMIT 1", &.{});
+            try std.testing.expectEqualStrings(case[2], o.text(send(a.url(o.text(destination)), "lastPathComponent", Id, .{})));
+            const data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{a.url(o.text(destination))});
+            const content = send(send(o.cls("NSString"), "alloc", Id, .{}), "initWithData:encoding:", Id, .{ data, @as(usize, 4) });
+            defer o.release(content);
+            try std.testing.expectEqualStrings(case[1], o.text(content));
+            try std.testing.expectEqualStrings("/download-page", o.text(send(send(web, "URL", Id, .{}), "path", Id, .{})));
+            try std.testing.expectEqual(model.Kind.downloads, w.selected().?.kind);
+            try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT count(*) FROM tabs WHERE window_id=? AND kind='downloads'", &.{value(w.store.window)}));
+        }
+        const pdf_url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/inline.pdf", .{port}));
+        try w.store.select(source.id);
+        try w.sync();
+        try load(w, source, pdf_url);
+        try waitForPath(web, "/inline.pdf");
+        const pdf_data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{pdf_url});
+        try std.testing.expect(send(pdf_data, "length", usize, .{}) > 100);
+        for (0..2) |attempt| {
+            try w.store.select(source.id);
+            try w.sync();
+            const before_pdf = try w.store.db.scalar("SELECT count(*) FROM downloads WHERE source=? AND status='completed'", &.{.{ .text = a.absolute(pdf_url) }});
+            send(app.delegate, "_webView:saveDataToFile:suggestedFilename:mimeType:originatingURL:", void, .{ web, pdf_data, str("inline.pdf"), str("application/pdf"), pdf_url });
+            try std.testing.expectEqual(before_pdf + 1, try w.store.db.scalar("SELECT count(*) FROM downloads WHERE source=? AND status='completed'", &.{.{ .text = a.absolute(pdf_url) }}));
+            const saved_pdf = a.url(o.text(try w.store.db.string("SELECT destination FROM downloads WHERE source=? ORDER BY started_at DESC LIMIT 1", &.{.{ .text = a.absolute(pdf_url) }})));
+            try std.testing.expectEqualStrings(if (attempt == 0) "inline.pdf" else "inline (1).pdf", o.text(send(saved_pdf, "lastPathComponent", Id, .{})));
+            const saved_data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{saved_pdf});
+            try std.testing.expectEqual(send(pdf_data, "length", usize, .{}), send(saved_data, "length", usize, .{}));
+            try std.testing.expectEqualSlices(u8, send(pdf_data, "bytes", [*]const u8, .{})[0..send(pdf_data, "length", usize, .{})], send(saved_data, "bytes", [*]const u8, .{})[0..send(saved_data, "length", usize, .{})]);
+            try std.testing.expectEqual(model.Kind.downloads, w.selected().?.kind);
+        }
+    }
+    try app.database.?.execute("DELETE FROM settings WHERE key='downloads.directory'", &.{});
+}
+
+fn findDownloadButton(view: Id, title: []const u8, id: []const u8) Id {
+    if (send(view, "isKindOfClass:", bool, .{o.cls("NSButton")}) and eqText(send(view, "title", Id, .{}), title) and (id.len == 0 or eqText(send(view, "identifier", Id, .{}), id))) return view;
+    const children = send(view, "subviews", Id, .{});
+    for (0..send(children, "count", usize, .{})) |i| {
+        if (findDownloadButton(send(children, "objectAtIndex:", Id, .{i}), title, id)) |button| return button;
+    }
+    return null;
+}
+
+fn testDownloadProgressEvents() !void {
+    app.download_manager = .{ .db = app.database.?, .delegate = app.delegate, .changed = downloadsChanged, .progress_changed = downloadsProgressChanged };
+    defer {
+        app.download_manager.?.deinit();
+        app.download_manager = null;
+    }
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const directory = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(files, "removeItemAtURL:error:", bool, .{ directory, @as(Id, null) });
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, null, true, mode, null);
+        defer closeWindow(w);
+        w.dismissPalette();
+        try w.store.db.setSetting("downloads.directory", a.absolute(directory));
+        var buffer: [128]u8 = undefined;
+        const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/slow", .{port}));
+        try load(w, w.selected().?, url);
+        const deadline = model.now() + 8;
+        const query = "SELECT id FROM downloads WHERE source=? AND status='downloading' AND received_bytes>0 AND total_bytes>received_bytes AND fraction>0 AND fraction<1";
+        var id: Id = null;
+        while (id == null and model.now() < deadline) {
+            pump();
+            id = try w.store.db.string(query, &.{value(str(a.absolute(url)))});
+        }
+        try std.testing.expect(id != null);
+        try std.testing.expectEqual(model.Kind.downloads, w.selected().?.kind);
+        try std.testing.expectEqual(@as(usize, 1), w.download_progress.items.len);
+        const native_page = w.native_page;
+        const row = w.download_progress.items[0];
+        const initial_fraction = send(ui.native.id(row.progress), "doubleValue", f64, .{});
+        const progress_deadline = model.now() + 8;
+        while (send(ui.native.id(row.progress), "doubleValue", f64, .{}) <= initial_fraction and model.now() < progress_deadline) pump();
+        try std.testing.expect(send(ui.native.id(row.progress), "doubleValue", f64, .{}) > initial_fraction);
+        try std.testing.expect(w.native_page == native_page);
+        try std.testing.expectEqualStrings(o.text(downloadBytes(try w.store.db.scalar("SELECT received_bytes FROM downloads WHERE id=?", &.{value(id)}), try w.store.db.scalar("SELECT total_bytes FROM downloads WHERE id=?", &.{value(id)}))), o.text(send(ui.native.id(row.label), "stringValue", Id, .{})));
+        const manager = w.downloadManager().?;
+        const cancel_button = findDownloadButton(w.native_page, "Cancel", o.text(id));
+        try std.testing.expect(cancel_button != null);
+        try testClick(cancel_button);
+        const cancel_deadline = model.now() + 8;
+        while (!eqText(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)}), "cancelled") and model.now() < cancel_deadline) pump();
+        try std.testing.expectEqualStrings("cancelled", o.text(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)})));
+        // Retry from the source so the fixture need not implement HTTP ranges.
+        try w.store.db.execute("UPDATE downloads SET resume_data=NULL WHERE id=?", &.{value(id)});
+        const retry_button = findDownloadButton(w.native_page, "Retry", o.text(id));
+        try std.testing.expect(retry_button != null);
+        try testClick(retry_button);
+        const retry_deadline = model.now() + 8;
+        const previous_bytes = try w.store.db.scalar("SELECT received_bytes FROM downloads WHERE id=?", &.{value(id)});
+        while (try w.store.db.scalar("SELECT received_bytes FROM downloads WHERE id=?", &.{value(id)}) == previous_bytes and model.now() < retry_deadline) pump();
+        try std.testing.expect(try w.store.db.scalar("SELECT received_bytes FROM downloads WHERE id=?", &.{value(id)}) != previous_bytes);
+        manager.cancel(o.text(id));
+        const final_deadline = model.now() + 8;
+        while (!eqText(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)}), "cancelled") and model.now() < final_deadline) pump();
+        try std.testing.expectEqualStrings("cancelled", o.text(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)})));
+        const clear_button = findDownloadButton(w.native_page, "Clear Finished", "");
+        try std.testing.expect(clear_button != null);
+        try testClick(clear_button);
+        try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM downloads", &.{}));
+    }
+    try app.database.?.execute("DELETE FROM settings WHERE key='downloads.directory'", &.{});
+}
+
+extern "c" fn broder_test_drag_create(Id, Id, Id, f64) Id;
+extern "c" fn broder_test_drag_dispose(Id) void;
+extern "c" fn broder_test_drag_location(Id, Id, f64, f64) void;
+extern "c" fn broder_test_drag_file_urls_only(Id, Id) void;
+extern "c" fn broder_test_drag_target(Id) Id;
+extern "c" fn broder_test_drag_images(Id) bool;
+extern "c" fn broder_test_tab_drag_start(Id) bool;
+extern "c" fn broder_test_tab_ghost_pixels(Id) bool;
+extern "c" fn broder_test_tab_drag_fixed_size(Id, bool) bool;
+extern "c" fn broder_test_tab_drag_end(Id, bool) void;
+extern "c" fn broder_test_tab_drag_release(Id, f64, f64, bool) void;
+extern "c" fn broder_test_tab_preview_contents(Id) bool;
+extern "c" fn broder_test_tab_drag_move(Id, Id, f64, f64) void;
+const DragArtifactWindow = extern struct { native: Id, hidden: bool, closed: bool, tabs: Id };
+extern "c" fn broder_test_drag_artifacts_begin() bool;
+extern "c" fn broder_test_drag_artifacts_finish(bool) void;
+extern "c" fn broder_test_drag_artifact([*:0]const u8, [*:0]const u8, [*:0]const u8, Id, [*]const DragArtifactWindow, usize) bool;
+
+fn testTabDragArtifacts() !void {
+    try std.testing.expect(broder_test_drag_artifacts_begin());
+    var passed = false;
+    defer broder_test_drag_artifacts_finish(passed);
+    const old_appearance = o.retain(send(app.application, "appearance", Id, .{}));
+    const old_current = o.retain(send(o.cls("NSAppearance"), "currentAppearance", Id, .{}));
+    defer {
+        send(app.application, "setAppearance:", void, .{old_appearance});
+        send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{old_current});
+        o.release(old_appearance);
+        o.release(old_current);
+    }
+    try testTabGhostAppearance();
+    const appearance = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str("NSAppearanceNameAqua")});
+    send(app.application, "setAppearance:", void, .{appearance});
+    send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{appearance});
+    try testTabDragging();
+    try testMultiWindowTabDragging();
+    passed = true;
+}
+
+fn testTabGhostAppearance() !void {
+    const w = try makeWindowWithInitial(null, null, false);
+    defer send(w.native, "performClose:", void, .{@as(Id, null)});
+    _ = try w.store.add(.web, null, false);
+    try w.sync();
+    dragFixtureWindow(w, 100, 300);
+    const cell = &w.tabs.items[0].cell.?;
+    const button = ui.native.id(cell.button);
+    const bytes = @embedFile("fixtures/favicon.png");
+    const data = send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ bytes.ptr, bytes.len });
+    const favicon = send(send(o.cls("NSImage"), "alloc", Id, .{}), "initWithData:", Id, .{data});
+    defer o.release(favicon);
+    for ([_][:0]const u8{ "dark", "light" }) |name| {
+        const appearance = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str(if (std.mem.eql(u8, name, "dark")) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua")});
+        send(app.application, "setAppearance:", void, .{appearance});
+        send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{appearance});
+        send(w.native, "setAppearance:", void, .{appearance});
+        cell.selected = null;
+        cell.update(0, "Glass tab drag", true, favicon, "globe");
+        try std.testing.expect(broder_test_tab_drag_start(button));
+        defer broder_test_tab_drag_end(button, false);
+        try dragSnapshot("glass-ghost", name, "Actual tab ghost: transparent corners, translucent capsule, opaque favicon and title.", button, &.{w});
+        if (cell.glass != null) try std.testing.expect(broder_test_tab_ghost_pixels(button));
+        // Render the production ghost panel itself, including its clear
+        // background, without ever ordering it onto the desktop.
+        const image = send(button, "dragTabImage", Id, .{});
+        const size = send(image, "size", o.Size, .{});
+        const rect = o.rect(0, 0, size.width, size.height);
+        const overlay = @import("tab_drag.zig").broder_tab_overlay_create(rect, image, rect);
+        defer o.release(overlay);
+        send(overlay, "setAppearance:", void, .{appearance});
+        try tabGoldenView(send(overlay, "contentView", Id, .{}), name, "tab-drag-ghost");
+    }
+}
+
+fn dragSnapshot(scenario: [:0]const u8, stage: [:0]const u8, description: [:0]const u8, source: Id, fixtures: []const *Window) !void {
+    if (getenv("BRODER_DRAG_SNAPSHOTS") == null) return;
+    var entries: [8]DragArtifactWindow = undefined;
+    std.debug.assert(fixtures.len <= entries.len);
+    for (fixtures, 0..) |w, i| {
+        var buffer: [8192]u8 = undefined;
+        var used: usize = 0;
+        for (w.tabs.items, 0..) |tab, index| {
+            const cell = tab.cell orelse continue;
+            const line = try std.fmt.bufPrint(buffer[used..], "[{d}] {s}{s}: x={d:.1}, preview_index={?}, hidden={any}\n", .{
+                index,                      o.text(tab.title), if (tab == w.selected()) " (selected)" else "",
+                cell.root.frame().origin.x, cell.drag_index,   send(ui.native.id(cell.root), "isHidden", bool, .{}),
+            });
+            used += line.len;
+        }
+        entries[i] = .{ .native = w.native, .hidden = w.tab_drag_window_hidden, .closed = w.closed, .tabs = str(buffer[0..used]) };
+    }
+    try std.testing.expect(broder_test_drag_artifact(scenario.ptr, stage.ptr, description.ptr, source, entries[0..fixtures.len].ptr, fixtures.len));
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+fn dragFixtureWindow(w: *Window, x: f64, y: f64) void {
+    send(w.native, "setFrame:display:", void, .{ o.rect(x, y, 900, 540), true });
+    send(w.native, "setAppearance:", void, .{send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str(if (w.mode == .private) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua")})});
+}
+
+fn testTabDragging() !void {
+    const w = try makeWindowWithInitial(null, null, false);
+    defer send(w.native, "performClose:", void, .{@as(Id, null)});
+    for (0..8) |_| _ = try w.store.add(.web, null, false);
+    for ([_][]const u8{ "Workspace", "Documentation", "Project", "Issues", "Pull requests", "Notes", "Downloads", "History" }, 0..) |title, index| {
+        try w.store.db.execute("UPDATE tabs SET title=? WHERE window_id=? AND position=?", &.{ .{ .text = title }, value(w.store.window), .{ .integer = @intCast(index) } });
+    }
+    try w.sync();
+    dragFixtureWindow(w, 100, 300);
+    // Later click regressions need the reordered tab to remain in the viewport.
+    send(w.native, "setFrame:display:", void, .{ o.rect(100, 300, 1180, 540), true });
+    errdefer dragSnapshot("reordering", "failure", "State at the failing assertion, before fixture teardown.", ui.native.id(w.selected().?.cell.?.button), &.{w}) catch {};
+    const first = w.tabs.items[0];
+    const second = w.tabs.items[1];
+    const third = w.tabs.items[2];
+    const button = ui.native.id(first.cell.?.button);
+    const web = first.web;
+    const cell = ui.native.id(first.cell.?.root);
+    const indicator = send(w.strip_doc, "insertion", Id, .{});
+    try dragSnapshot("reordering", "before-drag", "Original order. The source is Workspace.", button, &.{w});
+    try std.testing.expect(broder_test_tab_drag_start(button));
+    try dragSnapshot("reordering", "drag-start", "The source cell is hidden and its tab image becomes the ghost.", button, &.{w});
+    try std.testing.expect(broder_test_tab_drag_fixed_size(button, false));
+    try std.testing.expect(w.palette_embedded and w.input != null and w.selected() == first);
+    try std.testing.expect(send(cell, "isHidden", bool, .{}));
+    // Hovering anywhere in the source's gap keeps its current position.
+    for ([_]f64{ 0.25, 0.75 }) |fraction| {
+        const unchanged = broder_test_drag_create(w.strip_doc, button, null, w.tabLayout().x(0) + w.tabLayout().width * fraction);
+        defer broder_test_drag_dispose(unchanged);
+        try std.testing.expectEqual(@as(usize, 16), send(w.strip_doc, "draggingUpdated:", usize, .{unchanged}));
+        try std.testing.expect(send(indicator, "isHidden", bool, .{}));
+    }
+    // Entering the next tab's leading edge swaps immediately, while its gutter
+    // and the source gap hold the preview steady through repeated updates.
+    const boundary = broder_test_drag_create(w.strip_doc, button, null, w.tabLayout().x(1) - 0.1);
+    defer broder_test_drag_dispose(boundary);
+    broder_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(1) - 0.1, 20);
+    _ = send(w.strip_doc, "draggingUpdated:", usize, .{boundary});
+    try dragSnapshot("reordering", "before-right-boundary", "Just before the next tab's bounds: no reorder.", button, &.{w});
+    try std.testing.expectEqual(@as(?usize, 0), first.cell.?.drag_index);
+    broder_test_drag_location(boundary, w.strip_doc, w.tabLayout().x(1), 20);
+    broder_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(1), 20);
+    for (0..3) |_| {
+        _ = send(w.strip_doc, "draggingUpdated:", usize, .{boundary});
+        try std.testing.expectEqual(@as(?usize, 1), first.cell.?.drag_index);
+        try std.testing.expectEqual(w.tabLayout().x(0), second.cell.?.root.frame().origin.x);
+    }
+    try dragSnapshot("reordering", "at-right-boundary", "At the leading edge: Documentation moves left, without a blue insertion marker.", button, &.{w});
+    broder_test_drag_location(boundary, w.strip_doc, w.tabLayout().x(0) + w.tabLayout().width + 0.1, 20);
+    broder_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(0) + w.tabLayout().width + 0.1, 20);
+    _ = send(w.strip_doc, "draggingUpdated:", usize, .{boundary});
+    try dragSnapshot("reordering", "gutter-holds-order", "Moving into the gutter retains the preview order.", button, &.{w});
+    try std.testing.expectEqual(@as(?usize, 1), first.cell.?.drag_index);
+    broder_test_drag_location(boundary, w.strip_doc, w.tabLayout().x(0) + w.tabLayout().width, 20);
+    broder_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(0) + w.tabLayout().width, 20);
+    _ = send(w.strip_doc, "draggingUpdated:", usize, .{boundary});
+    try dragSnapshot("reordering", "at-left-boundary", "At the left tab's trailing edge: Workspace returns to its original slot.", button, &.{w});
+    try std.testing.expectEqual(@as(?usize, 0), first.cell.?.drag_index);
+    const moving = broder_test_drag_create(w.strip_doc, button, null, w.tabLayout().x(2));
+    defer broder_test_drag_dispose(moving);
+    broder_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(2), 20);
+    try std.testing.expectEqual(@as(usize, 16), send(w.strip_doc, "draggingEntered:", usize, .{moving}));
+    try dragSnapshot("reordering", "jump-two-slots", "Both neighbors move left; saved order remains unchanged until drop.", button, &.{w});
+    try std.testing.expectEqual(@as(usize, 3), w.tab_drop_slot);
+    try std.testing.expect(send(indicator, "isHidden", bool, .{}));
+    try std.testing.expectEqual(w.tabLayout().x(0), second.cell.?.root.frame().origin.x);
+    try std.testing.expectEqual(w.tabLayout().x(1), third.cell.?.root.frame().origin.x);
+    try std.testing.expectEqual(w.tabLayout().x(2), first.cell.?.root.frame().origin.x);
+    // Previewing does not mutate the saved order, action tags, selection or page.
+    try std.testing.expect(w.tabs.items[0] == first and w.tabs.items[1] == second and w.tabs.items[2] == third);
+    try std.testing.expectEqual(@as(isize, 1), send(ui.native.id(second.cell.?.button), "tag", isize, .{}));
+    try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT position FROM tabs WHERE id=?", &.{.{ .text = o.text(first.id) }}));
+    send(moving, "setAnimatesToDestination:", void, .{true});
+    try std.testing.expect(send(w.strip_doc, "prepareForDragOperation:", bool, .{moving}));
+    try std.testing.expect(!send(moving, "animatesToDestination", bool, .{}));
+    try std.testing.expect(send(w.strip_doc, "performDragOperation:", bool, .{moving}));
+    try dragSnapshot("reordering", "drop-before-handoff", "Order is committed while the real source cell remains hidden.", button, &.{w});
+    try std.testing.expect(w.tabs.items[0] == second and w.tabs.items[1] == third and w.tabs.items[2] == first);
+    try std.testing.expect(w.selected() == first and first.web == web and ui.native.id(first.cell.?.button) == button);
+    try std.testing.expect(!w.tab_drag_active and send(indicator, "isHidden", bool, .{}));
+    try std.testing.expect(send(cell, "isHidden", bool, .{}));
+    broder_test_tab_drag_end(button, true);
+    try dragSnapshot("reordering", "drag-end", "The real cell is visible at its new position and the ghost is gone.", button, &.{w});
+    try std.testing.expect(!send(cell, "isHidden", bool, .{}));
+    // Cancelling and incompatible-window drops cannot change either order.
+    try std.testing.expect(broder_test_tab_drag_start(button));
+    const cancelled = broder_test_drag_create(w.strip_doc, button, null, 30);
+    defer broder_test_drag_dispose(cancelled);
+    broder_test_tab_drag_move(button, w.strip_doc, 30, 20);
+    _ = send(w.strip_doc, "draggingEntered:", usize, .{cancelled});
+    try dragSnapshot("cancellation", "active-reorder", "A second drag previews Workspace at the left edge.", button, &.{w});
+    try std.testing.expectEqual(w.tabLayout().x(0), first.cell.?.root.frame().origin.x);
+    try std.testing.expectEqual(w.tabLayout().x(1), second.cell.?.root.frame().origin.x);
+    try std.testing.expectEqual(w.tabLayout().x(2), third.cell.?.root.frame().origin.x);
+    send(w.strip_doc, "draggingExited:", void, .{cancelled});
+    broder_test_tab_drag_move(button, w.root, 400, 200);
+    try dragSnapshot("cancellation", "outside-strip", "Leaving the strip restores neighbors while keeping the source cell hidden.", button, &.{w});
+    try std.testing.expect(w.tabs.items[2] == first and !w.tab_drag_active);
+    try std.testing.expectEqual(w.tabLayout().x(0), second.cell.?.root.frame().origin.x);
+    try std.testing.expectEqual(w.tabLayout().x(1), third.cell.?.root.frame().origin.x);
+    try std.testing.expectEqual(w.tabLayout().x(2), first.cell.?.root.frame().origin.x);
+    try std.testing.expect(send(indicator, "isHidden", bool, .{}));
+    try std.testing.expect(send(cell, "isHidden", bool, .{})); // Still dragging outside.
+    // Re-entering and reversing to either side of the source restores its slot.
+    for ([_]f64{ 0.25, 0.75 }) |fraction| {
+        _ = send(w.strip_doc, "draggingEntered:", usize, .{cancelled});
+        try std.testing.expectEqual(w.tabLayout().x(0), first.cell.?.root.frame().origin.x);
+        const unchanged = broder_test_drag_create(w.strip_doc, button, null, w.tabLayout().x(2) + w.tabLayout().width * fraction);
+        defer broder_test_drag_dispose(unchanged);
+        _ = send(w.strip_doc, "draggingUpdated:", usize, .{unchanged});
+        try std.testing.expect(send(indicator, "isHidden", bool, .{}));
+        try std.testing.expectEqual(w.tabLayout().x(0), second.cell.?.root.frame().origin.x);
+        try std.testing.expectEqual(w.tabLayout().x(1), third.cell.?.root.frame().origin.x);
+        try std.testing.expectEqual(w.tabLayout().x(2), first.cell.?.root.frame().origin.x);
+        try std.testing.expect(send(w.strip_doc, "performDragOperation:", bool, .{unchanged}));
+        try std.testing.expect(w.tabs.items[2] == first and send(cell, "isHidden", bool, .{}));
+    }
+    broder_test_tab_drag_end(button, false);
+    try dragSnapshot("cancellation", "cancelled", "Cancellation restores the committed order and reveals the source cell.", button, &.{w});
+    try std.testing.expect(!send(cell, "isHidden", bool, .{}));
+    // Escape can end the source while the destination still has a live preview.
+    // Restore its final frame while hidden, before handing back the real cell.
+    try std.testing.expect(broder_test_tab_drag_start(button));
+    broder_test_tab_drag_move(button, w.strip_doc, 30, 20);
+    _ = send(w.strip_doc, "draggingEntered:", usize, .{cancelled});
+    try dragSnapshot("cancellation", "cancel-with-active-preview", "Cancellation can begin with a destination preview still active.", button, &.{w});
+    try std.testing.expectEqual(w.tabLayout().x(0), first.cell.?.root.frame().origin.x);
+    broder_test_tab_drag_end(button, false);
+    try dragSnapshot("cancellation", "active-preview-restored", "The preview is cleared before the real cell is revealed.", button, &.{w});
+    try std.testing.expect(!w.tab_drag_active and !send(cell, "isHidden", bool, .{}));
+    try std.testing.expect(w.tabs.items[2] == first and first.cell.?.drag_index == null);
+    try std.testing.expectEqual(w.tabLayout().x(2), first.cell.?.root.frame().origin.x);
+    try std.testing.expectEqual(w.tabLayout().x(0), second.cell.?.root.frame().origin.x);
+    try std.testing.expectEqual(w.tabLayout().x(1), third.cell.?.root.frame().origin.x);
+    const other = try makeWindowMode(null, null, false, .private, null);
+    defer send(other.native, "performClose:", void, .{@as(Id, null)});
+    try std.testing.expectEqual(@as(usize, 0), send(other.strip_doc, "draggingEntered:", usize, .{moving}));
+    try std.testing.expect(!send(other.strip_doc, "performDragOperation:", bool, .{moving}));
+    try std.testing.expectEqual(@as(usize, 0), other.tabs.items.len);
+    // Both edges reorder directly, with every cell inside the fixed strip.
+    const edge = broder_test_drag_create(w.strip_doc, button, null, 2);
+    defer broder_test_drag_dispose(edge);
+    _ = send(w.strip_doc, "draggingUpdated:", usize, .{edge});
+    try std.testing.expectEqual(@as(?usize, 0), first.cell.?.drag_index);
+    send(w.strip_doc, "draggingExited:", void, .{edge});
+    const right_edge = broder_test_drag_create(w.strip_doc, button, null, native_ui.bounds(w.strip).size.width - 2);
+    defer broder_test_drag_dispose(right_edge);
+    _ = send(w.strip_doc, "draggingUpdated:", usize, .{right_edge});
+    try std.testing.expectEqual(@as(?usize, 7), first.cell.?.drag_index);
+    try std.testing.expectEqual(native_ui.bounds(w.strip).size.width, native_ui.bounds(w.strip_doc).size.width);
+    send(w.strip_doc, "draggingExited:", void, .{right_edge});
+    // Files use Foundation URLs and real WebKit loads, including relative assets.
+    const manager = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const directory = send(send(manager, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(manager, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(manager, "removeItemAtURL:error:", bool, .{ directory, @as(Id, null) });
+    const html = send(directory, "URLByAppendingPathComponent:", Id, .{str("Café # 100%.html")});
+    const text = send(directory, "URLByAppendingPathComponent:", Id, .{str("notes.txt")});
+    const script = send(directory, "URLByAppendingPathComponent:", Id, .{str("asset.js")});
+    try std.testing.expect(send(str("document.body.dataset.loaded = 'relative asset';"), "writeToURL:atomically:encoding:error:", bool, .{ script, true, @as(usize, 4), @as(Id, null) }));
+    try std.testing.expect(send(str("<!doctype html><title>Dropped file</title><body><h1>Local document</h1><script src=asset.js></script>"), "writeToURL:atomically:encoding:error:", bool, .{ html, true, @as(usize, 4), @as(Id, null) }));
+    try std.testing.expect(send(str("Dropped plain text"), "writeToURL:atomically:encoding:error:", bool, .{ text, true, @as(usize, 4), @as(Id, null) }));
+    const urls = [_]Id{ html, text };
+    const files = send(o.cls("NSArray"), "arrayWithObjects:count:", Id, .{ &urls, @as(usize, urls.len) });
+    const incoming = broder_test_drag_create(w.strip_doc, null, files, w.tabLayout().x(1) - 5);
+    defer broder_test_drag_dispose(incoming);
+    const count = w.tabs.items.len;
+    try std.testing.expectEqual(@as(usize, 1), send(w.strip_doc, "draggingEntered:", usize, .{incoming}));
+    try std.testing.expectEqual(@as(usize, 2), send(incoming, "numberOfValidItemsForDrop", usize, .{}));
+    send(w.strip_doc, "updateDraggingItemsForDrag:", void, .{incoming});
+    try std.testing.expect(broder_test_drag_images(incoming));
+    try tabSnapshot(w, "light", "file-drop-insertion");
+    try std.testing.expect(send(w.strip_doc, "performDragOperation:", bool, .{incoming}));
+    try std.testing.expectEqual(count + 2, w.tabs.items.len);
+    try std.testing.expect(w.tabs.items[0] == second and w.tabs.items[3] == third and w.tabs.items[4] == first);
+    const file_tab = w.tabs.items[1];
+    try std.testing.expect(w.selected() == file_tab);
+    try std.testing.expectEqualStrings(a.absolute(html), o.text(file_tab.url));
+    try std.testing.expectEqualStrings(a.absolute(text), o.text(w.tabs.items[2].url));
+    try waitForPath(file_tab.web, o.text(send(html, "path", Id, .{})));
+    const loaded = try testJavaScript(file_tab.web, "document.body.dataset.loaded");
+    defer o.release(loaded);
+    try std.testing.expectEqualStrings("relative asset", o.text(loaded));
+    try waitForPath(w.tabs.items[2].web, o.text(send(text, "path", Id, .{})));
+    const plain = try testJavaScript(w.tabs.items[2].web, "document.body.innerText.trim()");
+    defer o.release(plain);
+    try std.testing.expectEqualStrings("Dropped plain text", o.text(plain));
+    // Unknown binary formats get an explanation at the file URL, never a download.
+    const binary = send(directory, "URLByAppendingPathComponent:", Id, .{str("archive.zip")});
+    const bytes = [_]u8{ 0x50, 0x4b, 3, 4, 0, 0, 0, 0, 0, 0, 0xff };
+    const data = send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ &bytes, @as(usize, bytes.len) });
+    try std.testing.expect(send(data, "writeToURL:atomically:", bool, .{ binary, true }));
+    const unsupported_files = send(o.cls("NSArray"), "arrayWithObject:", Id, .{binary});
+    const unsupported = broder_test_drag_create(other.strip_doc, null, unsupported_files, 30);
+    defer broder_test_drag_dispose(unsupported);
+    try std.testing.expect(send(other.strip_doc, "performDragOperation:", bool, .{unsupported}));
+    const unsupported_web = other.selected().?.web;
+    const deadline = model.now() + 8;
+    while (!eqText(send(unsupported_web, "title", Id, .{}), "Cannot preview this file") and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings("Cannot preview this file", o.text(send(unsupported_web, "title", Id, .{})));
+    try std.testing.expectEqualStrings(a.absolute(binary), a.absolute(send(unsupported_web, "URL", Id, .{})));
+    // Missing files and directories do not manufacture empty tabs.
+    const invalid_urls = [_]Id{ directory, send(directory, "URLByAppendingPathComponent:", Id, .{str("missing.html")}) };
+    const invalid_files = send(o.cls("NSArray"), "arrayWithObjects:count:", Id, .{ &invalid_urls, @as(usize, 2) });
+    const invalid = broder_test_drag_create(w.strip_doc, null, invalid_files, 20);
+    defer broder_test_drag_dispose(invalid);
+    try std.testing.expectEqual(@as(usize, 0), send(w.strip_doc, "draggingEntered:", usize, .{invalid}));
+    try std.testing.expect(!send(w.strip_doc, "performDragOperation:", bool, .{invalid}));
+    try std.testing.expectEqual(count + 2, w.tabs.items.len);
+    // Existing click behavior and close-button indexing survive a drag/reorder.
+    try testClick(button);
+    try std.testing.expect(w.selected() == first);
+    try testClick(button);
+    try std.testing.expect(w.input != null);
+    w.dismissPalette();
+    try testClick(ui.native.id(first.cell.?.close));
+    try std.testing.expectEqual(count + 1, w.tabs.items.len);
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+const TestFiles = struct {
+    directory: Id,
+    urls: Id,
+    fn init() !TestFiles {
+        const manager = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+        const directory = send(send(manager, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+        try std.testing.expect(send(manager, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
+        const text = send(directory, "URLByAppendingPathComponent:", Id, .{str("Café # 100%.txt")});
+        const binary = send(directory, "URLByAppendingPathComponent:", Id, .{str("bytes.bin")});
+        try std.testing.expect(send(str("upload"), "writeToURL:atomically:encoding:error:", bool, .{ text, true, @as(usize, 4), @as(Id, null) }));
+        const bytes = [_]u8{ 0, 255, 10, 128 };
+        const data = send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ &bytes, @as(usize, bytes.len) });
+        try std.testing.expect(send(data, "writeToURL:atomically:", bool, .{ binary, true }));
+        const urls = [_]Id{ text, binary };
+        return .{ .directory = o.retain(directory), .urls = o.retain(send(o.cls("NSArray"), "arrayWithObjects:count:", Id, .{ &urls, @as(usize, urls.len) })) };
+    }
+    fn deinit(self: TestFiles) void {
+        _ = send(send(o.cls("NSFileManager"), "defaultManager", Id, .{}), "removeItemAtURL:error:", bool, .{ self.directory, @as(Id, null) });
+        o.release(self.directory);
+        o.release(self.urls);
+    }
+};
+var file_fixture_sequence: usize = 0;
+fn testFilePage(web: Id) !void {
+    file_fixture_sequence += 1;
+    var title_buffer: [80]u8 = undefined;
+    const title = try std.fmt.bufPrint(&title_buffer, "File integration test {d}", .{file_fixture_sequence});
+    var html_buffer: [4096]u8 = undefined;
+    const html = try std.fmt.bufPrint(&html_buffer, "{s}<script>document.title='{s}'</script>", .{ @embedFile("fixtures/files.html"), title });
+    // A reused title can describe the previous document before navigation
+    // starts. Wait for a unique marker from this document's script instead.
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(html), a.url("https://broder.test/files") });
+    const deadline = model.now() + 8;
+    while ((!eqText(send(web, "title", Id, .{}), title) or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings(title, o.text(send(web, "title", Id, .{})));
+    try std.testing.expect(!send(web, "isLoading", bool, .{}));
+    o.release(try testJavaScript(web, "document.title='File integration test'; 'ready'"));
+    while (!eqText(send(web, "title", Id, .{}), "File integration test") and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings("File integration test", o.text(send(web, "title", Id, .{})));
+}
+fn testFileResult(web: Id, multiple: bool) !void {
+    const deadline = model.now() + 8;
+    var result: Id = null;
+    defer o.release(result);
+    while (model.now() < deadline) {
+        o.release(result);
+        result = try testJavaScript(web, "window.result");
+        if (o.text(result).len > 0) break;
+        pump();
+    }
+    const first = "{\"trusted\":true,\"files\":[{\"name\":\"Café # 100%.txt\",\"size\":6,\"type\":\"text/plain\",\"bytes\":[117,112,108,111,97,100]}";
+    try std.testing.expectEqualStrings(if (multiple) first ++ ",{\"name\":\"bytes.bin\",\"size\":4,\"type\":\"application/macbinary\",\"bytes\":[0,255,10,128]}]}" else first ++ "]}", o.text(result));
+}
+fn testDragFixturePage(w: *Window) !void {
+    try load(w, w.selected().?, a.url("about:blank"));
+    const web = w.selected().?.web;
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Tab drag preview</title><body style='margin:0;background:#176bc0;color:white;height:100vh;font:18px system-ui'><main style='padding:48px'><h1>Live contents</h1><p>This page stays alive while its tab moves between windows.</p><p>The drag preview shows these page pixels, without a title bar.</p></main><script>window.dragSentinel='preserved'</script>"), a.url("https://tab-drag.broder.test/preview") });
+    const loaded_deadline = model.now() + 8;
+    while ((!eqText(send(web, "title", Id, .{}), "Tab drag preview") or send(web, "isLoading", bool, .{})) and model.now() < loaded_deadline) pump();
+    try std.testing.expectEqualStrings("Tab drag preview", o.text(send(web, "title", Id, .{})));
+    try w.store.db.execute("UPDATE tabs SET title='Tab drag preview' WHERE id=?", &.{value(w.selected().?.id)});
+    try w.sync();
+}
+
+fn testMultiWindowTabDragging() !void {
+    const source = try makeWindowWithInitial(null, null, true);
+    defer if (!source.closed) send(source.native, "performClose:", void, .{@as(Id, null)});
+    source.dismissPalette();
+    _ = try source.store.add(.web, null, false);
+    try source.sync();
+    dragFixtureWindow(source, 100, 300);
+    errdefer dragSnapshot("cross-window", "failure-source", "Source state at the failing assertion, before teardown.", null, &.{source}) catch {};
+    const page = source.selected().?;
+    try testDragFixturePage(source);
+    const web = page.web;
+    const origin = try testJavaScript(web, "String(performance.timeOrigin)");
+    defer o.release(origin);
+    const button = ui.native.id(page.cell.?.button);
+    // Hover and out-of-strip dragging share the same real WebKit snapshot.
+    send(button, "mouseEntered:", void, .{@as(Id, null)});
+    const preview_deadline = model.now() + 8;
+    while (!send(button, "previewReady", bool, .{}) and model.now() < preview_deadline) pump();
+    try std.testing.expect(send(button, "previewReady", bool, .{}));
+    try std.testing.expect(broder_test_tab_preview_contents(button));
+    send(button, "mouseExited:", void, .{@as(Id, null)});
+    const destination = try makeWindowWithInitial(null, null, false);
+    defer if (!destination.closed) send(destination.native, "performClose:", void, .{@as(Id, null)});
+    for (0..2) |_| _ = try destination.store.add(.web, null, false);
+    try destination.sync();
+    dragFixtureWindow(destination, 1100, 200);
+    errdefer dragSnapshot("cross-window", "failure", "Both windows at the failing assertion, before teardown.", button, &.{ source, destination }) catch {};
+    const before = destination.tabs.items[0];
+    const after = destination.tabs.items[1];
+    try dragSnapshot("cross-window", "before-drag", "Two compatible windows; the blue page will move into the right window.", button, &.{ source, destination });
+    try std.testing.expect(broder_test_tab_drag_start(button));
+    try dragSnapshot("cross-window", "drag-start", "The web tab starts with a normal tab-shaped ghost.", button, &.{ source, destination });
+    try std.testing.expect(broder_test_tab_drag_fixed_size(button, true));
+    broder_test_tab_drag_move(button, source.root, 450, 220);
+    try dragSnapshot("cross-window", "outside-source-strip", "Over page content, the ghost changes to the same titleless WebKit preview used on hover.", button, &.{ source, destination });
+    const drop = broder_test_drag_create(destination.strip_doc, button, null, destination.tabLayout().x(1));
+    defer broder_test_drag_dispose(drop);
+    broder_test_tab_drag_move(button, destination.strip_doc, destination.tabLayout().x(1), 20);
+    try std.testing.expectEqual(@as(usize, 16), send(destination.strip_doc, "draggingEntered:", usize, .{drop}));
+    try dragSnapshot("cross-window", "destination-enter", "Entering the other tab strip restores the tab image and opens an insertion gap.", button, &.{ source, destination });
+    try std.testing.expect(destination.tab_drag_external);
+    try std.testing.expectEqual(destination.tabLayout().x(2), after.cell.?.root.frame().origin.x);
+    try std.testing.expectEqual(@as(usize, 2), destination.tabs.items.len);
+    try std.testing.expect(!send(button, "dragShowingContents", bool, .{}));
+    send(destination.strip_doc, "draggingExited:", void, .{drop});
+    broder_test_tab_drag_move(button, destination.root, 450, 220);
+    try dragSnapshot("cross-window", "destination-exit", "Leaving the destination removes its gap and restores the contents preview.", button, &.{ source, destination });
+    try std.testing.expect(send(button, "dragShowingContents", bool, .{}));
+    try std.testing.expectEqual(destination.tabLayout().x(1), after.cell.?.root.frame().origin.x);
+    broder_test_tab_drag_move(button, destination.strip_doc, destination.tabLayout().x(1), 20);
+    _ = send(destination.strip_doc, "draggingEntered:", usize, .{drop});
+    try dragSnapshot("cross-window", "destination-reenter", "Re-entry recreates the same tab image and target gap.", button, &.{ source, destination });
+    try std.testing.expect(send(destination.strip_doc, "performDragOperation:", bool, .{drop}));
+    try dragSnapshot("cross-window", "drop-before-handoff", "The live page has moved; its destination cell stays hidden until the ghost handoff.", button, &.{ source, destination });
+    try std.testing.expectEqual(@as(usize, 1), source.tabs.items.len);
+    try std.testing.expect(destination.tabs.items[0] == before and destination.tabs.items[1] == page and destination.tabs.items[2] == after);
+    try std.testing.expect(destination.selected() == page and page.web == web);
+    try std.testing.expect(send(ui.native.id(page.cell.?.root), "isHidden", bool, .{}));
+    broder_test_tab_drag_end(button, true);
+    try dragSnapshot("cross-window", "drag-end", "The page and its real tab now belong to the destination window; the ghost is gone.", button, &.{ source, destination });
+    try std.testing.expect(!send(ui.native.id(page.cell.?.root), "isHidden", bool, .{}));
+    const state = try testJavaScript(web, "window.dragSentinel");
+    defer o.release(state);
+    try std.testing.expectEqualStrings("preserved", o.text(state));
+    const moved_origin = try testJavaScript(web, "String(performance.timeOrigin)");
+    defer o.release(moved_origin);
+    try std.testing.expectEqualStrings(o.text(origin), o.text(moved_origin));
+    // Internal webpages use content previews; native Downloads keeps its tab image.
+    for ([_]model.Kind{ .settings, .history, .downloads }) |kind| {
+        const native = try makeWindowWithInitial(null, null, false);
+        defer if (!native.closed) send(native.native, "performClose:", void, .{@as(Id, null)});
+        _ = try native.store.add(kind, null, true);
+        try native.sync();
+        dragFixtureWindow(native, 100, 300);
+        if (native.web() != null) try testWaitScript(native.web(), "document.readyState === 'complete'");
+        const native_button = ui.native.id(native.selected().?.cell.?.button);
+        const scenario: [:0]const u8 = switch (kind) {
+            .settings => "native-settings",
+            .history => "native-history",
+            .downloads => "native-downloads",
+            else => unreachable,
+        };
+        errdefer dragSnapshot(scenario, "failure", "Native-page state at the failing assertion.", native_button, &.{native}) catch {};
+        try dragSnapshot(scenario, "before-drag", "A built-in page uses native views.", native_button, &.{native});
+        try std.testing.expect(broder_test_tab_drag_start(native_button));
+        try dragSnapshot(scenario, "drag-start", "The native page starts with a normal tab ghost.", native_button, &.{native});
+        try std.testing.expect(broder_test_tab_drag_fixed_size(native_button, kind != .downloads));
+        // The size helper visits outside coordinates; end that session before
+        // checking an inside-to-outside sequence with a fresh visibility latch.
+        broder_test_tab_drag_end(native_button, false);
+        try std.testing.expect(broder_test_tab_drag_start(native_button));
+        broder_test_tab_drag_move(native_button, native.root, 450, 220);
+        try dragSnapshot(scenario, "outside-strip", "The ghost stays tab-shaped over native page content.", native_button, &.{native});
+        const native_frame = v(native.native).frame();
+        broder_test_tab_drag_move(native_button, null, native_frame.origin.x - 80, native_frame.origin.y - 80);
+        try dragSnapshot(scenario, "outside-window", "The single-tab source hides; its ghost remains a normal tab image.", native_button, &.{native});
+        broder_test_tab_drag_end(native_button, false);
+        try dragSnapshot(scenario, "cancelled", "Cancellation restores the native-page window and its tab.", native_button, &.{native});
+        try std.testing.expect(!native.tab_drag_window_hidden);
+    }
+    // A one-tab source hides as the cursor exits; Escape restores it. Releasing
+    // there creates a window, moves the live page and closes the empty source.
+    const solo = try makeWindowWithInitial(null, null, true);
+    defer if (!solo.closed) send(solo.native, "performClose:", void, .{@as(Id, null)});
+    solo.dismissPalette();
+    dragFixtureWindow(solo, 100, 300);
+    try testDragFixturePage(solo);
+    const single_tab = solo.selected().?;
+    const single_web = single_tab.web;
+    const single_button = ui.native.id(single_tab.cell.?.button);
+    errdefer dragSnapshot("single-tab", "failure", "Single-tab source state at the failing assertion.", single_button, &.{solo}) catch {};
+    const frame = v(solo.native).frame();
+    const x = frame.origin.x - 80;
+    const y = frame.origin.y - 80;
+    try dragSnapshot("single-tab", "before-drag", "A one-tab window with a real web page.", single_button, &.{solo});
+    try std.testing.expect(broder_test_tab_drag_start(single_button));
+    try dragSnapshot("single-tab", "drag-start", "The source window is still present at drag start.", single_button, &.{solo});
+    broder_test_tab_drag_move(single_button, solo.root, 450, 220);
+    try dragSnapshot("single-tab", "outside-strip-inside-window", "Leaving the strip shows page contents while the source window stays present.", single_button, &.{solo});
+    broder_test_tab_drag_move(single_button, null, x, y);
+    try dragSnapshot("single-tab", "source-hidden", "Leaving the window latches its hidden state; only the contents ghost remains in the scene.", single_button, &.{solo});
+    try std.testing.expect(solo.tab_drag_window_hidden and !solo.closed);
+    // Passing through either the old content area or its former tab strip must
+    // not make the source reappear while the ghost is still being dragged.
+    broder_test_tab_drag_move(single_button, null, frame.origin.x + frame.size.width / 2, frame.origin.y + frame.size.height / 2);
+    try dragSnapshot("single-tab", "back-through-old-content", "Returning to the former content area keeps the source window hidden.", single_button, &.{solo});
+    try std.testing.expect(solo.tab_drag_window_hidden);
+    broder_test_tab_drag_move(single_button, null, frame.origin.x + 200, frame.origin.y + frame.size.height - 20);
+    try dragSnapshot("single-tab", "back-through-old-strip", "Returning to the former tab strip also keeps the source hidden.", single_button, &.{solo});
+    try std.testing.expect(solo.tab_drag_window_hidden);
+    broder_test_tab_drag_move(single_button, null, x, y);
+    try std.testing.expect(solo.tab_drag_window_hidden);
+    try std.testing.expect(solo.selected() == single_tab);
+    const window_count = app.windows.items.len;
+    broder_test_tab_drag_release(single_button, x, y, true);
+    try dragSnapshot("single-tab", "escape-restored", "A simulated Escape cancellation restores the original window and removes the ghost.", single_button, &.{solo});
+    try std.testing.expect(!solo.tab_drag_window_hidden and !solo.closed);
+    try std.testing.expectEqual(window_count, app.windows.items.len);
+    try std.testing.expect(broder_test_tab_drag_start(single_button));
+    broder_test_tab_drag_move(single_button, null, frame.origin.x + 200, frame.origin.y + frame.size.height - 20);
+    try std.testing.expect(!solo.tab_drag_window_hidden);
+    broder_test_tab_drag_move(single_button, null, x, y);
+    try dragSnapshot("single-tab", "release-outside-before-drop", "A fresh drag hides the source again before release outside every strip.", single_button, &.{solo});
+    try std.testing.expect(solo.tab_drag_window_hidden);
+    broder_test_tab_drag_release(single_button, x, y, false);
+    try std.testing.expect(solo.closed and solo.tabs.items.len == 0);
+    const detached = app.windows.items[app.windows.items.len - 1];
+    defer if (!detached.closed) send(detached.native, "performClose:", void, .{@as(Id, null)});
+    try dragSnapshot("single-tab", "new-window", "Release creates a new window at the drop location and closes the empty source.", null, &.{ solo, detached });
+    try std.testing.expectEqual(window_count + 1, app.windows.items.len);
+    try std.testing.expect(detached.selected() == single_tab and single_tab.web == single_web);
+    try std.testing.expectEqual(@as(i64, 0), try detached.store.db.scalar("SELECT count(*) FROM windows WHERE id=?", &.{value(solo.store.window)}));
+    try std.testing.expectEqual(@as(usize, 1), detached.tabs.items.len);
+    // Moving the last private tab must keep its shared storage alive in the
+    // destination, and must not expose it to regular or independent windows.
+    const private = try makeWindowMode(null, a.url("about:blank"), true, .private, null);
+    defer if (!private.closed) send(private.native, "performClose:", void, .{@as(Id, null)});
+    const related = try private.childWindow(null, false);
+    defer if (!related.closed) send(related.native, "performClose:", void, .{@as(Id, null)});
+    private.dismissPalette();
+    dragFixtureWindow(private, 100, 300);
+    dragFixtureWindow(related, 1100, 200);
+    const independent = try makeWindowMode(null, null, true, .private, null);
+    defer if (!independent.closed) send(independent.native, "performClose:", void, .{@as(Id, null)});
+    const private_tab = private.selected().?;
+    const private_web = private_tab.web;
+    const private_data = websiteData(private_web);
+    try std.testing.expect(!broder_tab_drag_accept(private.strip_doc, destination.strip_doc, page.id));
+    try std.testing.expect(!broder_tab_drag_accept(destination.strip_doc, private.strip_doc, private_tab.id));
+    try std.testing.expect(!broder_tab_drag_accept(independent.strip_doc, private.strip_doc, private_tab.id));
+    try std.testing.expect(broder_tab_drag_accept(related.strip_doc, private.strip_doc, private_tab.id));
+    const private_button = ui.native.id(private_tab.cell.?.button);
+    try dragSnapshot("private-transfer", "before-drag", "Related private windows can share a live tab; incompatible storage groups are rejected.", private_button, &.{ private, related });
+    try std.testing.expect(broder_test_tab_drag_start(private_button));
+    const private_drop = broder_test_drag_create(related.strip_doc, private_button, null, 30);
+    defer broder_test_drag_dispose(private_drop);
+    broder_test_tab_drag_move(private_button, related.strip_doc, 30, 20);
+    try std.testing.expectEqual(@as(usize, 16), send(related.strip_doc, "draggingEntered:", usize, .{private_drop}));
+    try dragSnapshot("private-transfer", "destination-enter", "The related private destination accepts the normal tab ghost.", private_button, &.{ private, related });
+    try std.testing.expect(send(related.strip_doc, "performDragOperation:", bool, .{private_drop}));
+    broder_test_tab_drag_end(private_button, true);
+    try dragSnapshot("private-transfer", "drag-end", "The empty private source closes while its live tab and shared storage survive in the destination.", null, &.{ private, related });
+    try std.testing.expect(private.closed and related.selected() == private_tab);
+    try std.testing.expect(private_tab.web == private_web and websiteData(private_web) == private_data);
+    try std.testing.expect(private.session == null);
+    try std.testing.expectEqual(@as(usize, 1), related.session.?.users);
+    try std.testing.expectEqual(@as(usize, 1), try related.store.count());
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+fn testWebFileDrops() !void {
+    const files = try TestFiles.init();
+    defer files.deinit();
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer if (!w.closed) closeWindow(w);
+        w.dismissPalette();
+        const web = w.web();
+        try testFilePage(web);
+        try std.testing.expectEqual(@as(usize, 3), send(app.delegate, "_webView:dragDestinationActionMaskForDraggingInfo:", usize, .{ web, @as(Id, null) }));
+        const drag = broder_test_drag_create(web, null, files.urls, 30);
+        defer broder_test_drag_dispose(drag);
+        broder_test_drag_file_urls_only(drag, files.urls);
+        // A cancelled native drag never exposes files to the website.
+        _ = send(web, "draggingEntered:", usize, .{drag});
+        _ = send(web, "draggingUpdated:", usize, .{drag});
+        o.release(try testJavaScript(web, "'flush drag IPC'"));
+        send(web, "draggingExited:", void, .{drag});
+        const cancelled = try testJavaScript(web, "window.result");
+        defer o.release(cancelled);
+        try std.testing.expectEqualStrings("", o.text(cancelled));
+        try std.testing.expectEqual(@as(usize, 1), send(web, "draggingEntered:", usize, .{drag}));
+        const deadline = model.now() + 3;
+        while (send(web, "draggingUpdated:", usize, .{drag}) == 0 and model.now() < deadline) pump();
+        try std.testing.expect(send(web, "prepareForDragOperation:", bool, .{drag}));
+        try std.testing.expect(send(web, "performDragOperation:", bool, .{drag}));
+        try testFileResult(web, true);
+        try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+        try std.testing.expectEqualStrings("File integration test", o.text(send(web, "title", Id, .{})));
+        // A drop outside the website's upload target must not replace the page
+        // with a local file. WebKit's default varies with the linked SDK.
+        o.release(try testJavaScript(web, "window.result = ''; 'reset'"));
+        broder_test_drag_location(drag, web, 30, 300);
+        _ = send(web, "draggingEntered:", usize, .{drag});
+        _ = send(web, "draggingUpdated:", usize, .{drag});
+        o.release(try testJavaScript(web, "'flush drag IPC'"));
+        try std.testing.expectEqual(@as(usize, 0), send(web, "draggingUpdated:", usize, .{drag}));
+        send(web, "draggingExited:", void, .{drag});
+        // Use the original NSURL pasteboard representation for native inputs.
+        const single = send(o.cls("NSArray"), "arrayWithObject:", Id, .{send(files.urls, "firstObject", Id, .{})});
+        const input_drag = broder_test_drag_create(web, null, single, 30);
+        defer broder_test_drag_dispose(input_drag);
+        broder_test_drag_location(input_drag, web, 30, 100);
+        _ = send(web, "draggingEntered:", usize, .{input_drag});
+        const input_deadline = model.now() + 3;
+        while (send(web, "draggingUpdated:", usize, .{input_drag}) == 0 and model.now() < input_deadline) pump();
+        try std.testing.expect(send(web, "prepareForDragOperation:", bool, .{input_drag}));
+        try std.testing.expect(send(web, "performDragOperation:", bool, .{input_drag}));
+        try testFileResult(web, false);
+        _ = try w.store.add(.web, a.url("about:blank"), true);
+        try w.sync();
+        try std.testing.expectEqual(@as(usize, 0), send(app.delegate, "_webView:dragDestinationActionMaskForDraggingInfo:", usize, .{ web, @as(Id, null) }));
+        try w.presentPalette(false);
+        try std.testing.expectEqual(@as(usize, 0), send(app.delegate, "_webView:dragDestinationActionMaskForDraggingInfo:", usize, .{ w.web(), @as(Id, null) }));
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn broder_test_open_panel_install(bool) void;
+extern "c" fn broder_test_open_panel() Id;
+extern "c" fn broder_test_open_panel_parent() Id;
+extern "c" fn broder_test_open_panel_complete(Id, bool) void;
+fn testOpenFilePanel(w: *Window, input: enum { single, multiple, directory }, multiple: bool, directories: bool) !void {
+    // Hidden WebKit views do not receive WindowServer mouse dispatch. Ask the
+    // real HTML input to activate; WebKit must invoke the production delegate.
+    o.release(try testJavaScript(w.web(), switch (input) {
+        .single => "single.click(); 'clicked'",
+        .multiple => "multiple.click(); 'clicked'",
+        .directory => "directory.click(); 'clicked'",
+    }));
+    const deadline = model.now() + 8;
+    while (w.file_panel == null and model.now() < deadline) pump();
+    try std.testing.expect(w.file_panel != null);
+    const panel = broder_test_open_panel();
+    try std.testing.expect(panel != null and broder_test_open_panel_parent() == w.native);
+    try std.testing.expectEqual(multiple, send(panel, "allowsMultipleSelection", bool, .{}));
+    try std.testing.expectEqual(directories, send(panel, "canChooseDirectories", bool, .{}));
+    try std.testing.expectEqual(!directories, send(panel, "canChooseFiles", bool, .{}));
+    try std.testing.expect(!send(panel, "canCreateDirectories", bool, .{}));
+}
+fn testWebFilePanels() !void {
+    broder_test_open_panel_install(true);
+    defer {
+        if (broder_test_open_panel() != null) broder_test_open_panel_complete(null, false);
+        broder_test_open_panel_install(false);
+    }
+    const files = try TestFiles.init();
+    defer files.deinit();
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer if (!w.closed) closeWindow(w);
+        w.dismissPalette();
+        const web = w.web();
+        try testFilePage(web);
+        o.release(try testJavaScript(web, "single.accept='.txt,image/*,application/pdf'; 'accept filter'"));
+        try testOpenFilePanel(w, .single, false, false);
+        const content_types = send(broder_test_open_panel(), "allowedContentTypes", Id, .{});
+        try std.testing.expectEqual(@as(usize, 3), send(content_types, "count", usize, .{}));
+        inline for (.{ "public.plain-text", "public.image", "com.adobe.pdf" }) |identifier| {
+            const type_ = send(o.cls("UTType"), "typeWithIdentifier:", Id, .{str(identifier)});
+            try std.testing.expect(send(content_types, "containsObject:", bool, .{type_}));
+        }
+        const single = send(o.cls("NSArray"), "arrayWithObject:", Id, .{send(files.urls, "firstObject", Id, .{})});
+        broder_test_open_panel_complete(single, true);
+        try std.testing.expect(w.file_panel == null);
+        try testFileResult(web, false);
+        o.release(try testJavaScript(web, "window.result=''; 'reset'"));
+        try testOpenFilePanel(w, .multiple, true, false);
+        try std.testing.expectEqual(@as(usize, 0), send(send(broder_test_open_panel(), "allowedContentTypes", Id, .{}), "count", usize, .{}));
+        broder_test_open_panel_complete(files.urls, true);
+        try testFileResult(web, true);
+        o.release(try testJavaScript(web, "window.result=''; 'reset'"));
+        try testOpenFilePanel(w, .single, false, false);
+        broder_test_open_panel_complete(null, false);
+        const cancelled = try testJavaScript(web, "window.result");
+        defer o.release(cancelled);
+        try std.testing.expectEqualStrings("", o.text(cancelled));
+        inline for (.{
+            .{ "single.accept='audio/*,video/*'; 'accept filter'", @as(usize, 2) },
+            .{ "single.accept='.txt,text/plain,.txt'; 'accept filter'", @as(usize, 1) },
+            .{ "single.accept='application/x-broder-unknown'; 'accept filter'", @as(usize, 0) },
+            .{ "single.accept='.broder-test-ext'; 'accept filter'", @as(usize, 1) },
+        }) |filter| {
+            o.release(try testJavaScript(web, filter[0]));
+            try testOpenFilePanel(w, .single, false, false);
+            try std.testing.expectEqual(filter[1], send(send(broder_test_open_panel(), "allowedContentTypes", Id, .{}), "count", usize, .{}));
+            broder_test_open_panel_complete(null, false);
+        }
+        o.release(try testJavaScript(web, "directory.accept='.txt'; 'directory filter'"));
+        // Selecting a directory is handed to WebKit for recursive enumeration.
+        try testOpenFilePanel(w, .directory, false, true);
+        try std.testing.expectEqual(@as(usize, 0), send(send(broder_test_open_panel(), "allowedContentTypes", Id, .{}), "count", usize, .{}));
+        const directory = send(o.cls("NSArray"), "arrayWithObject:", Id, .{files.directory});
+        broder_test_open_panel_complete(directory, true);
+        const directory_deadline = model.now() + 8;
+        var enumerated = false;
+        while (!enumerated and model.now() < directory_deadline) {
+            const result = try testJavaScript(web, "String(directory.files.length === 2 && Array.from(directory.files).every(f => f.webkitRelativePath.includes('/')))");
+            enumerated = eqText(result, "true");
+            o.release(result);
+            if (!enumerated) pump();
+        }
+        try std.testing.expect(enumerated);
+        // Cancellation detaches the native callback from the browser before
+        // tab changes, navigation, movement, disposal or a late OK response.
+        for (0..5) |lifecycle| {
+            if (w.web() == null) try load(w, w.selected().?, a.url("about:blank"));
+            try testFilePage(w.web());
+            try testOpenFilePanel(w, .single, false, false);
+            switch (lifecycle) {
+                0 => {
+                    _ = try w.store.add(.web, a.url("about:blank"), true);
+                    try w.sync();
+                },
+                1 => try load(w, w.selected().?, a.url("about:blank")),
+                2 => {
+                    const child_index = app.windows.items.len;
+                    const selected = w.selected().?;
+                    const index = std.mem.indexOfScalar(*Tab, w.tabs.items, selected).?;
+                    try moveTab(w, index);
+                    closeWindow(app.windows.items[child_index]);
+                },
+                3 => {
+                    try w.store.close(w.selected().?.id);
+                    try w.sync();
+                },
+                4 => closeWindow(w),
+                else => unreachable,
+            }
+            try std.testing.expect(w.file_panel == null);
+            broder_test_open_panel_complete(files.urls, true);
+            pump();
+        }
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "WebKit popup windows honor features preserve opener sessions and restore presentation" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    var buffer: [256]u8 = undefined;
+    const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/target", .{port}));
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const source = try makeWindowMode(null, url, true, mode, null);
+        defer if (!source.closed) closeWindow(source);
+        try waitForPath(source.web(), "/target");
+        const opener = source.selected().?;
+        const preferences = send(send(opener.web, "configuration", Id, .{}), "preferences", Id, .{});
+        send(preferences, "setJavaScriptCanOpenWindowsAutomatically:", void, .{true});
+        // Popup layout must stay compact even when the session uses a sidebar.
+        try source.setVerticalTabs(true);
+        const before = app.windows.items.len;
+        o.release(try testJavaScript(opener.web, "sessionStorage.setItem('popup-test','inherited'); window.received=''; addEventListener('message', e => window.received=e.data);" ++
+            "window.popup=window.open('about:blank','broder-popup','popup,width=420,height=300,left=120,top=80'); !!popup"));
+        try std.testing.expectEqual(before + 1, app.windows.items.len);
+        const popup = app.windows.items[before];
+        defer if (!popup.closed) closeWindow(popup);
+        try std.testing.expect(popup.popup and popup.mode == mode and popup.session == source.session);
+        try std.testing.expectEqual(@as(usize, 1), source.tabs.items.len);
+        try std.testing.expect(source.selected() == opener);
+        try std.testing.expect(popup.popup_header != null and popup.new_tab_button == null);
+        try std.testing.expect(send(popup.strip, "isHidden", bool, .{}));
+        try std.testing.expect(popup.input == null and popup.native_page == null);
+        const web = o.retain(popup.web());
+        defer o.release(web);
+        try testWaitScript(web, "document.readyState === 'complete'");
+        try std.testing.expectEqual(o.Size{ .width = 420, .height = 300 }, native_ui.bounds(web).size);
+        try testWaitScript(web, "innerWidth === 420 && innerHeight === 300");
+        try std.testing.expectEqual(app.content_inset, v(popup.content).frame().origin.x);
+        try std.testing.expect(send(send(web, "configuration", Id, .{}), "websiteDataStore", Id, .{}) == send(send(opener.web, "configuration", Id, .{}), "websiteDataStore", Id, .{}));
+        try testWaitScript(web, "!!opener && sessionStorage.getItem('popup-test') === 'inherited'");
+        o.release(try testJavaScript(web, "document.title='Popup title'; opener.postMessage('popup-ready', '*'); true"));
+        try testWaitScript(opener.web, "received === 'popup-ready'");
+        const title_deadline = model.now() + 8;
+        while (!eqText(popup.selected().?.title, "Popup title") and model.now() < title_deadline) pump();
+        try std.testing.expectEqualStrings("Popup title", o.text(popup.selected().?.title));
+        // WebKit must reuse the existing named browsing context.
+        const reused = try testJavaScript(opener.web, "window.open('', 'broder-popup', 'popup') === popup");
+        defer o.release(reused);
+        try std.testing.expect(send(reused, "boolValue", bool, .{}));
+        try std.testing.expectEqual(before + 1, app.windows.items.len);
+        // A normal new-window link opened from a popup needs a visible tab strip
+        // of its own, while keeping the popup's context and selection intact.
+        o.release(try testJavaScript(web, "window.link=window.open('about:blank'); true"));
+        try std.testing.expectEqual(before + 2, app.windows.items.len);
+        const linked = app.windows.items[before + 1];
+        try std.testing.expect(!linked.popup and linked.session == source.session and linked.mode == mode);
+        try std.testing.expectEqual(@as(usize, 1), popup.tabs.items.len);
+        o.release(try testJavaScript(web, "link.close(); true"));
+        const link_deadline = model.now() + 8;
+        while (!linked.closed and model.now() < link_deadline) pump();
+        try std.testing.expect(linked.closed and !popup.closed);
+        o.release(try testJavaScript(web, "window.close(); true"));
+        const close_deadline = model.now() + 8;
+        while (!popup.closed and model.now() < close_deadline) pump();
+        try std.testing.expect(popup.closed and !source.closed and forWeb(web) == null);
+        try testWaitScript(opener.web, "popup.closed");
+        // Restore the closed native popup with the same compact shell and size.
+        const restored_id = (try model.Store.restoreWindow(source.store.db)).?;
+        defer o.release(restored_id);
+        const restored = try makeWindowMode(restored_id, null, false, mode, source);
+        defer if (!restored.closed) closeWindow(restored);
+        try std.testing.expect(restored.popup and send(restored.strip, "isHidden", bool, .{}));
+        try std.testing.expect(restored.popup_header != null and restored.input == null and restored.native_page == null and !restored.store.palette);
+        try std.testing.expectEqual(o.Size{ .width = 420, .height = 300 }, native_ui.bounds(restored.content).size);
+        // Popup presentation survives browser commands as well as restoration.
+        try perform(restored, .new_tab);
+        try std.testing.expect(restored.popup and send(restored.strip, "isHidden", bool, .{}));
+        try std.testing.expectEqual(@as(usize, 1), restored.tabs.items.len);
+        try std.testing.expectEqual(@as(i64, 1), try restored.store.db.scalar("SELECT popup FROM windows WHERE id=?", &.{value(restored.store.window)}));
+        const cases = .{
+            .{ "", false },
+            .{ "noopener", false },
+            .{ "noreferrer", false },
+            .{ "popup=no,width=420,height=300", false },
+            .{ "width=420,height=300", true },
+            .{ "popup=yes", true },
+            .{ "toolbar=no", true },
+            .{ "popup,noopener,width=420,height=300", true },
+            .{ "popup,width=1,height=1", true },
+            .{ "popup,width=2147483647,height=2147483647,left=-2147483648,top=2147483647", true },
+            .{ "popup,width=-100,height=-100,left=-999999,top=-999999", true },
+            .{ "popup,width=NaN,height=Infinity,left=Infinity,top=NaN", true },
+            .{ "popup,width=999999999999999999999999999999,height=999999999999999999999999999999", true },
+            .{ "popup,width=1,height=1,location=no,menubar=no,toolbar=no,resizable=no,fullscreen=yes", true },
+        };
+        inline for (cases) |case| {
+            const count = app.windows.items.len;
+            o.release(try testJavaScript(opener.web, "window.open('about:blank','_blank','" ++ case[0] ++ "'); true"));
+            if (case[1]) {
+                try std.testing.expectEqual(count + 1, app.windows.items.len);
+                const child = app.windows.items[count];
+                try std.testing.expect(child.popup);
+                try std.testing.expectEqual(@as(usize, 1), source.tabs.items.len);
+                const native_frame = send(child.native, "frame", o.Rect, .{});
+                const visible = send(send(child.native, "screen", Id, .{}) orelse send(o.cls("NSScreen"), "mainScreen", Id, .{}), "visibleFrame", o.Rect, .{});
+                try std.testing.expectEqual(native_frame, window_features.constrain(native_frame, visible, visible, send(child.native, "minSize", o.Size, .{})).?);
+                const style = send(child.native, "styleMask", usize, .{});
+                try std.testing.expect(style & (1 | 2 | 8) == 1 | 2 | 8); // Titled, closable, resizable.
+                try std.testing.expect(style & (1 << 14) == 0); // A fullscreen feature cannot enter native fullscreen.
+                try std.testing.expect(child.popup_header != null and !send(ui.native.id(child.popup_header.?.root), "isHidden", bool, .{}));
+                if (comptime std.mem.eql(u8, case[0], "popup,width=-100,height=-100,left=-999999,top=-999999")) {
+                    try testWaitScript(child.web(), "document.readyState === 'complete'");
+                    o.release(try testJavaScript(child.web(), "resizeTo(2147483647,2147483647); moveTo(-2147483648,2147483647); true"));
+                    pump();
+                    const after = send(child.native, "frame", o.Rect, .{});
+                    try std.testing.expectEqual(after, window_features.constrain(after, visible, visible, send(child.native, "minSize", o.Size, .{})).?);
+                }
+                if (comptime std.mem.eql(u8, case[0], "popup,width=1,height=1")) {
+                    try testWaitScript(child.web(), "document.readyState === 'complete'");
+                    o.release(try testJavaScript(child.web(), "setTimeout(() => prompt('Popup message', 'reply'), 0); true"));
+                    const dialog_deadline = model.now() + 8;
+                    while (child.dialog == null and model.now() < dialog_deadline) pump();
+                    try std.testing.expect(child.dialog != null);
+                    const surface = v(child.surface).frame();
+                    const root_size = native_ui.bounds(child.root).size;
+                    try std.testing.expect(surface.origin.x >= 0 and surface.origin.y + surface.size.height <= root_size.height);
+                    child.finishDialog(false);
+                }
+                send(child.native, "performClose:", void, .{@as(Id, null)});
+            } else {
+                try std.testing.expectEqual(count, app.windows.items.len);
+                try std.testing.expectEqual(@as(usize, 2), source.tabs.items.len);
+                try source.store.close(source.tabs.items[1].id);
+                try source.sync();
+            }
+        }
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "popup tab actions are disabled without opening or retargeting another window" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    defer broder_test_activity_reset();
+    broder_test_open_panel_install(true);
+    defer broder_test_open_panel_install(false);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const source = try makeWindowMode(null, a.url("about:blank#source"), true, mode, null);
+        defer if (!source.closed) closeWindow(source);
+        const closed = try source.store.add(.web, a.url("about:blank#closed"), false);
+        try source.store.close(closed);
+        const popup = try makeWindowConfigured(null, a.url("about:blank#popup"), true, mode, source, .{ .popup = true });
+        defer closeWindow(popup);
+        const page = popup.selected().?;
+        try testWaitScript(page.web, "document.readyState === 'complete'");
+        const frame = send(popup.native, "frame", o.Rect, .{});
+        const before = app.windows.items.len;
+        const presentations = broder_test_window_presentation_count();
+        const source_page = source.selected().?;
+        // Even with a normal window focused, keyboard events belong to their
+        // popup and must not fall through to global menu dispatch.
+        broder_test_activity_state(source.native, true, true);
+        try std.testing.expect(try testShortcut(popup, "t", command, 17));
+        try std.testing.expect(try testShortcut(popup, "T", command | shift, 17));
+        try std.testing.expect(try testShortcut(popup, "o", command, 31));
+        try std.testing.expect(try testShortcut(popup, "l", command, 37));
+        try std.testing.expect(try testShortcut(popup, "k", command, 40));
+        try std.testing.expect(try testShortcut(popup, "L", command, 37));
+        try std.testing.expect(try testShortcut(popup, "K", command, 40));
+        try std.testing.expect(source.input == null);
+        try std.testing.expect(broder_test_open_panel_parent() == null);
+        broder_test_activity_state(popup.native, true, true);
+        const menu = o.new("NSMenu");
+        defer o.release(menu);
+        for ([_]Action{ .address, .palette, .new_tab, .reopen, .reopen_tab, .open_file, .history, .downloads, .settings, .extensions, .toggle_tab_orientation, .next_tab, .previous_tab, .close_others }) |action| {
+            const item = menuItem(menu, "Popup action", "action:", "", 0, @backingInt(action));
+            try std.testing.expect(!validateMenuItem(app.delegate, o.sel("validateMenuItem:"), item));
+            try perform(popup, action);
+        }
+        const link = a.url("about:blank#link");
+        const link_menu = broder_test_context_menu(page.web, null, link, false);
+        defer o.release(link_menu);
+        const tab_item = send(link_menu, "itemAtIndex:", Id, .{@as(usize, 0)});
+        try std.testing.expect(!send(tab_item, "isEnabled", bool, .{}));
+        openLinkTab(app.delegate, o.sel("openLinkTab:"), tab_item);
+        try std.testing.expect(broder_test_link_policy(page.web, link, command));
+        try std.testing.expect(broder_test_link_policy(page.web, link, command | shift));
+        try std.testing.expectError(error.PopupWindowFull, popup.addLinkTab(page.id, link, false));
+        const urls = send(o.cls("NSArray"), "arrayWithObject:", Id, .{omnibox.resolve("/tmp/popup-file.html")});
+        documentFilesChosen(popup.native, urls);
+        try std.testing.expect(!broder_tab_drag_accept(popup.strip_doc, source.strip_doc, source_page.id));
+        try std.testing.expect(!broder_tab_drag_drop(popup.strip_doc, source_page.id, null));
+        try std.testing.expect(!broder_tab_drag_drop(popup.strip_doc, null, urls));
+        if (mode == .regular) for ([_]c_int{ 1, 5, 6 }) |op| {
+            try std.testing.expectError(error.PopupWindowFull, performExtensionNavigation(op, popup.native, null, link));
+        };
+        try std.testing.expectEqual(frame, send(popup.native, "frame", o.Rect, .{}));
+        // Direct presentation and activation cannot bypass the popup policy.
+        try popup.presentPalette(false);
+        try popup.presentPalette(true);
+        try popup.suggestion("different address", a.url("https://example.test/popup-link"), false);
+        try popup.activateResult(0);
+        try popup.activateResult(command);
+        broder_test_activity_reset();
+        try testClick(ui.native.id(popup.popup_header.?.root));
+        try std.testing.expect(popup.input == null and popup.overlay == null and !popup.store.palette);
+        try std.testing.expectEqualStrings("about:blank#popup", o.text(page.url));
+        try std.testing.expectEqual(frame, send(popup.native, "frame", o.Rect, .{}));
+        try std.testing.expectEqual(before, app.windows.items.len);
+        try std.testing.expectEqual(presentations, broder_test_window_presentation_count());
+        try std.testing.expectEqual(@as(usize, 1), popup.tabs.items.len);
+        try std.testing.expectEqual(@as(usize, 1), try popup.store.count());
+        try std.testing.expectEqual(@as(usize, 1), source.tabs.items.len);
+        try std.testing.expect(popup.selected() == page and source.selected() == source_page);
+        try std.testing.expect(popup.popup and popup.new_tab_button == null and page.cell == null);
+        try std.testing.expect(send(popup.strip, "isHidden", bool, .{}));
+        try std.testing.expectEqual(@as(i64, 1), try popup.store.db.scalar("SELECT popup FROM windows WHERE id=?", &.{value(popup.store.window)}));
+        try std.testing.expectEqual(@as(i64, 1), try popup.store.db.scalar("SELECT count(*) FROM closed_tabs", &.{}));
+        // No fallback browser window is created when the opener no longer exists.
+        closeWindow(source);
+        try std.testing.expect(try testShortcut(popup, "t", command, 17));
+        try std.testing.expectEqual(before, app.windows.items.len);
+        try std.testing.expect(popup.selected() == page and !popup.closed);
+    }
+    broder_test_activity_reset();
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "popup headers share only page contents without capsules or location editing" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const source = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer closeWindow(source);
+        const popup = try makeWindowConfigured(null, null, true, mode, source, .{ .popup = true });
+        defer if (!popup.closed) closeWindow(popup);
+        const tab = popup.selected().?;
+        const header = &popup.popup_header.?;
+        const body = ui.native.id(header.root);
+        try testWaitScript(tab.web, "document.readyState === 'complete'");
+        try std.testing.expectEqualStrings("about:blank", header.title.text());
+        try std.testing.expect(!popup.showingStartPage() and popup.native_page == null and popup.input == null and !popup.store.palette);
+        try std.testing.expect(!send(body, "isKindOfClass:", bool, .{o.cls("NSControl")}));
+        try std.testing.expect(!send(body, "acceptsFirstResponder", bool, .{}));
+        try std.testing.expect(!send(body, "respondsToSelector:", bool, .{o.sel("performClick:")}));
+        try std.testing.expect(!send(body, "isKindOfClass:", bool, .{o.cls("BroderTabButton")}));
+        try std.testing.expectEqualStrings("AXStaticText", o.text(send(body, "accessibilityRole", Id, .{})));
+        try std.testing.expect(!send(ui.native.id(header.title), "isEditable", bool, .{}));
+        const layer = send(body, "layer", Id, .{});
+        try std.testing.expectEqual(@as(f64, 0), send(layer, "cornerRadius", f64, .{}));
+        try std.testing.expectEqual(@as(f64, 0), send(layer, "borderWidth", f64, .{}));
+        try std.testing.expect(send(layer, "backgroundColor", Id, .{}) == null);
+        const children = send(body, "subviews", Id, .{});
+        for (0..send(children, "count", usize, .{})) |i| {
+            const child = send(children, "objectAtIndex:", Id, .{i});
+            if (child != ui.native.id(header.popup_button.?)) try std.testing.expect(!send(child, "isKindOfClass:", bool, .{o.cls("NSButton")}));
+            if (o.objc_getClass("NSGlassEffectView")) |glass| try std.testing.expect(!send(child, "isKindOfClass:", bool, .{glass}));
+        }
+        try std.testing.expectEqual(source.selected().?.cell.?.contents.glyph.frame(), header.glyph.frame());
+        // A real pending resource drives the same spinner and icon scaling as a tab.
+        var buffer: [160]u8 = undefined;
+        const loading_url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/tab-loading", .{port}));
+        try load(popup, tab, loading_url);
+        const loading_deadline = model.now() + 8;
+        while ((!header.loading or !eqText(send(tab.web, "title", Id, .{}), "Tab loading fixture")) and model.now() < loading_deadline) pump();
+        try std.testing.expect(header.loading);
+        try std.testing.expectEqual(@as(f32, 1), send(header.loading_ring, "opacity", f32, .{}));
+        try expectFaviconCenter(header.*);
+        const release = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/tab-loading-release", .{port}));
+        _ = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{release});
+        try waitForPath(tab.web, "/tab-loading");
+        const icon_deadline = model.now() + 8;
+        while ((header.loading or tab.favicon == null) and model.now() < icon_deadline) pump();
+        try std.testing.expect(!header.loading and tab.favicon != null);
+        try std.testing.expectEqual(tab.favicon, header.image);
+        try std.testing.expectEqualStrings(o.text(tab.url), header.title.text());
+        const initial_image = header.image;
+        const probe = try testPlayingVideo(popup, port);
+        defer o.release(probe);
+        try std.testing.expectEqual(initial_image, header.image);
+        for ([_]struct { script: []const u8, playing: bool }{
+            .{ .script = "true", .playing = true },
+            .{ .script = "video.pause(); true", .playing = false },
+            .{ .script = "video.play(); true", .playing = true },
+            .{ .script = "video.muted=true; true", .playing = false },
+            .{ .script = "video.muted=false; true", .playing = true },
+        }) |transition| {
+            o.release(try testJavaScript(tab.web, transition.script));
+            const deadline = model.now() + 8;
+            while ((header.playing_audio != transition.playing or send(tab.web, "_isPlayingAudio", bool, .{}) != transition.playing) and model.now() < deadline) pump();
+            try std.testing.expectEqual(transition.playing, header.playing_audio);
+            try std.testing.expectEqual(!transition.playing, send(ui.native.id(header.audio), "isHidden", bool, .{}));
+            try std.testing.expectEqualStrings(if (transition.playing) "Playing audio" else "", o.text(send(body, "accessibilityValue", Id, .{})));
+        }
+        try std.testing.expect(header.title.view().frame().origin.x + header.title.view().frame().size.width < header.audio.frame().origin.x);
+        try std.testing.expect(header.audio.frame().origin.x + header.audio.frame().size.width <= header.root.frame().size.width);
+        if (getenv("BRODER_SNAPSHOT")) |path| {
+            var output: [1024]u8 = undefined;
+            try snapshotRegion(popup.root, o.rect(0, 0, native_ui.bounds(popup.root).size.width, 50), try std.fmt.bufPrint(&output, "{s}.{s}-popup-header.png", .{ std.mem.span(path), @tagName(mode) }));
+        }
+        // Website navigation updates the read-only URL, retaining the header's
+        // identity and leaving browser-driven editing unavailable.
+        o.release(try testJavaScript(tab.web, "history.pushState({}, '', '#updated'); true"));
+        const address_deadline = model.now() + 3;
+        while (!std.mem.endsWith(u8, header.title.text(), "#updated") and model.now() < address_deadline) pump();
+        try std.testing.expect(std.mem.endsWith(u8, header.title.text(), "#updated"));
+        try std.testing.expectEqualStrings(o.text(tab.url), header.title.text());
+        try std.testing.expectEqual(body, ui.native.id(header.root));
+        try testClick(body);
+        try perform(popup, .address);
+        try perform(popup, .palette);
+        try std.testing.expect(popup.input == null and popup.overlay == null and popup.tabs.items.len == 1);
+        closeWindow(popup);
+        try std.testing.expect(popup.popup_header == null);
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "popup restore constrains stale frames before creating native windows" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const parent = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer closeWindow(parent);
+        for ([_][]const u8{ "{{-999999, 999999}, {999999, 999999}}", "{{999999, -999999}, {1, 1}}", "malformed frame" }) |saved| {
+            var store = try model.Store.init(parent.store.db, null);
+            defer store.deinit();
+            _ = try store.add(.web, a.url("about:blank"), true);
+            try store.db.execute("UPDATE windows SET popup=1,frame=? WHERE id=?", &.{ value(str(saved)), value(store.window) });
+            const restored = try makeWindowMode(store.window, null, false, mode, parent);
+            defer closeWindow(restored);
+            const frame = send(restored.native, "frame", o.Rect, .{});
+            const visible = send(send(restored.native, "screen", Id, .{}) orelse send(o.cls("NSScreen"), "mainScreen", Id, .{}), "visibleFrame", o.Rect, .{});
+            try std.testing.expect(window_features.validBounds(frame));
+            try std.testing.expectEqual(frame, window_features.constrain(frame, visible, visible, send(restored.native, "minSize", o.Size, .{})).?);
+            try std.testing.expectEqual(frame, NSRectFromString(try store.db.string("SELECT frame FROM windows WHERE id=?", &.{value(store.window)})));
+        }
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "popup policy blocks unsolicited page scripts while user gestures can open windows" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const source = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer closeWindow(source);
+        const web = source.web();
+        const preferences = send(send(web, "configuration", Id, .{}), "preferences", Id, .{});
+        try std.testing.expect(send(preferences, "javaScriptCanOpenWindowsAutomatically", bool, .{}));
+        const before = app.windows.items.len;
+        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><script>window.blocked = window.open('about:blank', '_blank', 'popup,width=10000,height=10000') === null;</script>"), a.url("https://popup-policy.broder.test/") });
+        try testWaitScript(web, "window.blocked === true");
+        try std.testing.expectEqual(before, app.windows.items.len);
+        try std.testing.expectEqual(@as(usize, 1), source.tabs.items.len);
+        // evaluateJavaScript runs with WebKit's user-gesture indicator. Keep the
+        // native popup policy active while exercising a permitted open.
+        o.release(try testJavaScript(web, "window.child=window.open('about:blank', '_blank', 'popup,width=420,height=300'); true"));
+        try std.testing.expectEqual(before + 1, app.windows.items.len);
+        const child = app.windows.items[before];
+        try std.testing.expect(child.popup);
+        try std.testing.expect(send(send(send(child.web(), "configuration", Id, .{}), "preferences", Id, .{}), "javaScriptCanOpenWindowsAutomatically", bool, .{}));
+        // Child pages must also route unsolicited requests through our blocker.
+        _ = send(child.web(), "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><script>window.blocked = window.open('about:blank') === null;</script>"), a.url("https://popup-policy.broder.test/child") });
+        try testWaitScript(child.web(), "window.blocked === true");
+        try std.testing.expectEqual(before + 1, app.windows.items.len);
+        send(child.native, "performClose:", void, .{@as(Id, null)});
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "blocked popup notice opens downloads once and follows its source tab" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    app.download_manager = .{ .db = app.database.?, .delegate = app.delegate, .changed = downloadsChanged, .progress_changed = downloadsProgressChanged };
+    defer {
+        app.download_manager.?.deinit();
+        app.download_manager = null;
+    }
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const directory = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(files, "removeItemAtURL:error:", bool, .{ directory, @as(Id, null) });
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer closeWindow(w);
+        try w.store.db.setSetting("downloads.directory", a.absolute(directory));
+        const source = w.selected().?;
+        const web = source.web;
+        var buffer: [128]u8 = undefined;
+        const base = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/popup-source", .{port}));
+        const before = try w.store.db.scalar("SELECT count(*) FROM downloads", &.{});
+        const html = str("<!doctype html><title>Source</title><script>window.blocked = window.open('/attachment', '_blank') === null;</script>");
+        _ = send(web, "loadHTMLString:baseURL:", Id, .{ html, base });
+        try testWaitScript(web, "window.blocked === true");
+        try std.testing.expect(source.blocked_popup != null);
+        try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+        try std.testing.expectEqual(before, try w.store.db.scalar("SELECT count(*) FROM downloads", &.{}));
+        try std.testing.expectEqualStrings("Pop-up Window Blocked", source.cell.?.contents.title.text());
+        const button = source.cell.?.contents.popup_button.?;
+        try std.testing.expect(!send(ui.native.id(button), "isHidden", bool, .{}));
+        if (mode == .regular) if (getenv("BRODER_SNAPSHOT")) |path| {
+            try snapshotRegion(ui.native.id(source.cell.?.root), native_ui.bounds(ui.native.id(source.cell.?.root)), std.mem.span(path));
+            send(ui.native.id(button), "mouseEntered:", void, .{@as(Id, null)});
+            var hover_path: [4096]u8 = undefined;
+            try snapshotRegion(ui.native.id(source.cell.?.root), native_ui.bounds(ui.native.id(source.cell.?.root)), try std.fmt.bufPrint(&hover_path, "{s}.hover.png", .{std.mem.span(path)}));
+            send(ui.native.id(button), "mouseExited:", void, .{@as(Id, null)});
+        };
+        // The icon stays reachable in a narrow tab, without opening the palette.
+        for ([_]f64{ 234, 56, 40, 24, 8 }) |width| {
+            source.cell.?.layoutFrame(o.rect(0, 5, width, 30), false);
+            const frame = source.cell.?.root.frame();
+            const slot = button.view().frame();
+            try std.testing.expect(slot.size.width > 0 and slot.origin.x >= 0);
+            const hit = send(ui.native.id(source.cell.?.root), "hitTest:", Id, .{o.Point{ .x = frame.origin.x + slot.origin.x + slot.size.width / 2, .y = frame.origin.y + 15 }});
+            try std.testing.expectEqual(ui.native.id(button), hit);
+        }
+        w.layoutTabs();
+        const notice_deadline = model.now() + 6;
+        while (source.cell.?.contents.popup_notice and model.now() < notice_deadline) pump();
+        try std.testing.expect(!source.cell.?.contents.popup_notice);
+        try std.testing.expect(source.blocked_popup != null);
+        try std.testing.expect(!send(ui.native.id(button), "isHidden", bool, .{}));
+        // Selection and rebuilding the cell must not lose the pending request.
+        _ = try w.store.add(.web, a.url("about:blank"), true);
+        try w.sync();
+        try std.testing.expect(source.blocked_popup != null);
+        send(ui.native.id(button), "performClick:", void, .{@as(Id, null)});
+        try std.testing.expect(source.blocked_popup == null);
+        const deadline = model.now() + 8;
+        while (try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{}) <= before and model.now() < deadline) pump();
+        try std.testing.expectEqual(before + 1, try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{}));
+        try std.testing.expectEqualStrings("/popup-source", o.text(send(send(web, "URL", Id, .{}), "path", Id, .{})));
+        const destination = try w.store.db.string("SELECT destination FROM downloads WHERE status='completed' ORDER BY started_at DESC LIMIT 1", &.{});
+        const data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{a.url(o.text(destination))});
+        const expected = "Broder attachment test\n";
+        try std.testing.expectEqualSlices(u8, expected, send(data, "bytes", [*]const u8, .{})[0..send(data, "length", usize, .{})]);
+        // A repeated action cannot create another request or child.
+        const tabs_after = w.tabs.items.len;
+        try openBlockedPopup(w, source);
+        try std.testing.expectEqual(tabs_after, w.tabs.items.len);
+        try std.testing.expect(send(ui.native.id(button), "isHidden", bool, .{}));
+        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Reloaded source</title><script>window.blocked = window.open('/attachment', '_blank') === null;</script>"), base });
+        try testWaitScript(web, "document.title === 'Reloaded source' && window.blocked === true");
+        try std.testing.expect(source.blocked_popup != null);
+        for (w.tabs.items, 0..) |tab, index| if (tab == source) {
+            try moveTab(w, index);
+            break;
+        };
+        const moved = forWeb(web).?.window;
+        try std.testing.expect(moved != w);
+        try std.testing.expect(source.blocked_popup != null);
+        const moved_button = source.cell.?.contents.popup_button.?;
+        try std.testing.expect(!send(ui.native.id(moved_button), "isHidden", bool, .{}));
+        // A stale action from the old window cannot open the moved request.
+        openBlockedPopupClicked(w, button);
+        try std.testing.expect(source.blocked_popup != null);
+        // Navigate away: an old page's request must no longer be openable.
+        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Next page</title>"), base });
+        try testWaitScript(web, "document.title === 'Next page'");
+        try std.testing.expect(source.blocked_popup == null);
+        try std.testing.expect(send(ui.native.id(moved_button), "isHidden", bool, .{}));
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+fn testPopupClosure() !void {
+    const files = try TestFiles.init();
+    defer files.deinit();
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer if (!w.closed) closeWindow(w);
+        w.dismissPalette();
+        const source = w.selected().?;
+        try testFilePage(source.web);
+        const preferences = send(send(source.web, "configuration", Id, .{}), "preferences", Id, .{});
+        // Allow the test script to open a popup without WindowServer input.
+        send(preferences, "setJavaScriptCanOpenWindowsAutomatically:", void, .{true});
+        for (0..3) |scenario| {
+            const opened = try testJavaScript(source.web, "window.popup=window.open('about:blank', 'broder-test-popup'); String(!!popup)");
+            defer o.release(opened);
+            try std.testing.expectEqualStrings("true", o.text(opened));
+            const opened_deadline = model.now() + 8;
+            while (w.tabs.items.len != 2 and model.now() < opened_deadline) pump();
+            try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+            try std.testing.expect(w.selected() == source);
+            const popup = w.tabs.items[1];
+            const popup_web = o.retain(popup.web);
+            defer o.release(popup_web);
+            var child: ?*Window = null;
+            defer if (child) |other| if (!other.closed) closeWindow(other);
+            if (scenario == 1) {
+                try w.store.select(popup.id);
+                try w.sync();
+            } else if (scenario == 2) {
+                const next = app.windows.items.len;
+                try moveTab(w, 1);
+                child = app.windows.items[next];
+                try std.testing.expect(child.?.web() == popup_web);
+            }
+            o.release(try testJavaScript(source.web, "popup.close(); 'closed'"));
+            const closed_deadline = model.now() + 8;
+            while ((forWeb(popup_web) != null or (child != null and !child.?.closed)) and model.now() < closed_deadline) pump();
+            try std.testing.expect(forWeb(popup_web) == null);
+            try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+            try std.testing.expect(w.selected() == source and !w.closed);
+            if (child) |other| try std.testing.expect(other.closed);
+            // Duplicate/late delegate delivery cannot close the opener.
+            send(app.delegate, "webViewDidClose:", void, .{popup_web});
+            try std.testing.expect(!w.closed and w.tabs.items.len == 1);
+        }
+        const alive = try testJavaScript(source.web, "document.title");
+        defer o.release(alive);
+        try std.testing.expectEqualStrings("File integration test", o.text(alive));
+        const drag = broder_test_drag_create(source.web, null, files.urls, 30);
+        defer broder_test_drag_dispose(drag);
+        try std.testing.expect(broder_test_drag_target(drag) == source.web);
+    }
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn broder_test_web_fullscreen_state(Id, isize) void;
+fn testMetadataObservations() !void {
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer if (!w.closed) closeWindow(w);
+        w.dismissPalette();
+        const tab = w.selected().?;
+        const web = o.retain(tab.web);
+        defer o.release(web);
+        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Initial event title</title>"), a.url("https://events.broder.test/page") });
+        const deadline = model.now() + 8;
+        while ((tab.visit == null or !eqText(tab.title, "Initial event title")) and model.now() < deadline) pump();
+        try std.testing.expect(tab.visit != null);
+        const visit = tab.visit.?;
+        _ = try w.store.add(.web, null, true);
+        try w.sync(); // Background titles, as well as the selected URL, reach the cell.
+        o.release(try testJavaScript(web, "document.title='Title after loading'; history.replaceState({}, '', '/replaced'); 'done'"));
+        const changed_deadline = model.now() + 8;
+        while ((!eqText(tab.title, "Title after loading") or !eqText(tab.url, "https://events.broder.test/replaced")) and model.now() < changed_deadline) pump();
+        try std.testing.expectEqualStrings("Title after loading", o.text(tab.title));
+        try std.testing.expectEqualStrings("Title after loading", o.text(send(ui.native.id(tab.cell.?.contents.title), "stringValue", Id, .{})));
+        try std.testing.expectEqualStrings("https://events.broder.test/replaced", o.text(try w.store.db.string("SELECT url FROM tabs WHERE id=?", &.{value(tab.id)})));
+        try std.testing.expectEqualStrings("Title after loading", o.text(try w.store.db.string("SELECT title FROM visits WHERE id=?", &.{.{ .integer = visit }})));
+        // Repeated KVO notifications must not write the same metadata again.
+        try w.store.db.exec("CREATE TEMP TABLE metadata_writes(n); CREATE TEMP TRIGGER metadata_write AFTER UPDATE OF url,title ON tabs BEGIN INSERT INTO metadata_writes VALUES (1); END");
+        send(web, "willChangeValueForKey:", void, .{str("title")});
+        send(web, "didChangeValueForKey:", void, .{str("title")});
+        pump();
+        try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM metadata_writes", &.{}));
+        try w.store.db.exec("DROP TRIGGER metadata_write; DROP TABLE metadata_writes");
+        // A rejected history write must roll back the tab row and leave cached
+        // metadata unchanged, so a later delivery of the same values can retry.
+        tab.stopObserving();
+        o.release(try testJavaScript(web, "document.title='Recovered metadata'; history.replaceState({}, '', '/recovered'); 'done'"));
+        const native_deadline = model.now() + 8;
+        while ((!eqText(send(web, "title", Id, .{}), "Recovered metadata") or !std.mem.eql(u8, a.absolute(send(web, "URL", Id, .{})), "https://events.broder.test/recovered")) and model.now() < native_deadline) pump();
+        try std.testing.expectEqualStrings("Recovered metadata", o.text(send(web, "title", Id, .{})));
+        try std.testing.expectEqualStrings("https://events.broder.test/recovered", a.absolute(send(web, "URL", Id, .{})));
+        const generation = tab.icon_generation;
+        {
+            try w.store.db.exec("CREATE TEMP TRIGGER reject_history BEFORE UPDATE ON visits BEGIN SELECT RAISE(ABORT,'metadata failure fixture'); END");
+            defer w.store.db.exec("DROP TRIGGER reject_history") catch {};
+            try std.testing.expectError(error.SQLite, updateMetadata(w, tab));
+            try std.testing.expectEqualStrings("Title after loading", o.text(tab.title));
+            try std.testing.expectEqualStrings("https://events.broder.test/replaced", o.text(tab.url));
+            try std.testing.expectEqual(generation, tab.icon_generation);
+            try std.testing.expectEqualStrings("Title after loading", o.text(try w.store.db.string("SELECT title FROM tabs WHERE id=?", &.{value(tab.id)})));
+            try std.testing.expectEqualStrings("Title after loading", o.text(try w.store.db.string("SELECT title FROM visits WHERE id=?", &.{.{ .integer = visit }})));
+        }
+        tab.observe();
+        const recovered_deadline = model.now() + 8;
+        while (!eqText(tab.title, "Recovered metadata") and model.now() < recovered_deadline) pump();
+        try std.testing.expectEqualStrings("Recovered metadata", o.text(tab.title));
+        try std.testing.expectEqualStrings("Recovered metadata", o.text(try w.store.db.string("SELECT title FROM visits WHERE id=?", &.{.{ .integer = visit }})));
+        {
+            try w.store.db.exec("CREATE TEMP TABLE history_writes(n); CREATE TEMP TRIGGER history_write AFTER UPDATE OF title ON visits BEGIN INSERT INTO history_writes VALUES (1); END");
+            defer w.store.db.exec("DROP TRIGGER history_write; DROP TABLE history_writes") catch {};
+            o.release(try testJavaScript(web, "history.replaceState({}, '', '/url-only'); 'done'"));
+            const url_deadline = model.now() + 8;
+            while (!eqText(tab.url, "https://events.broder.test/url-only") and model.now() < url_deadline) pump();
+            try std.testing.expectEqualStrings("https://events.broder.test/url-only", o.text(tab.url));
+            try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM history_writes", &.{}));
+        }
+        // Moving preserves the registration; callback ownership follows the view.
+        try moveTab(w, 0);
+        const moved = app.windows.items[app.windows.items.len - 1];
+        defer if (!moved.closed) closeWindow(moved);
+        try std.testing.expect(moved.web() == web and tab.observation != null);
+        o.release(try testJavaScript(web, "document.title='Moved title'; history.pushState({}, '', '/pushed#hash'); 'done'"));
+        const moved_deadline = model.now() + 8;
+        while ((!eqText(tab.title, "Moved title") or !eqText(tab.url, "https://events.broder.test/pushed#hash")) and model.now() < moved_deadline) pump();
+        try std.testing.expectEqualStrings("Moved title", o.text(try moved.store.db.string("SELECT title FROM tabs WHERE id=?", &.{value(tab.id)})));
+        try std.testing.expectEqualStrings("https://events.broder.test/pushed#hash", o.text(send(ui.native.id(tab.cell.?.contents.title), "stringValue", Id, .{})));
+        // Popup creation replaces the provisional WebView; the replacement must
+        // receive its own metadata observer even before its first navigation.
+        const config = o.new("WKWebViewConfiguration");
+        defer o.release(config);
+        const popup = createWeb(app.delegate, o.sel("webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:"), web, config, null, null);
+        try std.testing.expect(popup != null);
+        const popup_tab = forWeb(popup).?.tab;
+        _ = send(popup, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Popup initial</title>"), a.url("about:blank") });
+        const popup_deadline = model.now() + 8;
+        while (!eqText(popup_tab.title, "Popup initial") and model.now() < popup_deadline) pump();
+        o.release(try testJavaScript(popup, "document.title='Popup callback'; 'done'"));
+        const popup_changed_deadline = model.now() + 8;
+        while (!eqText(popup_tab.title, "Popup callback") and model.now() < popup_changed_deadline) pump();
+        try std.testing.expectEqualStrings("Popup callback", o.text(try moved.store.db.string("SELECT title FROM tabs WHERE id=?", &.{value(popup_tab.id)})));
+        // Queue a callback, then close both owners (including private storage)
+        // before delivery. The retained WebView can still emit after disposal.
+        send(web, "willChangeValueForKey:", void, .{str("title")});
+        send(web, "didChangeValueForKey:", void, .{str("title")});
+        closeWindow(w);
+        closeWindow(moved);
+        send(web, "willChangeValueForKey:", void, .{str("URL")});
+        send(web, "didChangeValueForKey:", void, .{str("URL")});
+        pump();
+    }
+}
+
+fn testTabSyncFailureCleanup() !void {
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer closeWindow(w);
+        const original = w.selected().?;
+        const original_observer = original.observation;
+        const added = try w.store.add(.web, a.url("about:blank"), false);
+        // Fail after a new WebView and its observer have been created.
+        {
+            try w.store.db.exec("CREATE TEMP TRIGGER reject_tab_load BEFORE UPDATE OF url ON tabs BEGIN SELECT RAISE(ABORT,'tab load failure fixture'); END");
+            defer w.store.db.exec("DROP TRIGGER reject_tab_load") catch {};
+            try std.testing.expectError(error.SQLite, w.sync());
+            try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+            try std.testing.expect(w.tabs.items[0] == original and original.observation == original_observer);
+        }
+        // Fail after one new tab has entered the provisional list, exercising
+        // list cleanup as well as cleanup of the currently constructing tab.
+        try w.store.db.execute("INSERT INTO tabs(id,window_id,position,kind,title) VALUES ('invalid-event-tab',?,99,'invalid','Invalid fixture')", &.{value(w.store.window)});
+        try std.testing.expectError(error.InvalidTabKind, w.sync());
+        try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+        try std.testing.expect(w.tabs.items[0] == original);
+        try w.store.db.exec("DELETE FROM tabs WHERE id='invalid-event-tab'");
+        // Now commit the list, then fail the attachment query. The committed
+        // list must stay owned by the window, usable on retry and on closure.
+        {
+            try w.store.db.exec("ALTER TABLE tab_focus RENAME TO unavailable_focus");
+            defer w.store.db.exec("ALTER TABLE unavailable_focus RENAME TO tab_focus") catch {};
+            try std.testing.expectError(error.SQLite, w.sync());
+            try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+            try std.testing.expect(w.tabs.items[0] == original);
+            try std.testing.expect(eq(w.tabs.items[1].id, added));
+        }
+        try w.sync();
+        try std.testing.expect(w.tabs.items[0] == original and original.observation == original_observer);
+        try std.testing.expect(w.tabs.items[1].observation != null);
+        // Drain callbacks queued by both failed constructions and the live view.
+        pump();
+        pump();
+    }
+}
+
+fn testAttachmentEvents() !void {
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer if (!w.closed) closeWindow(w);
+        const first = w.selected().?;
+        _ = try w.store.add(.web, a.url("about:blank"), true);
+        try w.sync();
+        try std.testing.expect(send(first.web, "superview", Id, .{}) == w.content);
+        try std.testing.expect(send(first.web, "isHidden", bool, .{}));
+        try std.testing.expect(w.attachment_timer != null);
+        // Bring the actual SQL deadline close without waiting a full minute.
+        try w.store.db.execute("UPDATE tab_focus SET last_active_at=? WHERE tab_id=?", &.{ .{ .real = model.now() - 59.9 }, value(first.id) });
+        try w.attach();
+        const old_timer = o.retain(w.attachment_timer);
+        defer o.release(old_timer);
+        try w.store.select(first.id);
+        try w.sync();
+        try std.testing.expect(!send(old_timer, "isValid", bool, .{}));
+        try std.testing.expect(!send(first.web, "isHidden", bool, .{}));
+        // Only the background tab expires; selected tabs have no deadline.
+        const background = w.tabs.items[1];
+        try w.store.db.execute("UPDATE tab_focus SET last_active_at=? WHERE tab_id=?", &.{ .{ .real = model.now() - 59.9 }, value(background.id) });
+        try w.attach();
+        const deadline = model.now() + 2;
+        while (send(background.web, "superview", Id, .{}) != null and model.now() < deadline) pump();
+        try std.testing.expect(send(background.web, "superview", Id, .{}) == null);
+        try std.testing.expect(send(first.web, "superview", Id, .{}) == w.content);
+        try std.testing.expect(w.attachment_timer == null and w.attachment_expiry == null);
+        try w.store.select(background.id);
+        try w.sync();
+        try std.testing.expect(send(background.web, "superview", Id, .{}) == w.content);
+        const closing_timer = o.retain(w.attachment_timer);
+        defer o.release(closing_timer);
+        closeWindow(w);
+        try std.testing.expect(!send(closing_timer, "isValid", bool, .{}));
+        send(closing_timer, "fire", void, .{});
+        pump();
+    }
+}
+
+fn testPageFullscreenOwnership() !void {
+    for ([_]Window.Mode{ .regular, .private }) |mode| {
+        const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
+        defer send(w.native, "performClose:", void, .{@as(Id, null)});
+        w.dismissPalette();
+        const web = w.web();
+        const preferences = send(send(web, "configuration", Id, .{}), "preferences", Id, .{});
+        try std.testing.expect(send(preferences, "isElementFullscreenEnabled", bool, .{}));
+        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(@embedFile("fixtures/fullscreen.html")), a.url("about:blank") });
+        const deadline = model.now() + 8;
+        while (!eqText(send(web, "title", Id, .{}), "Page fullscreen test") and model.now() < deadline) pump();
+        const enabled = try testJavaScript(web, "String(document.fullscreenEnabled)");
+        defer o.release(enabled);
+        try std.testing.expectEqualStrings("true", o.text(enabled));
+        const host = native_ui.view("BroderView", o.rect(0, 0, 1920, 1080));
+        defer o.release(host);
+        const fullscreen_frame = o.rect(0, 0, 1920, 1080);
+        native_ui.add(host, web);
+        native_ui.frame(web, fullscreen_frame);
+        defer broder_test_web_fullscreen_state(web, 0);
+        for ([_]isize{ 1, 2, 3 }) |state| {
+            broder_test_web_fullscreen_state(web, state);
+            try w.sync(); // Includes attach, layout and focus restoration.
+            pump();
+            try std.testing.expect(send(web, "superview", Id, .{}) == host);
+            try std.testing.expectEqual(fullscreen_frame, send(web, "frame", o.Rect, .{}));
+            try std.testing.expect(!send(web, "isHidden", bool, .{}));
+        }
+        broder_test_web_fullscreen_state(web, 0);
+        // Fullscreen KVO alone must restore the normal hierarchy.
+        const exit_deadline = model.now() + 2;
+        while (send(web, "superview", Id, .{}) != w.content and model.now() < exit_deadline) pump();
+        try std.testing.expect(send(web, "superview", Id, .{}) == w.content);
+        try std.testing.expectEqual(native_ui.bounds(w.content), send(web, "frame", o.Rect, .{}));
+        try std.testing.expect(w.web() == web);
+        // Expiry/selection can happen while WebKit owns the view. Even an
+        // expired background page remains untouched until the exit callback.
+        broder_test_web_fullscreen_state(web, 1);
+        native_ui.add(host, web);
+        native_ui.frame(web, fullscreen_frame);
+        _ = try w.store.add(.web, null, true);
+        try w.sync();
+        const fullscreen_tab = w.tabs.items[0];
+        try w.store.db.execute("UPDATE tab_focus SET last_active_at=? WHERE tab_id=?", &.{ .{ .real = model.now() - 59.9 }, value(fullscreen_tab.id) });
+        try w.attach();
+        broder_test_web_fullscreen_state(web, 2);
+        const expiry_deadline = model.now() + 2;
+        while (w.attachment_timer != null and model.now() < expiry_deadline) pump();
+        try std.testing.expect(w.attachment_timer == null);
+        try std.testing.expect(send(web, "superview", Id, .{}) == host);
+        try std.testing.expectEqual(fullscreen_frame, send(web, "frame", o.Rect, .{}));
+        try std.testing.expect(!send(web, "isHidden", bool, .{}));
+        broder_test_web_fullscreen_state(web, 3);
+        try w.attach();
+        try std.testing.expect(send(web, "superview", Id, .{}) == host);
+        broder_test_web_fullscreen_state(web, 0);
+        const detached_deadline = model.now() + 2;
+        while (send(web, "superview", Id, .{}) != null and model.now() < detached_deadline) pump();
+        try std.testing.expect(send(web, "superview", Id, .{}) == null);
+    }
+}
+
+extern "c" fn broder_test_activity_state(Id, bool, bool) void;
+extern "c" fn broder_test_activity_reset() void;
+extern "c" fn broder_test_activity_input(Id) void;
+fn waitForVisit(tab: *Tab, previous: ?i64) !i64 {
+    const deadline = model.now() + 8;
+    while ((tab.visit == null or tab.visit == previous or send(tab.web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+    try std.testing.expect(tab.visit != null and tab.visit != previous);
+    return tab.visit.?;
+}
+fn postActivityNotification(name: []const u8) void {
+    send(send(o.cls("NSNotificationCenter"), "defaultCenter", Id, .{}), "postNotificationName:object:", void, .{ str(name), if (std.mem.startsWith(u8, name, "NSWindow")) send(app.application, "keyWindow", Id, .{}) else app.application });
+}
+
+test "AppKit visit events native activation idle navigation origins and private teardown" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const files = try TestFiles.init();
+    defer files.deinit();
+    const url = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("visits.html")});
+    try std.testing.expect(send(str("<!doctype html><title>Visit fixture</title><p>Activity</p>"), "writeToURL:atomically:encoding:error:", bool, .{ url, true, @as(usize, 4), @as(Id, null) }));
+    const w = try makeWindow(null, url);
+    defer if (!w.closed) closeWindow(w);
+    const first = w.selected().?;
+    const original = try waitForVisit(first, null);
+    const db = w.store.db;
+    startActivity();
+    defer stopActivity();
+    broder_test_activity_state(w.native, true, true);
+    defer broder_test_activity_reset();
+    postActivityNotification("NSApplicationDidBecomeActiveNotification");
+    try std.testing.expectEqual(original, app.activity_tracker.?.active.?.visit);
+    broder_test_activity_state(w.native, false, true);
+    postActivityNotification("NSApplicationDidResignActiveNotification");
+    postActivityNotification("NSApplicationDidResignActiveNotification");
+    try std.testing.expect(app.activity_tracker.?.active == null);
+    broder_test_activity_state(w.native, true, true);
+    postActivityNotification("NSApplicationDidBecomeActiveNotification");
+    try std.testing.expectEqual(@as(i64, 3), try db.scalar("SELECT count(*) FROM visit_events", &.{}));
+    var expired = activityClock();
+    expired.monotonic -= 301;
+    expired.wall -= 301;
+    app.activity_tracker.?.last_input = expired;
+    activityChanged(0);
+    try std.testing.expectEqualStrings("idle", o.text(try db.string("SELECT reason FROM visit_events ORDER BY id DESC LIMIT 1", &.{})));
+    broder_test_activity_input(w.native);
+    try std.testing.expect(app.activity_tracker.?.active != null);
+    try std.testing.expectEqual(@as(i64, 5), try db.scalar("SELECT count(*) FROM visit_events", &.{}));
+    activityChanged(4); // sleep
+    activityChanged(5); // wake
+    postActivityNotification("NSApplicationDidBecomeActiveNotification");
+    try std.testing.expect(app.activity_tracker.?.active == null);
+    broder_test_activity_input(w.native);
+    try std.testing.expect(app.activity_tracker.?.active != null);
+    // A background child carries the original visit even if the opener navigates.
+    const child_id = try w.addLinkTab(first.id, url, false);
+    try w.sync();
+    const child = w.tabs.items[1];
+    o.release(try testJavaScript(first.web, "history.pushState({}, '', '#next'); true"));
+    const pushed = try waitForVisit(first, original);
+    const child_visit = try waitForVisit(child, null);
+    try std.testing.expectEqual(original, try db.scalar("SELECT source_visit_id FROM visits WHERE id=?", &.{.{ .integer = pushed }}));
+    try std.testing.expectEqual(original, try db.scalar("SELECT source_visit_id FROM visits WHERE id=?", &.{.{ .integer = child_visit }}));
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM visit_events WHERE visit_id=?", &.{.{ .integer = child_visit }}));
+    o.release(try testJavaScript(first.web, "history.replaceState({}, '', '#replacement'); true"));
+    pump();
+    try std.testing.expectEqual(pushed, first.visit.?);
+    // The history row's ID, rather than the currently selected page, is the origin.
+    try testOpenHistory(w, original);
+    const reopened_tab = w.selected().?;
+    const reopened_visit = try waitForVisit(reopened_tab, null);
+    try std.testing.expectEqual(original, try db.scalar("SELECT source_visit_id FROM visits WHERE id=?", &.{.{ .integer = reopened_visit }}));
+    try w.store.select(child_id);
+    try w.sync();
+    try std.testing.expectEqual(child_visit, app.activity_tracker.?.active.?.visit);
+    // A failed provisional request leaves the displayed visit and its focus intact.
+    didStart(null, o.sel("webView:didStartProvisionalNavigation:"), child.web, null);
+    didFailNavigation(null, o.sel("webView:didFailProvisionalNavigation:withError:"), child.web, null, null);
+    try std.testing.expectEqual(child_visit, child.visit.?);
+    try std.testing.expectEqual(child_visit, app.activity_tracker.?.active.?.visit);
+    try perform(w, .close_tab);
+    try std.testing.expectEqualStrings("close", o.text(try db.string("SELECT reason FROM visit_events WHERE visit_id=? AND type='blur' ORDER BY id DESC LIMIT 1", &.{.{ .integer = child_visit }})));
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM visits WHERE id=?", &.{.{ .integer = child_visit }}));
+    // Palette history preserves the selected history ID when opening a window.
+    const palette_url = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("palette.html")});
+    try std.testing.expect(send(str("<!doctype html><title>Palette origin</title>"), "writeToURL:atomically:encoding:error:", bool, .{ palette_url, true, @as(usize, 4), @as(Id, null) }));
+    const palette_origin = (try model.record(db, palette_url, "Palette origin", model.now(), &.{})).?;
+    try w.presentPalette(false);
+    ui.native.textField(w.input).setText("Palette origin");
+    try w.search();
+    var found_history = false;
+    for (w.results.items, 0..) |result, index| if (result.source_visit == palette_origin) {
+        w.selection = index;
+        found_history = true;
+        break;
+    };
+    try std.testing.expect(found_history);
+    try w.activateResult(command | option);
+    const opened_window = app.windows.items[app.windows.items.len - 1];
+    const palette_visit = try waitForVisit(opened_window.selected().?, null);
+    try std.testing.expectEqual(palette_origin, try db.scalar("SELECT source_visit_id FROM visits WHERE id=?", &.{.{ .integer = palette_visit }}));
+    closeWindow(opened_window);
+    const reloaded = w.selected().?;
+    const before_reload = reloaded.visit;
+    try perform(w, .reload);
+    const after_reload = try waitForVisit(reloaded, before_reload);
+    try std.testing.expectEqual(before_reload.?, try db.scalar("SELECT source_visit_id FROM visits WHERE id=?", &.{.{ .integer = after_reload }}));
+    const count = try db.scalar("SELECT count(*) FROM visits", &.{});
+    didFinish(null, o.sel("webView:didFinishNavigation:"), reloaded.web, reloaded.navigation);
+    try std.testing.expectEqual(count, try db.scalar("SELECT count(*) FROM visits", &.{}));
+    const private = try makeWindowMode(null, url, true, .private, null);
+    defer if (!private.closed) closeWindow(private);
+    const private_visit = try waitForVisit(private.selected().?, null);
+    broder_test_activity_state(private.native, true, true);
+    postActivityNotification("NSWindowDidBecomeKeyNotification");
+    try std.testing.expectEqual(private_visit, app.activity_tracker.?.active.?.visit);
+    try std.testing.expect(app.activity_tracker.?.active.?.db.handle != db.handle);
+    closeWindow(private);
+    try std.testing.expect(app.activity_tracker.?.active == null);
+    // Observation callbacks after private teardown cannot use its closed database.
+    activityChanged(0);
+    broder_test_activity_state(w.native, true, false);
+    activityChanged(1);
+    try std.testing.expect(app.activity_tracker.?.active == null);
+    broder_test_activity_reset();
+    stopActivity();
+    try testMetadataObservations();
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "AppKit upgrade restores saved tabs and can open legacy history" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const files = try TestFiles.init();
+    defer files.deinit();
+    const profile_url = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("upgrade.sqlite")});
+    const path = std.mem.span(send(send(profile_url, "path", Id, .{}), "UTF8String", [*:0]const u8, .{}));
+    try sql.testVersionSevenProfile(path);
+    const upgraded = try sql.Database.open(path);
+    app.database.?.deinit();
+    app.database = upgraded;
+    const db = app.database.?;
+    const window = try makeWindow(str("saved"), null);
+    try std.testing.expectEqual(@as(usize, 3), window.tabs.items.len);
+    try std.testing.expect(eqText(window.tabs.items[0].id, "page"));
+    try std.testing.expect(eqText(window.tabs.items[1].id, "empty"));
+    try std.testing.expect(window.tabs.items[1].web == null);
+    try std.testing.expectEqual(model.Kind.history, window.tabs.items[2].kind);
+    try std.testing.expect(eqText(window.selected().?.id, "page"));
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM visit_events", &.{}));
+    // Simulate a normal quit: persisted windows survive and restore a second time.
+    app.terminating = true;
+    closeWindow(window);
+    app.terminating = false;
+    const restored = try makeWindow(str("saved"), null);
+    try std.testing.expectEqual(@as(usize, 3), restored.tabs.items.len);
+    try std.testing.expect(eqText(restored.selected().?.id, "page"));
+    // An old row with unknown provenance can still be opened and become an origin.
+    const page = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("legacy.html")});
+    try std.testing.expect(send(str("<!doctype html><title>Legacy history</title>"), "writeToURL:atomically:encoding:error:", bool, .{ page, true, @as(usize, 4), @as(Id, null) }));
+    try db.execute("UPDATE visits SET url=? WHERE id=42", &.{value(str(a.absolute(page)))});
+    try testOpenHistory(restored, 42);
+    const visit = try waitForVisit(restored.selected().?, null);
+    try std.testing.expectEqual(@as(i64, 42), try db.scalar("SELECT source_visit_id FROM visits WHERE id=?", &.{.{ .integer = visit }}));
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM visits WHERE id=42 AND tab_id IS NULL AND source_visit_id IS NULL", &.{}));
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "internal pages preserve session scope tab identity restore and website isolation" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const regular = try makeWindow(null, null);
+    const private = try makeWindowMode(null, null, true, .private, null);
+    const related = try private.childWindow(null, true);
+    const separate = try makeWindowMode(null, null, true, .private, null);
+    try perform(regular, .settings);
+    const regular_settings = regular.selected().?;
+    try perform(private, .settings);
+    const private_settings = private.selected().?;
+    try perform(related, .settings);
+    try perform(separate, .settings);
+    o.release(try testInternalRequest(regular_settings.web, "settings.patch", "{\"zoom.default\":1.25}"));
+    o.release(try testInternalRequest(private_settings.web, "settings.patch", "{\"zoom.default\":1.5}"));
+    try testWaitScript(related.web(), "document.getElementById('default-zoom')?.value === '1.5'");
+    try testWaitScript(separate.web(), "document.getElementById('default-zoom')?.value === '1'");
+    try testWaitScript(regular_settings.web, "document.getElementById('default-zoom')?.value === '1.25'");
+    try testWaitScript(private_settings.web, "document.getElementById('profile-reveal')?.disabled === true");
+    try std.testing.expectEqual(@as(f64, 1), send(private_settings.web, "pageZoom", f64, .{}));
+    try std.testing.expect(!send(websiteData(regular_settings.web), "isPersistent", bool, .{}));
+    try std.testing.expect(websiteData(private_settings.web) != private.session.?.website_data);
+    try std.testing.expect(send(send(regular_settings.web, "configuration", Id, .{}), "webExtensionController", Id, .{}) == null);
+    const website = try regular.store.add(.web, a.url("about:blank"), true);
+    try regular.sync();
+    try testWaitScript(regular.web(), "document.readyState === 'complete'");
+    const ordinary_bridge = try testJavaScript(regular.web(), "Boolean(window.webkit?.messageHandlers?.broder)");
+    defer o.release(ordinary_bridge);
+    try std.testing.expect(!send(ordinary_bridge, "boolValue", bool, .{}));
+    const ordinary_web = regular.web();
+    // Real bridge validation rejects the whole patch before DB or live-view effects.
+    o.release(try testJavaScript(regular_settings.web,
+        \\webkit.messageHandlers.broder.postMessage({version:1,id:'invalid-patch',document:__broderDocument,method:'settings.patch',params:{'zoom.default':2,'permissions.camera':'invalid'}}).then(r=>window.invalidPatchRejected=!!r.error);true
+    ));
+    try testWaitScript(regular_settings.web, "window.invalidPatchRejected === true");
+    try std.testing.expectEqual(@as(f64, 1.25), try model.zoom(regular.store.db, null));
+    try std.testing.expectEqual(@as(f64, 1.25), send(ordinary_web, "pageZoom", f64, .{}));
+    o.release(try testInternalRequest(regular_settings.web, "settings.patch", "{\"zoom.default\":1.375,\"permissions.camera\":\"block\"}"));
+    try std.testing.expectEqual(@as(f64, 1.375), send(ordinary_web, "pageZoom", f64, .{}));
+    try std.testing.expectEqual(@as(f64, 1), send(regular_settings.web, "pageZoom", f64, .{}));
+    const patched = try testInternalRequest(regular_settings.web, "settings.get", "{}");
+    defer o.release(patched);
+    try std.testing.expectEqualStrings("block", try j.string(j.get(j.get(patched, "values"), "permissions.camera")));
+    try std.testing.expectEqual(@as(f64, 1.375), try j.numeric(j.get(j.get(patched, "values"), "zoom.default")));
+    try regular.store.select(regular_settings.id);
+    try regular.sync();
+    try std.testing.expect(regular.web() == regular_settings.web);
+    // Typed addresses take the same browser command, keeping one Settings tab.
+    try regular.presentPalette(true);
+    ui.native.textField(regular.input).setText("broder://settings/");
+    try regular.search();
+    try regular.activateResult(0);
+    try std.testing.expect(regular.selected() == regular_settings);
+    // A moved page resolves its current session/window at message delivery.
+    const target = try makeWindowWithInitial(null, null, false);
+    const settings_web = regular_settings.web;
+    var index: usize = 0;
+    for (regular.tabs.items, 0..) |tab, i| if (tab == regular_settings) {
+        index = i;
+        break;
+    };
+    try moveTabTo(regular, index, target, 0, false);
+    try std.testing.expect(target.web() == settings_web);
+    o.release(try testInternalRequest(settings_web, "settings.patch", "{\"zoom.default\":1.1}"));
+    try std.testing.expectEqual(@as(f64, 1.1), try model.zoom(target.store.db, null));
+    // The parent's UI can close while the related private session stays alive.
+    closeWindow(private);
+    try std.testing.expect(private.session == null and related.session.?.users == 1);
+    const related_snapshot = try testInternalRequest(related.web(), "settings.get", "{}");
+    defer o.release(related_snapshot);
+    try std.testing.expectEqual(@as(f64, 1.5), try j.numeric(j.get(j.get(related_snapshot, "values"), "zoom.default")));
+    try std.testing.expectEqual(@as(i64, 0), try related.store.db.scalar("SELECT count(*) FROM visits", &.{}));
+    try std.testing.expectEqual(@as(i64, 0), try app.database.?.scalar("SELECT count(*) FROM visits WHERE url LIKE 'broder:%'", &.{}));
+    // Old persisted kinds reopen as internal views without changing their IDs/schema.
+    const saved_window = o.retain(target.store.window);
+    defer o.release(saved_window);
+    const saved_tab = o.retain(regular_settings.id);
+    defer o.release(saved_tab);
+    app.terminating = true;
+    closeWindow(target);
+    app.terminating = false;
+    const restored = try makeWindow(saved_window, null);
+    try std.testing.expect(eq(restored.selected().?.id, saved_tab));
+    try std.testing.expectEqual(model.Kind.settings, restored.selected().?.kind);
+    o.release(try testInternalRequest(restored.web(), "settings.get", "{}"));
+    const previous_document = try testJavaScript(restored.web(), "window.__broderDocument");
+    defer o.release(previous_document);
+    try perform(restored, .reload);
+    const reload_deadline = model.now() + 10;
+    while (model.now() < reload_deadline) {
+        const document = testJavaScript(restored.web(), "window.__broderDocument || ''") catch {
+            pump();
+            continue;
+        };
+        defer o.release(document);
+        if (o.text(document).len > 0 and !eq(document, previous_document)) break;
+        pump();
+    }
+    o.release(try testInternalRequest(restored.web(), "settings.get", "{}"));
+    try std.testing.expectEqual(@as(i64, 9), try app.database.?.scalar("PRAGMA user_version", &.{}));
+    _ = website;
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "internal pages extensions runtime stays outside private sessions and privileged pages" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    const files = try TestFiles.init();
+    defer files.deinit();
+    defer finishTestApplication();
+    const data_store = send(o.cls("WKWebsiteDataStore"), "nonPersistentDataStore", Id, .{});
+    app.extension_manager = broder_extensions_create(files.directory, data_store, extensionsChanged, extensionNavigate);
+    try std.testing.expect(app.extension_manager != null);
+    const regular = try makeWindow(null, a.url("about:blank"));
+    const website = regular.web();
+    const website_id = regular.selected().?.id;
+    try testWaitScript(website, "document.readyState === 'complete'");
+    try std.testing.expect(send(send(website, "configuration", Id, .{}), "webExtensionController", Id, .{}) == broder_extensions_controller(app.extension_manager));
+    try std.testing.expect(regular.extension_toolbar != null);
+    const private = try makeWindowMode(null, a.url("about:blank"), true, .private, null);
+    try std.testing.expect(private.extension_toolbar == null);
+    try std.testing.expect(send(send(private.web(), "configuration", Id, .{}), "webExtensionController", Id, .{}) == null);
+    // Reused configurations must not carry a regular extension controller into private popups.
+    const config = o.new("WKWebViewConfiguration");
+    defer o.release(config);
+    send(config, "setWebExtensionController:", void, .{broder_extensions_controller(app.extension_manager)});
+    private.configureWeb(config);
+    try std.testing.expect(send(config, "webExtensionController", Id, .{}) == null);
+    try perform(regular, .extensions);
+    const management = regular.web();
+    try std.testing.expect(send(send(management, "configuration", Id, .{}), "webExtensionController", Id, .{}) == null);
+    const extension_snapshot = try testInternalRequest(management, "extensions.get", "{}");
+    defer o.release(extension_snapshot);
+    try std.testing.expect(!try j.boolValue(j.get(extension_snapshot, "private")));
+    try std.testing.expectEqual(@as(usize, 0), send(j.get(extension_snapshot, "items"), "count", usize, .{}));
+    try perform(private, .extensions);
+    const private_snapshot = try testInternalRequest(private.web(), "extensions.get", "{}");
+    defer o.release(private_snapshot);
+    try std.testing.expect(try j.boolValue(j.get(private_snapshot, "private")));
+    try std.testing.expectEqual(@as(usize, 0), send(j.get(private_snapshot, "items"), "count", usize, .{}));
+    try std.testing.expectError(error.InvalidParameters, performExtensionNavigation(0, regular.native, website_id, a.url("broder://settings/")));
+    try std.testing.expectError(error.InvalidParameters, performExtensionNavigation(1, regular.native, null, a.url("file:///etc/hosts")));
+    try std.testing.expectError(error.NotAvailable, performExtensionNavigation(1, private.native, null, a.url("https://example.test/")));
+    try std.testing.expectError(error.NotAvailable, performExtensionNavigation(2, regular.native, regular.selected().?.id, null));
+    // Native blank tabs have stable IDs before they allocate a WebView.
+    const blank_id = o.retain(try regular.store.add(.web, null, false));
+    defer o.release(blank_id);
+    try regular.sync();
+    try std.testing.expect(try performExtensionNavigation(2, regular.native, blank_id, null) != null);
+    try std.testing.expect(regular.selected().?.web == null);
+    try std.testing.expect(try performExtensionNavigation(0, regular.native, blank_id, a.url("about:blank")) != null);
+    try std.testing.expect(regular.selected().?.web != null);
+    const background = try performExtensionNavigation(6, regular.native, null, a.url("about:blank#background"));
+    try std.testing.expect(background != null);
+    try std.testing.expect(eq(regular.selected().?.id, blank_id));
+    try std.testing.expect(send(send(background, "configuration", Id, .{}), "webExtensionController", Id, .{}) == broder_extensions_controller(app.extension_manager));
+    const FramePolicy = struct {
+        extern "c" fn broder_test_frame_policy(Id, Id, bool) isize;
+    };
+    const extension_resource = a.url("webkit-extension://abcdefghijklmnopabcdefghijklmnop/popup.html");
+    try std.testing.expectEqual(@as(isize, 0), FramePolicy.broder_test_frame_policy(background, extension_resource, true));
+    try std.testing.expectEqual(@as(isize, 0), FramePolicy.broder_test_frame_policy(background, extension_resource, false));
+    try std.testing.expect(try performExtensionNavigation(3, regular.native, blank_id, null) != null);
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "internal pages native blocker updates preserve extension owned content rules" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const own_db = try sql.Database.openEphemeral();
+    defer own_db.deinit();
+    const foreign_db = try sql.Database.openEphemeral();
+    defer foreign_db.deinit();
+    var own = adblock.Blocker{ .db = own_db };
+    defer own.deinit();
+    var foreign = adblock.Blocker{ .db = foreign_db };
+    defer foreign.deinit();
+    const own_rules = str("[{\"trigger\":{\"url-filter\":\".*\"},\"action\":{\"type\":\"css-display-none\",\"selector\":\".own\"}}]");
+    const foreign_rules = str("[{\"trigger\":{\"url-filter\":\".*\"},\"action\":{\"type\":\"css-display-none\",\"selector\":\".foreign\"}}]");
+    try own.install(send(own_rules, "dataUsingEncoding:", Id, .{@as(usize, 4)}));
+    try foreign.install(send(foreign_rules, "dataUsingEncoding:", Id, .{@as(usize, 4)}));
+    const deadline = model.now() + 10;
+    while ((own.updating or foreign.updating) and model.now() < deadline) pump();
+    try std.testing.expect(own.list != null and foreign.list != null);
+    const Cleanup = struct {
+        extern "c" fn broder_remove_rules(Id) void;
+    };
+    defer Cleanup.broder_remove_rules(own_db.setting("adblock.identifier") catch null);
+    defer Cleanup.broder_remove_rules(foreign_db.setting("adblock.identifier") catch null);
+    const w = try makeWindow(null, a.url("about:blank"));
+    const web = w.web();
+    const controller = send(send(web, "configuration", Id, .{}), "userContentController", Id, .{});
+    send(controller, "addContentRuleList:", void, .{foreign.list});
+    own.apply(controller);
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<html><body><div class='own'>Own</div><div class='foreign'>Foreign</div></body></html>"), a.url("https://rules.fixture.test/first") });
+    try testWaitScript(web, "!!document.querySelector('.own') && getComputedStyle(document.querySelector('.own')).display === 'none' && getComputedStyle(document.querySelector('.foreign')).display === 'none'");
+    try own.setEnabled(false);
+    own.apply(controller);
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<html><body><div class='own'>Own</div><div class='foreign'>Foreign</div><div id='second'></div></body></html>"), a.url("https://rules.fixture.test/second") });
+    try testWaitScript(web, "!!document.getElementById('second') && getComputedStyle(document.querySelector('.own')).display !== 'none' && getComputedStyle(document.querySelector('.foreign')).display === 'none'");
+}
+
+test "internal pages history checkbox ranges delete only selected session visits" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const regular = try makeWindow(null, null);
+    const private = try makeWindowMode(null, null, true, .private, null);
+    const related = try private.childWindow(null, true);
+    for ([_]sql.Database{ regular.store.db, private.store.db }) |db| {
+        try db.exec("INSERT INTO visits(id,url,title,visited_at) VALUES(1,'https://example.test/one','One',1),(2,'https://example.test/two','Two',2),(3,'https://example.test/three','Three',3),(4,'https://example.test/four','Four',4)");
+    }
+    try perform(regular, .settings);
+    try testWaitScript(regular.web(), "typeof window.__broderDocument === 'string'");
+    o.release(try testJavaScript(regular.web(),
+        \\webkit.messageHandlers.broder.postMessage({version:1,id:'forbidden-delete',document:__broderDocument,method:'history.delete',params:{ids:['1']}}).then(r=>window.deleteDenied=!!r.error); true
+    ));
+    try testWaitScript(regular.web(), "window.deleteDenied === true");
+    try perform(private, .history);
+    try perform(related, .history);
+    const web = private.web();
+    try testWaitScript(web, "document.querySelectorAll('.history-item input').length === 4");
+    try testWaitScript(related.web(), "document.querySelectorAll('.history-item input').length === 4");
+    try testWaitScript(web, "document.getElementById('delete-selected').disabled");
+    o.release(try testJavaScript(web,
+        \\window.boxes = [...document.querySelectorAll('.history-item input')];
+        \\boxes[0].click(); boxes[2].dispatchEvent(new MouseEvent('click', {bubbles:true, shiftKey:true})); true
+    ));
+    try testWaitScript(web, "boxes.map(b=>b.checked).join() === 'true,true,true,false' && !document.getElementById('delete-selected').disabled");
+    o.release(try testJavaScript(web,
+        \\boxes[0].dispatchEvent(new MouseEvent('click', {bubbles:true, shiftKey:true})); true
+    ));
+    try testWaitScript(web, "boxes.every(b=>!b.checked) && document.getElementById('delete-selected').disabled");
+    o.release(try testJavaScript(web,
+        \\boxes[1].click(); boxes[2].dispatchEvent(new MouseEvent('click', {bubbles:true, shiftKey:true})); document.getElementById('delete-selected').click(); true
+    ));
+    try testWaitScript(web, "document.querySelectorAll('.history-item input').length === 2 && document.getElementById('status').textContent === '2 visits' && document.getElementById('delete-selected').disabled");
+    try testWaitScript(related.web(), "document.querySelectorAll('.history-item input').length === 2");
+    try std.testing.expectEqual(@as(i64, 2), try private.store.db.scalar("SELECT count(*) FROM visits WHERE id IN (1,4)", &.{}));
+    try std.testing.expectEqual(@as(i64, 0), try private.store.db.scalar("SELECT count(*) FROM visits WHERE id IN (2,3)", &.{}));
+    try std.testing.expectEqual(@as(i64, 4), try regular.store.db.scalar("SELECT count(*) FROM visits", &.{}));
+    try testWaitScript(web, "[...document.querySelectorAll('.history-url, .history-info button')].every(e=>getComputedStyle(e).whiteSpace === 'nowrap')");
+}
+
+test "typing an open tab's title searches before offering to switch to it" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    const video = try w.store.add(.web, a.url("https://video.test/steve"), false);
+    try w.store.db.execute("UPDATE tabs SET title='Steve Jobs interview' WHERE id=?", &.{value(video)});
+    ui.native.textField(w.input).setText("steve jobs");
+    try w.search();
+    try std.testing.expectEqualStrings("Search for “steve jobs”", o.text(w.results.items[0].title));
+    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
+    try std.testing.expect(eqText(w.results.items[1].action, "tab") and eq(w.results.items[1].tab, video));
+}
+extern "c" fn setenv([*:0]const u8, [*:0]const u8, c_int) c_int;
+extern "c" fn unsetenv([*:0]const u8) c_int;
+test "agent search asks the chosen agent in a chat tab and streams its answer" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const profile = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ profile, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(files, "removeItemAtURL:error:", bool, .{ profile, @as(Id, null) });
+    // A stand-in for `codex app-server`, selected the way an install is overridden.
+    const fake = send(send(files, "currentDirectoryPath", Id, .{}), "stringByAppendingPathComponent:", Id, .{str("test/fixtures/fake-codex-app-server.py")});
+    try std.testing.expectEqual(@as(c_int, 0), setenv("BRODER_CODEX_PATH", send(fake, "UTF8String", [*:0]const u8, .{}), 1));
+    defer _ = unsetenv("BRODER_CODEX_PATH");
+    // Nothing below may reach a real Codex install and the developer's account.
+    try std.testing.expectEqualStrings(o.text(fake), o.text(agent.locate(.codex)));
+    try std.testing.expect(agent.installed(.codex) and !agent.ready(.codex));
+    // The agent's process is kept for half an hour after its last use; here, for a moment.
+    try std.testing.expectEqual(@as(c_int, 0), setenv("BRODER_AGENT_IDLE", "0.2", 1));
+    defer _ = unsetenv("BRODER_AGENT_IDLE");
+    agent.start(app.database.?, send(profile, "path", Id, .{}));
+    defer agent.stop();
+    try std.testing.expect(agent.ready(.codex));
+    try std.testing.expectEqual(@as(usize, 0), agent.processes());
+
+    const w = try makeWindow(null, null);
+    const question = "why is the sky blue";
+    // Searches use the search engine until an agent is chosen, and always in private windows.
+    ui.native.textField(w.input).setText(question);
+    try w.search();
+    try std.testing.expectEqualStrings("Search for “why is the sky blue”", o.text(w.results.items[0].title));
+    try app.database.?.setSetting("search.provider", "codex");
+    const private = try makeWindowMode(null, null, true, .private, null);
+    ui.native.textField(private.input).setText(question);
+    try private.search();
+    try std.testing.expectEqualStrings("Search for “why is the sky blue”", o.text(private.results.items[0].title));
+    // A command that matches comes first, with the question below it: nothing is started for that.
+    ui.native.textField(w.input).setText("settings");
+    try w.search();
+    try std.testing.expect(!eqText(w.results.items[0].action, "ask"));
+    var offered = false;
+    for (w.results.items) |row| offered = offered or eqText(row.action, "ask");
+    try std.testing.expect(offered);
+    for (0..40) |_| pump();
+    try std.testing.expectEqual(@as(usize, 0), agent.processes());
+    ui.native.textField(w.input).setText(question);
+    try w.search();
+    try std.testing.expectEqualStrings("Ask “why is the sky blue”", o.text(w.results.items[0].title));
+    try std.testing.expectEqualStrings("Codex", o.text(w.results.items[0].subtitle));
+    try std.testing.expectEqualStrings("Ask Agent", w.palette_actions.?.primary_label.text());
+    try std.testing.expect(!send(ui.native.id(w.palette_actions.?.background), "isHidden", bool, .{}));
+    // With the question first, the agent starts while it is still being typed.
+    const warm_deadline = model.now() + 10;
+    while (agent.processes() == 0 and model.now() < warm_deadline) pump();
+    try std.testing.expectEqual(@as(usize, 1), agent.processes());
+    // Addresses still navigate; only what would have been searched is asked.
+    ui.native.textField(w.input).setText("example.com");
+    try w.search();
+    try std.testing.expectEqualStrings("Go to example.com", o.text(w.results.items[0].title));
+    ui.native.textField(w.input).setText(question);
+    try w.search();
+
+    try w.activateResult(0);
+    const tab = w.selected().?;
+    try std.testing.expect(agent.owns(a.url(o.text(tab.url))));
+    try std.testing.expect(std.mem.indexOf(u8, o.text(tab.url), "/codex/threads/") != null);
+    const minted = o.retain(tab.url);
+    defer o.release(minted);
+    const settled = "!document.getElementById('send').classList.contains('stop') && document.getElementById('thread').getAttribute('aria-busy') === 'false'";
+    var buffer: [1024]u8 = undefined;
+    errdefer if (testJavaScript(tab.web, "`${location.href} ${document.readyState} ${document.title}\n${document.body?.innerText}`")) |page| {
+        std.debug.print("agent chat page: {s}\n", .{o.text(page)});
+        o.release(page);
+    } else |_| {};
+    // The answer streams into the page as Markdown, after the agent's search.
+    try testWaitScript(tab.web, "document.querySelector('.user .bubble')?.textContent === 'why is the sky blue'");
+    try testWaitScript(tab.web, try std.fmt.bufPrint(&buffer, "{s} && document.querySelector('.assistant')?.textContent === 'Echo: why is the sky blue'", .{settled}));
+    try testWaitScript(tab.web, "document.querySelector('.assistant strong')?.textContent === 'Echo:' && document.querySelector('.activity .label').textContent === 'Searched the web' && document.title === 'why is the sky blue'");
+    // The selected chat tab shows its question, not its loopback address.
+    const titled = model.now() + 5;
+    while (!std.mem.eql(u8, tab.cell.?.contents.title.text(), "why is the sky blue") and model.now() < titled) pump();
+    try std.testing.expectEqualStrings("why is the sky blue", tab.cell.?.contents.title.text());
+    // The picker shows ChatGPT's Instant; its slider picks the effort for later turns.
+    try testWaitScript(tab.web, "!document.getElementById('model').hidden && document.getElementById('model').innerText.replace(/\\s+/g, ' ').trim() === 'GPT-6 Sol Low'");
+    o.release(try testJavaScript(tab.web, "document.getElementById('model').click(); true"));
+    try testWaitScript(tab.web, "document.getElementById('models').matches(':popover-open') && document.getElementById('model-select').options.length === 3 && document.getElementById('model-select').value === 'gpt-6-sol' && document.getElementById('effort').max === '3'");
+    o.release(try testJavaScript(tab.web, "const range = document.getElementById('effort'); range.value = '1'; range.dispatchEvent(new Event('input')); range.dispatchEvent(new Event('change')); true"));
+    // While the picker is open only its own labels show the choice: the button just says "Effort".
+    try testWaitScript(tab.web, "document.getElementById('effort-value').value === 'Medium' && document.getElementById('model').innerText.replace(/\\s+/g, ' ').trim() === 'Effort'");
+    try testWaitScript(tab.web, "(pick => pick.lastElementChild.id === 'effort-value' && pick.querySelectorAll('svg').length === 1 && pick.querySelector('select + svg') !== null && pick.getBoundingClientRect().right - pick.lastElementChild.getBoundingClientRect().right < 1)(document.querySelector('.models .pick'))");
+    o.release(try testJavaScript(tab.web, "document.getElementById('models').hidePopover(); true"));
+    try testWaitScript(tab.web, "document.getElementById('model').innerText.replace(/\\s+/g, ' ').trim() === 'GPT-6 Sol Medium'");
+    // Chats are not browsing history.
+    try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM visits", &.{}));
+    try std.testing.expect(tab.visit == null);
+
+    // A follow-up typed into the page continues the same conversation. Its answer's
+    // image cannot load, so it becomes a link to the image.
+    o.release(try testJavaScript(tab.web, "const input = document.getElementById('input'); input.value = 'a picture at sunset'; input.dispatchEvent(new Event('input')); document.getElementById('composer').requestSubmit(); true"));
+    try testWaitScript(tab.web, try std.fmt.bufPrint(&buffer, "{s} && document.querySelectorAll('.user').length === 2 && [...document.querySelectorAll('.assistant')].at(-1).textContent === 'Echo: a picture at sunset Broken' && document.getElementById('input').value === ''", .{settled}));
+    try testWaitScript(tab.web, "(() => { const answer = [...document.querySelectorAll('.assistant')].at(-1); const link = answer.querySelector('a'); return !answer.querySelector('img, .image') && link?.textContent === 'Broken' && link.href === 'https://127.0.0.1:9/missing.png' && link.target === '_blank'; })()");
+    // Both answers came from one agent process. Left alone it stops, and the next message
+    // starts another, which resumes the conversation.
+    try std.testing.expectEqual(@as(usize, 1), agent.processes());
+    const idle_deadline = model.now() + 20;
+    while (agent.processes() > 0 and model.now() < idle_deadline) pump();
+    try std.testing.expectEqual(@as(usize, 0), agent.processes());
+    // A running answer can be stopped from the page.
+    o.release(try testJavaScript(tab.web, "input.value = 'a slow one'; input.dispatchEvent(new Event('input')); document.getElementById('composer').requestSubmit(); true"));
+    try testWaitScript(tab.web, "document.getElementById('send').classList.contains('stop') && [...document.querySelectorAll('.assistant')].at(-1).textContent.includes('tick')");
+    o.release(try testJavaScript(tab.web, "document.getElementById('composer').requestSubmit(); true"));
+    try testWaitScript(tab.web, try std.fmt.bufPrint(&buffer, "{s} && document.querySelectorAll('.user').length === 3", .{settled}));
+
+    // Reloading shows the same conversation without asking again.
+    o.release(try testJavaScript(tab.web, "window.beforeReload = true"));
+    try perform(w, .reload);
+    try testWaitScript(tab.web, try std.fmt.bufPrint(&buffer, "window.beforeReload === undefined && {s} && document.querySelectorAll('.user').length === 3 && document.querySelectorAll('.assistant').length === 3 && document.querySelector('.assistant strong')?.textContent === 'Echo:'", .{settled}));
+    // The page cannot mint chats or reach other routes, and other origins are refused.
+    o.release(try testJavaScript(tab.web, "window.probe = null; Promise.all(['/api/chats', '/api/chats/00000000-0000-4000-8000-000000000000/messages', '/server/main.js', '/ui/chat.js'].map(path => fetch(path, path.startsWith('/api/') ? {method: 'POST', body: '{}'} : {}).then(response => response.status, error => String(error)))).then(all => window.probe = all.join()); true"));
+    try testWaitScript(tab.web, "window.probe !== null");
+    const probe = try testJavaScript(tab.web, "window.probe");
+    defer o.release(probe);
+    try std.testing.expectEqualStrings("404,404,404,200", o.text(probe));
+
+    // The chat's address is by now its saved thread, which a restarted server reads back.
+    try std.testing.expect(!eq(tab.url, minted) and agent.owns(a.url(o.text(tab.url))));
+    const address = o.retain(tab.url);
+    defer o.release(address);
+    agent.stop();
+    agent.start(app.database.?, send(profile, "path", Id, .{}));
+    try std.testing.expect(agent.owns(a.url(o.text(address))));
+    o.release(try testJavaScript(tab.web, "window.beforeReload = true"));
+    try perform(w, .reload);
+    try testWaitScript(tab.web, try std.fmt.bufPrint(&buffer, "window.beforeReload === undefined && {s} && document.querySelectorAll('.user').length === 3 && document.querySelectorAll('.assistant').length === 3 && document.querySelector('.user .bubble').textContent === 'why is the sky blue' && document.getElementById('notice').hidden && !document.getElementById('input').disabled", .{settled}));
+    try std.testing.expectEqualStrings(o.text(address), o.text(tab.url));
+    // The conversation continues where it left off.
+    o.release(try testJavaScript(tab.web, "input.value = 'after a restart'; input.dispatchEvent(new Event('input')); document.getElementById('composer').requestSubmit(); true"));
+    try testWaitScript(tab.web, try std.fmt.bufPrint(&buffer, "{s} && document.querySelectorAll('.user').length === 4 && [...document.querySelectorAll('.assistant')].at(-1).textContent === 'Echo: after a restart'", .{settled}));
+
+    // A second question opens its own chat, in a background tab with ⌘↵.
+    try perform(w, .palette);
+    ui.native.textField(w.input).setText("another question");
+    try w.search();
+    try w.activateResult(command);
+    try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+    const other = w.tabs.items[1];
+    try std.testing.expect(other != tab and agent.owns(a.url(o.text(other.url))) and !eq(other.url, address));
+    try testWaitScript(other.web, try std.fmt.bufPrint(&buffer, "{s} && document.querySelector('.assistant')?.textContent === 'Echo: another question'", .{settled}));
+    // An address that names no saved conversation says so: the first one did not outlive the restart.
+    send(other.web, "loadRequest:", void, .{send(o.cls("NSURLRequest"), "requestWithURL:", Id, .{a.url(o.text(minted))})});
+    try testWaitScript(other.web, "document.getElementById('notice')?.textContent === 'This conversation has ended.' && document.getElementById('input').disabled && document.querySelectorAll('.user').length === 0");
+    // Closing a tab ends its chat: the answer nobody is reading is stopped rather than
+    // finished, and the conversation it leaves behind still reopens.
+    try perform(w, .palette);
+    ui.native.textField(w.input).setText("a slow one, left unread");
+    try w.search();
+    try w.activateResult(command);
+    try std.testing.expectEqual(@as(usize, 3), w.tabs.items.len);
+    const unread = w.tabs.items[2];
+    const provisional = o.retain(unread.url);
+    defer o.release(provisional);
+    try testWaitScript(unread.web, "document.getElementById('send').classList.contains('stop') && [...document.querySelectorAll('.assistant')].at(-1)?.textContent.includes('tick')");
+    const renamed = model.now() + 10;
+    while (eq(unread.url, provisional) and model.now() < renamed) pump();
+    try std.testing.expect(!eq(unread.url, provisional));
+    const unread_address = o.retain(unread.url);
+    defer o.release(unread_address);
+    try w.store.close(unread.id);
+    try w.sync();
+    try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+    const record = send(send(send(profile, "path", Id, .{}), "stringByAppendingPathComponent:", Id, .{str("Agent/workspace/fake-codex-threads")}), "stringByAppendingPathComponent:", Id, .{send(send(a.url(o.text(unread_address)), "lastPathComponent", Id, .{}), "stringByAppendingPathExtension:", Id, .{str("json")})});
+    const stopped = model.now() + 15;
+    var interrupted = false;
+    while (!interrupted and model.now() < stopped) {
+        pump();
+        const saved = send(o.cls("NSString"), "stringWithContentsOfFile:encoding:error:", Id, .{ record, @as(usize, 4), @as(Id, null) });
+        interrupted = saved != null and send(saved, "containsString:", bool, .{str("\"interrupted\"")});
+    }
+    try std.testing.expect(interrupted);
+    send(other.web, "loadRequest:", void, .{send(o.cls("NSURLRequest"), "requestWithURL:", Id, .{a.url(o.text(unread_address))})});
+    try testWaitScript(other.web, try std.fmt.bufPrint(&buffer, "{s} && document.getElementById('notice').hidden && document.querySelector('.user .bubble')?.textContent === 'a slow one, left unread' && /^(tick ?)+$/.test([...document.querySelectorAll('.assistant')].at(-1)?.textContent ?? '')", .{settled}));
+    try std.testing.expect(broder_test_desktop_isolated());
+
+    // -Dsnapshot=<path> saves the palette row and the chat page, light and dark.
+    if (getenv("BRODER_SNAPSHOT")) |path| {
+        send(w.native, "setContentSize:", void, .{o.Size{ .width = 1180, .height = 800 }});
+        w.layout();
+        try perform(w, .palette);
+        ui.native.textField(w.input).setText("how do I read a file in zig (showcase)");
+        try w.search();
+        try snapshot(w, try std.fmt.bufPrint(&buffer, "{s}.agent-palette.png", .{std.mem.span(path)}));
+        try w.activateResult(0);
+        try testWaitScript(tab.web, try std.fmt.bufPrint(&buffer, "{s} && document.querySelector('.assistant table') !== null", .{settled}));
+        // A hidden window draws no frames, so entry transitions would never finish.
+        o.release(try testJavaScript(tab.web, "document.styleSheets[0].insertRule('* { transition: none !important; }', document.styleSheets[0].cssRules.length); true"));
+        for ([_][2][]const u8{ .{ "NSAppearanceNameAqua", "light" }, .{ "NSAppearanceNameDarkAqua", "dark" } }) |look_| {
+            send(w.native, "setAppearance:", void, .{send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str(look_[0])})});
+            try testWaitScript(tab.web, if (std.mem.eql(u8, look_[1], "dark")) "matchMedia('(prefers-color-scheme: dark)').matches" else "!matchMedia('(prefers-color-scheme: dark)').matches");
+            for ([_][2][]const u8{ .{ "0", "top" }, .{ "end", "bottom" } }) |position| {
+                o.release(try testJavaScript(tab.web, try std.fmt.bufPrint(&buffer, "document.getElementById('scroller').scrollTop = {s}; true", .{if (std.mem.eql(u8, position[1], "top")) "0" else "document.getElementById('scroller').scrollHeight"})));
+                for (0..20) |_| pump();
+                try std.testing.expect(broder_test_web_png(tab.web, str(try std.fmt.bufPrint(&buffer, "{s}.agent-chat-{s}-{s}.png", .{ std.mem.span(path), look_[1], position[1] }))));
+            }
+        }
+        // The model picker, open.
+        o.release(try testJavaScript(tab.web, "document.getElementById('model').click(); true"));
+        try testWaitScript(tab.web, "document.getElementById('models').matches(':popover-open')");
+        for (0..20) |_| pump();
+        try std.testing.expect(broder_test_web_png(tab.web, str(try std.fmt.bufPrint(&buffer, "{s}.agent-chat-picker.png", .{std.mem.span(path)}))));
+        o.release(try testJavaScript(tab.web, "document.getElementById('models').hidePopover(); true"));
+        // Mid-answer: the stop button, the streaming dot and work in progress.
+        o.release(try testJavaScript(tab.web, "document.getElementById('input').value = 'a slow one'; document.getElementById('input').dispatchEvent(new Event('input')); document.getElementById('composer').requestSubmit(); true"));
+        try testWaitScript(tab.web, "document.getElementById('send').classList.contains('stop') && [...document.querySelectorAll('.assistant')].at(-1).textContent.includes('tick tick')");
+        try std.testing.expect(broder_test_web_png(tab.web, str(try std.fmt.bufPrint(&buffer, "{s}.agent-chat-streaming.png", .{std.mem.span(path)}))));
+        o.release(try testJavaScript(tab.web, "document.getElementById('composer').requestSubmit(); true"));
+        try testWaitScript(tab.web, settled);
+    }
+}
+extern "c" fn broder_test_web_png(Id, Id) bool;
+// Opt-in with -Dagent-live=true: the same path against the installed Codex CLI,
+// using the developer's own login and quota. Never part of a normal run.
+test "agent search live asks the installed agent a real question" {
+    if (getenv("BRODER_AGENT_LIVE") == null) return;
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const profile = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ profile, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(files, "removeItemAtURL:error:", bool, .{ profile, @as(Id, null) });
+    agent.start(app.database.?, send(profile, "path", Id, .{}));
+    defer agent.stop();
+    try std.testing.expect(agent.ready(.codex));
+    try app.database.?.setSetting("search.provider", "codex");
+    const w = try makeWindow(null, null);
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 1180, .height = 800 }});
+    w.layout();
+    ui.native.textField(w.input).setText("What is the capital of France? Answer in one short sentence.");
+    try w.search();
+    try std.testing.expectEqualStrings("Codex", o.text(w.results.items[0].subtitle));
+    try w.activateResult(0);
+    const tab = w.selected().?;
+    const deadline = model.now() + 120;
+    var finished = false;
+    while (!finished and model.now() < deadline) {
+        const state = testJavaScript(tab.web, "document.getElementById('thread').getAttribute('aria-busy') === 'false' && document.querySelectorAll('.assistant, .error').length > 0") catch null;
+        defer o.release(state);
+        finished = state != null and send(state, "boolValue", bool, .{});
+        pump();
+    }
+    const transcript = try testJavaScript(tab.web, "[...document.querySelectorAll('.row:not(.pending)')].filter(row => !row.hidden).map(row => `${row.classList[1]}: ${row.textContent.trim()}`).join('\\n')");
+    defer o.release(transcript);
+    std.debug.print("AGENT_LIVE transcript\n{s}\n", .{o.text(transcript)});
+    try std.testing.expect(finished);
+    try testWaitScript(tab.web, "document.querySelector('.error') === null && /Paris/.test([...document.querySelectorAll('.assistant')].at(-1).textContent)");
+    if (getenv("BRODER_SNAPSHOT")) |path| {
+        var buffer: [1024]u8 = undefined;
+        o.release(try testJavaScript(tab.web, "document.styleSheets[0].insertRule('* { transition: none !important; }', document.styleSheets[0].cssRules.length); true"));
+        for (0..20) |_| pump();
+        try std.testing.expect(broder_test_web_png(tab.web, str(try std.fmt.bufPrint(&buffer, "{s}.agent-live.png", .{std.mem.span(path)}))));
+    }
+}
+test "vertical tabs header shares the selected tab menu and palette switches both orientations" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    try std.testing.expect(w.verticalHeaderMenu(.{ .x = 100, .y = 20 }) == null);
+    ui.native.textField(w.input).setText("Switch to Vertical Tabs");
+    try w.search();
+    var found = false;
+    for (w.results.items, 0..) |result, i| if (eqText(result.action, "toggleTabOrientation")) {
+        try std.testing.expectEqualStrings("Switch to Vertical Tabs", o.text(result.title));
+        w.selection = i;
+        found = true;
+        break;
+    };
+    try std.testing.expect(found);
+    try w.activateResult(0);
+    try std.testing.expect(w.vertical_tabs);
+    try std.testing.expectEqualStrings("1", o.text(try w.store.db.setting("tabs.vertical")));
+    const tab_menu = send(ui.native.id(w.selected().?.cell.?.button), "menu", Id, .{});
+    try std.testing.expectEqual(tab_menu, w.verticalHeaderMenu(.{ .x = 100, .y = 20 }));
+    try std.testing.expect(w.verticalHeaderMenu(.{ .x = 300, .y = 20 }) == null);
+    try std.testing.expect(w.verticalHeaderMenu(.{ .x = 100, .y = content_top + 15 }) == null);
+
+    const other = try makeWindow(null, null);
+    const target_id = o.retain(try other.store.add(.web, null, true));
+    defer o.release(target_id);
+    try other.sync();
+    const header_menu = other.verticalHeaderMenu(.{ .x = 100, .y = 20 });
+    const close = o.retain(send(header_menu, "itemWithTitle:", Id, .{str("Close Tab")}));
+    defer o.release(close);
+    _ = try other.store.add(.web, null, true);
+    try other.store.dropTab(target_id, 0);
+    try other.sync();
+    try std.testing.expect(header_menu != other.verticalHeaderMenu(.{ .x = 100, .y = 20 }));
+    closeItem(app.delegate, o.sel("closeTabItem:"), close);
+    try std.testing.expectEqual(@as(usize, 2), other.tabs.items.len);
+    try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+    try std.testing.expect(tabForDrag(target_id) == null);
+
+    ui.native.textField(w.input).setText("horizontal");
+    try w.search();
+    found = false;
+    for (w.results.items, 0..) |result, i| if (eqText(result.action, "toggleTabOrientation")) {
+        try std.testing.expectEqualStrings("Switch to Horizontal Tabs", o.text(result.title));
+        w.selection = i;
+        found = true;
+        break;
+    };
+    try std.testing.expect(found);
+    try w.activateResult(0);
+    try std.testing.expect(!w.vertical_tabs and !other.vertical_tabs);
+    try std.testing.expect(w.verticalHeaderMenu(.{ .x = 100, .y = 20 }) == null);
+    try std.testing.expectEqualStrings("0", o.text(try w.store.db.setting("tabs.vertical")));
+    ui.native.textField(w.input).setText("horizontal");
+    try w.search();
+    for (w.results.items) |result| try std.testing.expect(!eqText(result.action, "toggleTabOrientation"));
+    ui.native.textField(w.input).setText("vertical");
+    try w.search();
+    found = false;
+    for (w.results.items) |result| if (eqText(result.action, "toggleTabOrientation")) {
+        try std.testing.expectEqualStrings("Switch to Vertical Tabs", o.text(result.title));
+        found = true;
+    };
+    try std.testing.expect(found);
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "vertical tabs menu toggles layout scrolling drag axis and isolated preferences" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    const files = try TestFiles.init();
+    defer files.deinit();
+    defer finishTestApplication();
+    app.extension_manager = broder_extensions_create(files.directory, send(o.cls("WKWebsiteDataStore"), "nonPersistentDataStore", Id, .{}), extensionsChanged, extensionNavigate);
+    try std.testing.expect(app.extension_manager != null);
+    const w = try makeWindow(null, null);
+    const tab = w.selected().?;
+    w.ensureWebView(tab);
+    w.dismissPalette();
+    const web = tab.web;
+    const cell = ui.native.id(tab.cell.?.root);
+    const original_content = v(w.content).frame();
+    const original_toolbar = v(w.extension_toolbar).frame();
+    const menu = send(ui.native.id(tab.cell.?.button), "menu", Id, .{});
+    menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), menu);
+    const toggle = send(menu, "itemWithTitle:", Id, .{str("Vertical Tabs")});
+    const extensions_item = send(menu, "itemWithTitle:", Id, .{str("Extensions")});
+    try std.testing.expect(toggle != null and extensions_item != null);
+    try std.testing.expectEqual(send(menu, "indexOfItem:", isize, .{extensions_item}) + 1, send(menu, "indexOfItem:", isize, .{toggle}));
+    try std.testing.expectEqual(@as(isize, 0), send(toggle, "state", isize, .{}));
+    const background_menu = send(w.strip_doc, "menu", Id, .{});
+    try std.testing.expectEqual(@as(usize, 2), send(background_menu, "numberOfItems", usize, .{}));
+
+    const other = try makeWindow(null, null);
+    const initial_private = try makeWindowMode(null, null, true, .private, null);
+    // A menu acts on its owning window even when a different window is active.
+    send(menu, "performActionForItemAtIndex:", void, .{send(menu, "indexOfItem:", isize, .{toggle})});
+    try std.testing.expect(w.vertical_tabs and other.vertical_tabs);
+    try std.testing.expect(!initial_private.vertical_tabs);
+    const initial_private_child = try initial_private.childWindow(null, true);
+    try std.testing.expect(!initial_private_child.vertical_tabs);
+    try std.testing.expectEqualStrings("1", o.text(try app.database.?.setting("tabs.vertical")));
+    try std.testing.expect(w.selected() == tab and tab.web == web);
+    try std.testing.expectEqual(cell, ui.native.id(tab.cell.?.root));
+    try std.testing.expectEqual(@as(f64, tab_strip.sidebar_width), v(w.strip).frame().size.width);
+    try std.testing.expect(send(w.strip, "clipsToBounds", bool, .{}));
+    try std.testing.expect(v(w.content).frame().origin.x >= v(w.strip).frame().origin.x + v(w.strip).frame().size.width);
+    try std.testing.expectEqual(app.content_inset, v(w.content).frame().origin.y);
+    try std.testing.expectEqual(original_content.size.height + content_top - app.content_inset, v(w.content).frame().size.height);
+    const toolbar_frame = v(w.extension_toolbar).frame();
+    const last_control = send(w.native, "standardWindowButton:", Id, .{@as(usize, 2)});
+    const control_frame = send(w.root, "convertRect:fromView:", o.Rect, .{ send(last_control, "frame", o.Rect, .{}), send(last_control, "superview", Id, .{}) });
+    try std.testing.expect(toolbar_frame.origin.x >= control_frame.origin.x + control_frame.size.width);
+    try std.testing.expect(toolbar_frame.origin.x + toolbar_frame.size.width <= v(w.strip).frame().origin.x + v(w.strip).frame().size.width);
+    try std.testing.expectEqual(@as(f64, 0), toolbar_frame.origin.y);
+    try std.testing.expectEqual(native_ui.bounds(w.content), v(web).frame());
+    menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), background_menu);
+    const background_toggle = send(background_menu, "itemWithTitle:", Id, .{str("Vertical Tabs")});
+    try std.testing.expectEqual(@as(isize, 1), send(background_toggle, "state", isize, .{}));
+    const later = try makeWindow(null, null);
+    try std.testing.expect(later.vertical_tabs);
+
+    for (0..30) |_| _ = try w.store.add(.web, null, true);
+    try w.sync();
+    try std.testing.expect(native_ui.bounds(w.strip_doc).size.height > native_ui.bounds(w.strip).size.height);
+    try std.testing.expect(send(w.strip_scroll, "hasVerticalScroller", bool, .{}));
+    const visible = send(w.strip_doc, "visibleRect", o.Rect, .{});
+    try std.testing.expect(visible.origin.y > 0);
+    const selected_frame = w.selected().?.cell.?.root.frame();
+    try std.testing.expect(selected_frame.origin.y >= visible.origin.y);
+    try std.testing.expect(selected_frame.origin.y + selected_frame.size.height <= visible.origin.y + visible.size.height);
+    for (w.tabs.items, 0..) |item, i| {
+        const frame = item.cell.?.root.frame();
+        try std.testing.expectEqual(@as(f64, tab_strip.inset), frame.origin.x);
+        try std.testing.expectEqual(@as(f64, 5) + @as(f64, @floatFromInt(i)) * 35, frame.origin.y);
+        try std.testing.expectEqual(@as(f64, 30), frame.size.height);
+        try std.testing.expect(!send(ui.native.id(item.cell.?.contents.title), "isHidden", bool, .{}));
+    }
+    // New Tab stays reachable at the end of the scrollable document.
+    _ = send(w.strip_doc, "scrollRectToVisible:", bool, .{w.new_tab_button.?.view().frame()});
+    const plus_icon = w.new_tab_icon.?.view().frame();
+    const favicon_slot = tab.cell.?.contents.glyph.frame();
+    try std.testing.expectEqual(favicon_slot.origin.x + favicon_slot.size.width / 2, plus_icon.origin.x + plus_icon.size.width / 2);
+    try std.testing.expectEqual(tab.cell.?.contents.title.view().frame().origin.x, w.new_tab_title.?.view().frame().origin.x);
+    try std.testing.expectEqual(native_ui.bounds(ui.native.id(tab.cell.?.root)).size, v(w.new_tab_hover).frame().size);
+    if (getenv("BRODER_SNAPSHOT")) |path| {
+        var filename: [4096]u8 = undefined;
+        try snapshot(w, try std.fmt.bufPrint(&filename, "{s}.new-tab.png", .{std.mem.span(path)}));
+        send(ui.native.id(w.new_tab_button.?), "mouseEntered:", void, .{@as(Id, null)});
+        try snapshot(w, try std.fmt.bufPrint(&filename, "{s}.new-tab-hover.png", .{std.mem.span(path)}));
+        send(ui.native.id(w.new_tab_button.?), "mouseExited:", void, .{@as(Id, null)});
+    }
+    try testClick(ui.native.id(w.new_tab_button.?));
+    try std.testing.expectEqual(@as(usize, 32), w.tabs.items.len);
+    try std.testing.expect(w.palette_embedded and w.input != null);
+    const palette_frame = send(w.root, "convertRect:fromView:", o.Rect, .{ native_ui.bounds(w.surface), w.surface });
+    try std.testing.expect(palette_frame.origin.x >= v(w.content).frame().origin.x);
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 680, .height = 480 }});
+    w.layout();
+    try std.testing.expect(v(w.content).frame().size.width >= 400);
+    try std.testing.expect(native_ui.bounds(w.surface).size.width <= native_ui.bounds(w.content).size.width - 48);
+    const resized_visible = send(w.strip_doc, "visibleRect", o.Rect, .{});
+    const resized_selected = w.selected().?.cell.?.root.frame();
+    try std.testing.expect(resized_selected.origin.y >= resized_visible.origin.y);
+    try std.testing.expect(resized_selected.origin.y + resized_selected.size.height <= resized_visible.origin.y + resized_visible.size.height);
+    if (getenv("BRODER_SNAPSHOT")) |path| try snapshot(w, std.mem.span(path));
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 1180, .height = 800 }});
+    w.layout();
+
+    try w.store.select(tab.id);
+    try w.sync();
+    // Native drag coordinates must use y, including after scrolling the list.
+    const drag = broder_test_drag_create(w.strip_doc, ui.native.id(tab.cell.?.button), null, 10);
+    defer broder_test_drag_dispose(drag);
+    broder_test_drag_location(drag, w.strip_doc, 10, w.tabLayout().x(2) + 1);
+    try std.testing.expectEqual(@as(usize, 16), send(w.strip_doc, "draggingUpdated:", usize, .{drag}));
+    try std.testing.expectEqual(@as(usize, 3), w.tab_drop_slot);
+    try std.testing.expect(broder_tab_drag_drop(w.strip_doc, tab.id, null));
+    try std.testing.expect(w.tabs.items[2] == tab and tab.web == web);
+    broder_tab_drag_hover(w.strip_doc, null, w.tabLayout().x(1));
+    const indicator = send(send(w.strip_doc, "insertion", Id, .{}), "frame", o.Rect, .{});
+    try std.testing.expectEqual(@as(f64, 3), indicator.size.height);
+    try std.testing.expect(indicator.size.width > indicator.size.height);
+    broder_tab_drag_exit(w.strip_doc);
+    // Moving a live page between vertical strips preserves its WebView.
+    try std.testing.expect(broder_tab_drag_accept(other.strip_doc, w.strip_doc, tab.id));
+    broder_tab_drag_hover(other.strip_doc, tab.id, other.tabLayout().x(0));
+    try std.testing.expect(broder_tab_drag_drop(other.strip_doc, tab.id, null));
+    try std.testing.expect(other.selected() == tab and tab.web == web);
+    broder_tab_drag_hover(w.strip_doc, tab.id, w.tabLayout().x(2));
+    try std.testing.expect(broder_tab_drag_drop(w.strip_doc, tab.id, null));
+    try std.testing.expect(w.selected() == tab and tab.web == web);
+
+    const private = try makeWindowMode(null, null, true, .private, null);
+    try std.testing.expect(private.vertical_tabs);
+    const private_menu = send(private.strip_doc, "menu", Id, .{});
+    const private_toggle = o.retain(send(private_menu, "itemWithTitle:", Id, .{str("Vertical Tabs")}));
+    defer o.release(private_toggle);
+    toggleVerticalTabs(app.delegate, o.sel("toggleVerticalTabs:"), private_toggle);
+    try std.testing.expect(!private.vertical_tabs and w.vertical_tabs);
+    try std.testing.expectEqualStrings("1", o.text(try app.database.?.setting("tabs.vertical")));
+    const private_child = try private.childWindow(null, true);
+    try std.testing.expect(!private_child.vertical_tabs);
+    toggleVerticalTabs(app.delegate, o.sel("toggleVerticalTabs:"), background_toggle);
+    try std.testing.expect(!w.vertical_tabs and !other.vertical_tabs and !later.vertical_tabs);
+    try std.testing.expectEqual(original_content, v(w.content).frame());
+    try std.testing.expectEqual(original_toolbar, v(w.extension_toolbar).frame());
+    try std.testing.expectEqual(@as(f64, 0), send(w.strip_doc, "visibleRect", o.Rect, .{}).origin.y);
+    try std.testing.expect(!send(w.strip_scroll, "hasVerticalScroller", bool, .{}));
+    try expectFittingTabs(w);
+    closeWindow(private_child);
+    closeWindow(private);
+    closeWindow(initial_private_child);
+    closeWindow(initial_private);
+    try std.testing.expect(!validateMenuItem(app.delegate, o.sel("validateMenuItem:"), private_toggle));
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "browser menus track live tab identities titles and windows" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    for (0..11) |i| {
+        var buffer: [80]u8 = undefined;
+        const title = try std.fmt.bufPrint(&buffer, "Page {d} — Café", .{i});
+        const id = try w.store.add(.web, null, true);
+        try w.store.db.execute("UPDATE tabs SET title=? WHERE id=?", &.{ .{ .text = title }, value(id) });
+    }
+    try w.sync();
+    const main = send(app.application, "mainMenu", Id, .{});
+    const tabs = send(send(main, "itemWithTitle:", Id, .{str("Tabs")}), "submenu", Id, .{});
+    const window_menu = send(send(main, "itemWithTitle:", Id, .{str("Window")}), "submenu", Id, .{});
+    menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), tabs);
+    try std.testing.expectEqual(w.tabs.items.len + 3, send(tabs, "numberOfItems", usize, .{}));
+    const selected = w.selected().?;
+    const last = send(tabs, "itemAtIndex:", Id, .{w.tabs.items.len + 2});
+    try std.testing.expectEqualStrings("Page 10 — Café", o.text(send(last, "title", Id, .{})));
+    try std.testing.expectEqualStrings("9", o.text(send(last, "keyEquivalent", Id, .{})));
+    try std.testing.expectEqual(@as(isize, 1), send(last, "state", isize, .{}));
+    const first = o.retain(send(tabs, "itemAtIndex:", Id, .{@as(usize, 3)}));
+    defer o.release(first);
+    // A menu item addresses a tab by identity even after its index changes.
+    const first_id = o.retain(send(first, "representedObject", Id, .{}));
+    defer o.release(first_id);
+    try w.store.db.execute("UPDATE tabs SET position=position+1 WHERE window_id=?", &.{value(w.store.window)});
+    try w.store.db.execute("UPDATE tabs SET position=0 WHERE id=?", &.{value(selected.id)});
+    try w.sync();
+    selectMenuTab(app.delegate, o.sel("selectMenuTab:"), first);
+    try std.testing.expect(eq(first_id, try w.store.selected()));
+    try std.testing.expect(try testShortcut(w, "9", command, 25));
+    try std.testing.expect(w.selected() == w.tabs.items[w.tabs.items.len - 1]);
+    const other = try makeWindowMode(null, null, true, .private, null);
+    menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), window_menu);
+    try std.testing.expectEqual(@as(usize, 6), send(window_menu, "numberOfItems", usize, .{}));
+    const private_item = o.retain(send(window_menu, "itemAtIndex:", Id, .{@as(usize, 5)}));
+    defer o.release(private_item);
+    try std.testing.expect(std.mem.indexOf(u8, o.text(send(private_item, "title", Id, .{})), "Private Browsing") != null);
+    closeWindow(other);
+    try std.testing.expect(!validateMenuItem(app.delegate, o.sel("validateMenuItem:"), private_item));
+    selectMenuWindow(app.delegate, o.sel("selectMenuWindow:"), private_item);
+    menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), window_menu);
+    try std.testing.expectEqual(@as(usize, 5), send(window_menu, "numberOfItems", usize, .{}));
+    try w.store.close(first_id);
+    try w.sync();
+    try std.testing.expect(!validateMenuItem(app.delegate, o.sel("validateMenuItem:"), first));
+    const count = w.tabs.items.len;
+    selectMenuTab(app.delegate, o.sel("selectMenuTab:"), first);
+    try std.testing.expectEqual(count, w.tabs.items.len);
+    menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), tabs);
+    try std.testing.expectEqual(w.tabs.items.len + 3, send(tabs, "numberOfItems", usize, .{}));
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "browser menus open files through the native shortcut without retargeting windows" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const files = try TestFiles.init();
+    defer files.deinit();
+    broder_test_open_panel_install(true);
+    defer broder_test_open_panel_install(false);
+    const w = try makeWindow(null, null);
+    const other = try makeWindow(null, null);
+    const count = w.tabs.items.len;
+    const other_count = other.tabs.items.len;
+    try std.testing.expect(try testShortcut(w, "o", command, 31));
+    try std.testing.expect(broder_test_open_panel_parent() == w.native);
+    try std.testing.expect(send(broder_test_open_panel(), "allowsMultipleSelection", bool, .{}));
+    broder_test_open_panel_complete(files.urls, true);
+    try std.testing.expectEqual(count + 2, w.tabs.items.len);
+    try std.testing.expectEqual(other_count, other.tabs.items.len);
+    try std.testing.expect(eq(a.url(o.text(w.selected().?.url)), send(files.urls, "objectAtIndex:", Id, .{@as(usize, 0)})));
+    try std.testing.expect(try testShortcut(w, "o", command, 31));
+    broder_test_open_panel_complete(files.urls, false);
+    try std.testing.expectEqual(count + 2, w.tabs.items.len);
+    try std.testing.expect(try testShortcut(w, "o", command, 31));
+    closeWindow(w);
+    broder_test_open_panel_complete(files.urls, true);
+    try std.testing.expectEqual(other_count, other.tabs.items.len);
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn broder_test_documents_install(Id, bool) void;
+extern "c" fn broder_test_document_save_panel() Id;
+extern "c" fn broder_test_document_save_complete(Id, bool) void;
+extern "c" fn broder_test_document_print_window() Id;
+extern "c" fn broder_test_document_print_panel() bool;
+
+test "browser menus save a captured archive or PDF and construct a native print operation" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const files = try TestFiles.init();
+    defer files.deinit();
+    const w = try makeWindow(null, a.url("about:blank"));
+    broder_test_activity_state(w.native, true, true);
+    defer broder_test_activity_reset();
+    const web = w.web();
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Archive fixture</title><p>Captured original document</p>"), a.url("about:blank") });
+    const deadline = model.now() + 8;
+    while ((!eqText(send(web, "title", Id, .{}), "Archive fixture") or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings("Archive fixture", o.text(send(web, "title", Id, .{})));
+    broder_test_documents_install(web, true);
+    defer broder_test_documents_install(web, false);
+    try std.testing.expect(try testShortcut(w, "s", command, 1));
+    while (broder_test_document_save_panel() == null and model.now() < deadline) pump();
+    try std.testing.expect(broder_test_document_save_panel() != null);
+    try std.testing.expectEqualStrings("Archive fixture.webarchive", o.text(send(broder_test_document_save_panel(), "nameFieldStringValue", Id, .{})));
+    const destination = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("saved.webarchive")});
+    // The pending Save panel belongs to its captured page, even if that page
+    // changes before the user chooses a filename.
+    o.release(try testJavaScript(web, "document.body.textContent='Changed after capture'; true"));
+    broder_test_document_save_complete(destination, true);
+    const data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{destination});
+    try std.testing.expect(data != null);
+    const archive = send(o.cls("NSPropertyListSerialization"), "propertyListWithData:options:format:error:", Id, .{ data, @as(usize, 0), @as(Id, null), @as(Id, null) });
+    const resource = send(archive, "objectForKey:", Id, .{str("WebMainResource")});
+    const html_data = send(resource, "objectForKey:", Id, .{str("WebResourceData")});
+    const html = send(send(o.cls("NSString"), "alloc", Id, .{}), "initWithData:encoding:", Id, .{ html_data, @as(usize, 4) });
+    defer o.release(html);
+    try std.testing.expect(std.mem.indexOf(u8, o.text(html), "Captured original document") != null);
+    try std.testing.expect(std.mem.indexOf(u8, o.text(html), "Changed after capture") == null);
+    try std.testing.expect(try testShortcut(w, "p", command, 35));
+    const print_deadline = model.now() + 8;
+    while (broder_test_document_print_window() == null and model.now() < print_deadline) pump();
+    try std.testing.expect(broder_test_document_print_window() == w.native);
+    try std.testing.expect(broder_test_document_print_panel());
+    // Cancelling a second save does not overwrite the earlier archive.
+    try std.testing.expect(try testShortcut(w, "s", command, 1));
+    const cancel_deadline = model.now() + 8;
+    while (broder_test_document_save_panel() == null and model.now() < cancel_deadline) pump();
+    try std.testing.expect(broder_test_document_save_panel() != null);
+    broder_test_document_save_complete(destination, false);
+    try std.testing.expect(send(data, "isEqualToData:", bool, .{send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{destination})}));
+    // A displayed PDF saves its original bytes as a PDF, not as a web archive
+    // of WebKit's plugin wrapper page.
+    const text_view = send(send(o.cls("NSTextView"), "alloc", Id, .{}), "initWithFrame:", Id, .{o.rect(0, 0, 200, 200)});
+    defer o.release(text_view);
+    send(text_view, "setString:", void, .{str("PDF fixture")});
+    const pdf_data = send(text_view, "dataWithPDFInsideRect:", Id, .{o.rect(0, 0, 200, 200)});
+    const pdf_url = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("Quarterly report.PDF")});
+    try std.testing.expect(send(pdf_data, "writeToURL:atomically:", bool, .{ pdf_url, true }));
+    _ = send(web, "loadFileURL:allowingReadAccessToURL:", Id, .{ pdf_url, files.directory });
+    const pdf_deadline = model.now() + 8;
+    while ((!send(web, "_isDisplayingPDF", bool, .{}) or send(web, "isLoading", bool, .{})) and model.now() < pdf_deadline) pump();
+    try std.testing.expect(send(web, "_isDisplayingPDF", bool, .{}));
+    try std.testing.expect(try testShortcut(w, "s", command, 1));
+    while (broder_test_document_save_panel() == null and model.now() < pdf_deadline) pump();
+    try std.testing.expect(broder_test_document_save_panel() != null);
+    try std.testing.expectEqualStrings("Quarterly report.pdf", o.text(send(broder_test_document_save_panel(), "nameFieldStringValue", Id, .{})));
+    const pdf_destination = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("saved.pdf")});
+    broder_test_document_save_complete(pdf_destination, true);
+    try std.testing.expect(send(pdf_data, "isEqualToData:", bool, .{send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{pdf_destination})}));
+    try testUnfinishedPDFSave(w, files);
+    broder_test_activity_reset();
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+extern "c" fn broder_test_document_alert() Id;
+
+// WebKit's copy of a PDF is incomplete while it loads and empty after the load
+// is stopped, so saving is refused until a complete PDF is there.
+fn testUnfinishedPDFSave(w: *Window, files: TestFiles) !void {
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    var buffer: [128]u8 = undefined;
+    const held = o.retain(a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/held.pdf", .{port})));
+    defer o.release(held);
+    const page = o.retain(a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/one", .{port})));
+    defer o.release(page);
+    const finish = o.retain(a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/held.pdf-finish", .{port})));
+    defer o.release(finish);
+    const expected = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/inline.pdf", .{port}))});
+    try std.testing.expect(send(expected, "length", usize, .{}) > 100);
+    const web = w.web();
+    inline for (.{ "finish", "stop" }) |outcome| {
+        // Leave the previous PDF first: it stays on screen while the next load
+        // is pending, and the PDF saved below must be the one still loading.
+        try load(w, w.selected().?, page);
+        const deadline = model.now() + 8;
+        while ((send(web, "_isDisplayingPDF", bool, .{}) or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+        try std.testing.expect(!send(web, "_isDisplayingPDF", bool, .{}) and !send(web, "isLoading", bool, .{}));
+        try load(w, w.selected().?, held);
+        while (!(send(web, "_isDisplayingPDF", bool, .{}) and send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
+        try std.testing.expect(send(web, "_isDisplayingPDF", bool, .{}) and send(web, "isLoading", bool, .{}));
+        try std.testing.expect(try testShortcut(w, "s", command, 1));
+        const loading = broder_test_document_alert();
+        defer o.release(loading);
+        try std.testing.expect(loading != null);
+        try std.testing.expectEqualStrings("The PDF can't be saved while the page is loading.", o.text(loading));
+        try std.testing.expect(broder_test_document_save_panel() == null);
+        if (comptime std.mem.eql(u8, outcome, "stop")) send(web, "stopLoading", void, .{});
+        _ = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{finish});
+        while (send(web, "isLoading", bool, .{}) and model.now() < deadline) pump();
+        // A stopped PDF stays on screen, but there is nothing complete to save.
+        try std.testing.expect(send(web, "_isDisplayingPDF", bool, .{}) and !send(web, "isLoading", bool, .{}));
+        try std.testing.expect(try testShortcut(w, "s", command, 1));
+        if (comptime std.mem.eql(u8, outcome, "finish")) {
+            while (broder_test_document_save_panel() == null and model.now() < deadline) pump();
+            try std.testing.expect(broder_test_document_save_panel() != null);
+            try std.testing.expectEqualStrings("held.pdf", o.text(send(broder_test_document_save_panel(), "nameFieldStringValue", Id, .{})));
+            const destination = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("held.pdf")});
+            broder_test_document_save_complete(destination, true);
+            try std.testing.expect(send(expected, "isEqualToData:", bool, .{send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{destination})}));
+            const message = broder_test_document_alert();
+            defer o.release(message);
+            try std.testing.expect(message == null);
+        } else {
+            var message: Id = null;
+            defer o.release(message);
+            while (message == null and model.now() < deadline) : (pump()) message = broder_test_document_alert();
+            try std.testing.expect(message != null);
+            try std.testing.expectEqualStrings("The PDF wasn't saved because it didn't finish loading.", o.text(message));
+            try std.testing.expect(broder_test_document_save_panel() == null);
+        }
+    }
+}
+
+test "browser menus route redo and selected text into page find" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, a.url("about:blank"));
+    broder_test_activity_state(w.native, true, true);
+    defer broder_test_activity_reset();
+    const web = w.web();
+    try testFilePage(web);
+    w.dismissPalette();
+    _ = send(w.native, "makeFirstResponder:", bool, .{web});
+    o.release(try testJavaScript(web, "document.body.innerHTML='<div id=edit contenteditable=true>Original</div>'; let edit=document.querySelector('#edit'); edit.focus(); let range=document.createRange(); range.selectNodeContents(edit); let selection=getSelection(); selection.removeAllRanges(); selection.addRange(range); document.execCommand('insertText',false,'Replacement'); true"));
+    try std.testing.expect(try testShortcut(w, "z", command, 6));
+    const undo_deadline = model.now() + 8;
+    while (model.now() < undo_deadline) {
+        const text = try testJavaScript(web, "document.querySelector('#edit').textContent");
+        defer o.release(text);
+        if (eqText(text, "Original")) break;
+        pump();
+    }
+    const undone = try testJavaScript(web, "document.querySelector('#edit').textContent");
+    defer o.release(undone);
+    try std.testing.expectEqualStrings("Original", o.text(undone));
+    try std.testing.expect(try testShortcut(w, "Z", command | shift, 6));
+    const redo_deadline = model.now() + 8;
+    while (model.now() < redo_deadline) {
+        const text = try testJavaScript(web, "document.querySelector('#edit').textContent");
+        defer o.release(text);
+        if (eqText(text, "Replacement")) break;
+        pump();
+    }
+    const redone = try testJavaScript(web, "document.querySelector('#edit').textContent");
+    defer o.release(redone);
+    try std.testing.expectEqualStrings("Replacement", o.text(redone));
+    o.release(try testJavaScript(web, "(()=>{let range=document.createRange(); range.selectNodeContents(document.querySelector('#edit')); let selection=getSelection(); selection.removeAllRanges(); selection.addRange(range); return true})()"));
+    // Native selection export reads WebKit's asynchronously delivered editor
+    // state. Wait for the same range state used to validate Copy in AppKit.
+    const selection_deadline = model.now() + 8;
+    while (send(web, "_selectionAttributes", usize, .{}) & 2 == 0 and model.now() < selection_deadline) pump();
+    try std.testing.expect(send(web, "_selectionAttributes", usize, .{}) & 2 != 0);
+    try std.testing.expect(try testShortcut(w, "e", command, 14));
+    const find_deadline = model.now() + 8;
+    while (w.find_input == null and model.now() < find_deadline) pump();
+    try std.testing.expect(w.find_input != null);
+    try std.testing.expectEqualStrings("Replacement", ui.native.textField(w.find_input).text());
+    broder_test_activity_reset();
+    try std.testing.expect(broder_test_desktop_isolated());
+}
