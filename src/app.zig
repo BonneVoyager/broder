@@ -38,12 +38,13 @@ const observations = @import("observations.zig");
 const web_inspector = @import("web_inspector.zig");
 const file_types = @import("file_types.zig");
 const passkeys = @import("passkeys.zig");
+const internal_requests = @import("internal_requests.zig");
 const navigation = @import("navigation.zig");
 const menus = @import("menus.zig");
 pub var blocker: ?adblock.Blocker = null;
 pub var download_manager: ?downloads.Manager = null;
 pub var extension_manager: Id = null;
-const ExtensionReply = *const fn (Id, Id, Id, Id) callconv(.c) void;
+pub const ExtensionReply = *const fn (Id, Id, Id, Id) callconv(.c) void;
 pub extern "c" fn broder_extensions_create(Id, Id, *const fn () callconv(.c) void, *const fn (c_int, Id, Id, Id) callconv(.c) Id) Id;
 extern "c" fn broder_extensions_destroy(Id) void;
 pub extern "c" fn broder_extensions_controller(Id) Id;
@@ -52,7 +53,6 @@ extern "c" fn broder_extensions_toolbar(Id, Id) Id;
 extern "c" fn broder_extensions_toolbar_width(Id, Id) f64;
 extern "c" fn broder_extensions_sidebar(Id, Id) Id;
 extern "c" fn broder_extensions_sidebar_width(Id, Id) f64;
-extern "c" fn broder_extensions_request(Id, Id, Id, Id, ExtensionReply) void;
 extern "c" fn broder_tab_drag_bind(Id, Id, Id, Id, Id) void;
 extern "c" fn broder_tab_drag_indicator(Id, f64, bool) void;
 extern "c" fn broder_permission(Id, isize) void;
@@ -62,9 +62,6 @@ extern "c" fn broder_web_dismiss_transient_ui(Id) void;
 pub extern "c" fn broder_web_zoom_discard(Id) void;
 extern "c" fn broder_web_zoom_reset(Id) void;
 pub extern "c" fn broder_web_zoom_is_pinching(Id) bool;
-extern "c" fn broder_is_default_browser() bool;
-extern "c" fn broder_default_browser_pending() bool;
-extern "c" fn broder_set_default_browser(*const fn (Id) callconv(.c) void) void;
 const Id = o.Id;
 const send = o.send;
 const str = o.string;
@@ -103,13 +100,13 @@ extern "c" fn broder_activity_stop(Id) void;
 pub var terminating = false;
 pub var ready = false;
 pub var pending_urls: std.ArrayList(Id) = .empty;
-var default_browser_error: Id = null;
+pub var default_browser_error: Id = null;
 pub const command: usize = 1 << 20;
 pub const shift: usize = 1 << 17;
 pub const option: usize = 1 << 19;
 pub const control: usize = 1 << 18;
 // Application-wide window appearance; padding and radius follow its frame knobs.
-var look: chrome_look.Look = .{};
+pub var look: chrome_look.Look = .{};
 pub var content_inset: f64 = 5;
 pub const content_top: f64 = 41;
 var content_radius: f64 = 10;
@@ -125,7 +122,7 @@ pub fn loadLook() void {
     content_inset = look.frame_padding;
     content_radius = look.frame_radius;
 }
-fn appearanceChanged() void {
+pub fn appearanceChanged() void {
     loadLook();
     for (windows.items) |w| if (!w.closed) {
         w.applyLook();
@@ -427,7 +424,7 @@ pub const Window = struct {
         };
         return self.addLinkTabFrom(source, url, select_tab, source_visit);
     }
-    fn addLinkTabFrom(self: *Window, source: Id, url: Id, select_tab: bool, source_visit: ?i64) !Id {
+    pub fn addLinkTabFrom(self: *Window, source: Id, url: Id, select_tab: bool, source_visit: ?i64) !Id {
         if (self.popup) return error.PopupWindowFull;
         const id = try self.store.addFrom(source, url, select_tab);
         try model.setVisitSource(self.store.db, id, source_visit);
@@ -461,7 +458,7 @@ pub const Window = struct {
                 if (pageForKind(tab.kind)) |page| {
                     o.release(tab.url);
                     tab.url = o.retain(str(internal_pages.url(page)));
-                    tab.web = internal_bridge.create(native_ui.bounds(self.content), "BroderWebView", page, internalDispatch);
+                    tab.web = internal_bridge.create(native_ui.bounds(self.content), "BroderWebView", page, internal_requests.internalDispatch);
                     if (tab.web == null) return error.InternalPageUnavailable;
                     tab.observe();
                 } else if (tab.kind == .web and o.text(tab.url).len > 0) try load(self, tab, a.url(o.text(tab.url)));
@@ -1469,7 +1466,7 @@ pub fn stopExtensions() void {
     extension_manager = null;
     if (manager != null) broder_extensions_destroy(manager);
 }
-fn extensionReply(token: Id, result: Id, code: Id, message: Id) callconv(.c) void {
+pub fn extensionReply(token: Id, result: Id, code: Id, message: Id) callconv(.c) void {
     defer o.release(token);
     if (!internal_bridge.valid(token)) return;
     if (code != null) internal_bridge.reject(token, o.text(code), o.text(message)) else internal_bridge.reply(token, result);
@@ -1569,7 +1566,7 @@ pub fn performExtensionNavigation(op: c_int, native: Id, tab_id: Id, url: Id) !I
     syncExtensions();
     return tab.web orelse tab.id;
 }
-fn pageForKind(kind: model.Kind) ?internal_pages.Page {
+pub fn pageForKind(kind: model.Kind) ?internal_pages.Page {
     return switch (kind) {
         .settings => .settings,
         .history => .history,
@@ -1585,180 +1582,19 @@ pub fn notifyInternal(page: internal_pages.Page, db: ?sql.Database) void {
         for (w.tabs.items) |tab| if (pageForKind(tab.kind) == page and tab.web != null) internal_bridge.notify(tab.web, page);
     }
 }
-pub fn settingsSnapshot(w: *Window) !Id {
-    var agents: [agent.Harness.all.len]settings_service.AgentStatus = undefined;
-    for (agent.Harness.all, &agents) |harness, *entry| entry.* = .{ .harness = harness, .available = agent.installed(harness) };
-    return settings_service.snapshot(w.store.db, .{
-        .private = w.mode == .private,
-        .is_default = broder_is_default_browser(),
-        .default_pending = broder_default_browser_pending(),
-        .default_error = default_browser_error,
-        .passkeys_available = passkeys.available(),
-        .adblock_installed = if (blocker) |*b| try b.db.setting("adblock.identifier") != null else false,
-        .adblock_enabled = if (blocker) |*b| b.enabled() else false,
-        .high_refresh_rate = highRefreshRate(),
-        .search_agent = if (database) |db| settings_service.searchAgent(db) else null,
-        .agents = &agents,
-        .look = look,
-        .adblock_updating = if (blocker) |b| b.updating else false,
-        .adblock_status = if (blocker) |b| if (b.updating) b.status() else o.text(b.failure) else "",
-        .adblock_summary = if (blocker) |b| try b.summary() else null,
-        .download_directory = if (w.downloadManager()) |m| send(m.directory(), "path", Id, .{}) else send(str("~/Downloads"), "stringByExpandingTildeInPath", Id, .{}),
-    });
-}
 /// Application-wide, stored in the regular profile like ad blocking. Only web
 /// views created after a change pick it up.
 pub fn highRefreshRate() bool {
     const db = database orelse return false;
     return std.mem.eql(u8, o.text(db.setting("display.highRefreshRate") catch null), "1");
 }
-fn applySettingsChanges(db: sql.Database, changes: settings_service.Changes) void {
-    for (windows.items) |w| {
-        if (w.closed or w.store.db.handle != db.handle) continue;
-        for (w.tabs.items) |tab| {
-            if (tab.kind != .web or tab.web == null) continue;
-            if (changes.zoom) send(tab.web, "setPageZoom:", void, .{model.zoom(db, a.url(o.text(tab.url))) catch 1});
-            if (changes.camera) send(tab.web, "setCameraCaptureState:completionHandler:", void, .{ @as(usize, 0), @as(Id, null) });
-            if (changes.microphone) send(tab.web, "setMicrophoneCaptureState:completionHandler:", void, .{ @as(usize, 0), @as(Id, null) });
-        }
-    }
-    if (changes.adblock) blockerChanged();
-    if (changes.appearance) appearanceChanged();
-    if (changes.search) startAgent();
-    if (changes.display or changes.appearance or changes.search) notifyInternal(.settings, null);
-    if (changes.zoom or changes.camera or changes.microphone or changes.permissions or changes.location or changes.downloads or changes.links) notifyInternal(.settings, db);
-}
 /// The agent server costs a web process and a listening port, so it runs only
 /// once an agent is chosen to answer searches, and then until Broder quits.
 /// The agent's own process comes and goes with use.
-fn startAgent() void {
+pub fn startAgent() void {
     const db = database orelse return;
     if (settings_service.searchAgent(db) != null) agent.start(db, profileDirectory());
 }
-pub fn patchSettings(w: *Window, params: Id) !void {
-    var patch = try settings_service.parsePatch(alloc, params);
-    defer patch.deinit();
-    const changes = try settings_service.apply(w.store.db, database orelse return error.NotAvailable, patch);
-    // No WebKit effects or invalidations until all database writes commit.
-    applySettingsChanges(w.store.db, changes);
-}
-fn internalDispatch(web: Id, method: Id, params: Id, token: Id) callconv(.c) void {
-    dispatchInternal(web, o.text(method), params, token) catch |err| {
-        internal_bridge.reject(token, @errorName(err), switch (err) {
-            error.InvalidParameters, error.InvalidParams, error.InvalidCursor, error.InvalidVisitID => "The request is invalid.",
-            error.NotAvailable => "This action is unavailable in this browsing session.",
-            error.MixedScopes => "Patch application-wide and private-session settings separately.",
-            error.UnknownCommand => "This command is not supported.",
-            error.MissingVisit => "This history entry no longer exists.",
-            else => "The action could not be completed.",
-        });
-        report(err);
-    };
-}
-fn dispatchInternal(web: Id, method: []const u8, params: Id, token: Id) !void {
-    if (!internal_bridge.valid(token)) return;
-    const found = forWeb(web) orelse return error.NotAvailable;
-    const w = found.window;
-    const page = pageForKind(found.tab.kind) orelse return error.NotAvailable;
-    if (page == .extensions) {
-        const request = try extensions_bridge.parse(method, params);
-        if (w.mode == .private) {
-            if (request != .get) return error.NotAvailable;
-            const result = j.object();
-            j.set(result, "private", j.boolean(true));
-            j.set(result, "items", j.array());
-            j.set(result, "busy", j.boolean(false));
-            j.set(result, "pending", j.nullValue());
-            j.set(result, "installError", str(""));
-            j.set(result, "logPath", j.nullValue());
-            internal_bridge.reply(token, result);
-            return;
-        }
-        if (request == .openStore) {
-            _ = try w.store.add(.web, a.url("https://chromewebstore.google.com/"), true);
-            try w.sync();
-            internal_bridge.reply(token, j.object());
-            return;
-        }
-        if (extension_manager == null) return error.NotAvailable;
-        _ = o.retain(token);
-        broder_extensions_request(extension_manager, str(method), params, token, extensionReply);
-        return;
-    }
-    if (page == .history) {
-        if (std.mem.eql(u8, method, "history.query")) {
-            internal_bridge.reply(token, try history_service.query(w.store.db, params, w.mode == .private));
-            return;
-        }
-        if (std.mem.eql(u8, method, "history.open")) {
-            try j.keys(params, &.{"id"});
-            const visit = try history_service.resolve(w.store.db, j.get(params, "id")) orelse return error.MissingVisit;
-            _ = try w.addLinkTabFrom(found.tab.id, visit.url, true, visit.id);
-            try w.sync();
-            internal_bridge.reply(token, j.object());
-            return;
-        }
-        if (std.mem.eql(u8, method, "history.delete")) {
-            try history_service.delete(w.store.db, params);
-            internal_bridge.reply(token, j.object());
-            notifyInternal(.history, w.store.db);
-            return;
-        }
-        return error.UnknownMethod;
-    }
-    if (std.mem.eql(u8, method, "settings.get")) {
-        try j.keys(params, &.{});
-        internal_bridge.reply(token, try settingsSnapshot(w));
-        return;
-    }
-    if (std.mem.eql(u8, method, "settings.patch")) {
-        try patchSettings(w, params);
-    } else if (std.mem.eql(u8, method, "commands.execute")) {
-        switch (try settings_commands.parse(params)) {
-            .@"adblock.update" => {
-                if (blocker) |*b| b.update() else return error.NotAvailable;
-            },
-            .@"downloads.chooseDirectory" => {
-                const manager = w.downloadManager() orelse return error.NotAvailable;
-                internal_bridge.chooseDirectory(web, token, manager.directory(), downloadDirectoryChosen);
-                return;
-            },
-            .@"browser.setDefault" => {
-                o.release(default_browser_error);
-                default_browser_error = null;
-                broder_set_default_browser(defaultBrowserChanged);
-                notifyInternal(.settings, null);
-            },
-            .@"system.openPrivacy" => {
-                if (!send(send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{}), "openURL:", bool, .{a.url("x-apple.systempreferences:com.apple.preference.security")})) return error.NotAvailable;
-            },
-            .@"profile.reveal" => {
-                if (w.mode == .private) return error.NotAvailable;
-                try openProfile();
-            },
-        }
-    } else return error.UnknownMethod;
-    internal_bridge.reply(token, j.object());
-}
-fn downloadDirectoryChosen(web: Id, token: Id, url: Id) callconv(.c) void {
-    if (!internal_bridge.valid(token)) return;
-    const found = forWeb(web) orelse {
-        internal_bridge.reject(token, "cancelled", "The page was closed.");
-        return;
-    };
-    if (url != null) {
-        const patch = j.object();
-        j.set(patch, "downloads.directory", send(url, "path", Id, .{}));
-        patchSettings(found.window, patch) catch {
-            internal_bridge.reject(token, "storage", "The folder could not be saved.");
-            return;
-        };
-    }
-    const result = j.object();
-    j.set(result, "cancelled", j.boolean(url == null));
-    internal_bridge.reply(token, result);
-}
-
 pub fn eq(x: Id, y: Id) bool {
     return x == y or (x != null and y != null and send(x, "isEqual:", bool, .{y}));
 }
@@ -2964,12 +2800,12 @@ fn permissionBlock(w: *Window, _: ui.Button) void {
         w.finishDialog(false);
     }
 }
-fn defaultBrowserChanged(error_message: Id) callconv(.c) void {
+pub fn defaultBrowserChanged(error_message: Id) callconv(.c) void {
     o.release(default_browser_error);
     default_browser_error = o.retain(error_message);
     notifyInternal(.settings, null);
 }
-fn openProfile() !void {
+pub fn openProfile() !void {
     const path = profileDirectory();
     if (!send(send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{}), "openURL:", bool, .{send(o.cls("NSURL"), "fileURLWithPath:", Id, .{path})})) return error.NotAvailable;
 }

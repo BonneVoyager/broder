@@ -1,5 +1,6 @@
 //! Integration tests for app.zig that drive real hidden AppKit windows.
 const app = @import("app.zig");
+const internal_requests = @import("internal_requests.zig");
 const navigation = @import("navigation.zig");
 const menus = @import("menus.zig");
 const std = @import("std");
@@ -42,9 +43,9 @@ const stopExtensions = app.stopExtensions;
 const extensionsChanged = app.extensionsChanged;
 const extensionNavigate = app.extensionNavigate;
 const performExtensionNavigation = app.performExtensionNavigation;
-const settingsSnapshot = app.settingsSnapshot;
+const settingsSnapshot = internal_requests.settingsSnapshot;
 const highRefreshRate = app.highRefreshRate;
-const patchSettings = app.patchSettings;
+const patchSettings = internal_requests.patchSettings;
 const eq = app.eq;
 const eqText = app.eqText;
 const value = app.value;
