@@ -17,6 +17,7 @@ const gpu_process = @import("gpu_process.zig");
 const window_features = @import("window_features.zig");
 const internal_pages = @import("internal_pages.zig");
 const internal_bridge = @import("internal_bridge.zig");
+const agent = @import("agent.zig");
 const settings_service = @import("settings_service.zig");
 const chrome_look = @import("appearance.zig");
 const app_links = @import("app_links.zig");
@@ -634,7 +635,8 @@ const Window = struct {
         self.rendered_tab_count = self.tabs.items.len;
     }
     fn updateTab(self: *Window, tab: *Tab, index: usize, current: ?*Tab) void {
-        const title = if (self.popup) (if (o.text(tab.url).len > 0) o.text(tab.url) else "about:blank") else if (tab == current and tab.kind == .web and o.text(tab.url).len > 0) o.text(tab.url) else o.text(tab.title);
+        // The selected tab shows its address, except an agent chat: its loopback address says nothing, its question does.
+        const title = if (self.popup) (if (o.text(tab.url).len > 0) o.text(tab.url) else "about:blank") else if (tab == current and tab.kind == .web and o.text(tab.url).len > 0 and !agent.owns(a.url(o.text(tab.url)))) o.text(tab.url) else o.text(tab.title);
         const contents = if (self.popup) (if (self.popup_header) |*header| header else return) else (if (tab.cell) |*cell| &cell.contents else return);
         contents.setPopupBlocked(tab.blocked_popup != null, if (tab.blocked_popup) |popup| model.now() < popup.notice_until else false);
         contents.setLoading(tab.web != null and send(tab.web, "isLoading", bool, .{}));
@@ -1077,6 +1079,8 @@ const Window = struct {
     }
     fn search(self: *Window) !void {
         try self.filterResults();
+        // Return would ask the agent: it gets ready while the rest of the question is typed.
+        if (self.results.items.len > 0 and eqText(self.results.items[0].action, "ask")) if (self.searchAgent()) |harness| agent.warm(harness);
         self.renderResults();
         (ui.Scroll{ .node = v(self.results_scroll) }).scrollTo(.{});
     }
@@ -1116,8 +1120,29 @@ const Window = struct {
     }
     fn suggestionAt(self: *Window, index: usize, text: []const u8, url: Id, search_: bool) !void {
         var buf: [8192]u8 = undefined;
+        if (search_) if (self.searchAgent()) |harness| {
+            // The chat starts when the row is activated; until then the row carries the question.
+            const title = try std.fmt.bufPrint(&buf, "Ask “{s}”", .{text});
+            try self.results.insert(alloc, index, .{ .title = o.retain(str(title)), .subtitle = o.retain(str(harness.title())), .symbol = o.retain(str("sparkles")), .action = o.retain(str("ask")), .address = o.retain(str(text)), .tab = null, .window = null });
+            return;
+        };
         const title = try std.fmt.bufPrint(&buf, "{s}{s}{s}", .{ if (search_) "Search for “" else "Go to ", text, if (search_) "”" else "" });
         try self.results.insert(alloc, index, .{ .title = o.retain(str(title)), .subtitle = o.retain(str(if (search_) "DuckDuckGo" else a.absolute(url))), .symbol = o.retain(str(if (search_) "magnifyingglass" else "arrow.right")), .action = o.retain(str("navigate")), .address = o.retain(str(a.absolute(url))), .tab = null, .window = null });
+    }
+    /// The agent that answers this window's searches, or null for the search
+    /// engine. Private windows always search: an agent answers under the
+    /// user's own account, which a private window must not reveal.
+    fn searchAgent(self: *Window) ?agent.Harness {
+        if (self.mode != .regular) return null;
+        const harness = settings_service.searchAgent(database orelse return null) orelse return null;
+        return if (agent.ready(harness)) harness else null;
+    }
+    /// Opens a chat for the question. If the agent went away since the row was
+    /// offered, the question is searched instead.
+    fn askAgent(self: *Window, question: []const u8) Id {
+        if (self.searchAgent()) |harness| if (agent.ask(harness, question)) |chat| return chat;
+        var buf: [8192]u8 = undefined;
+        return omnibox.resolve(std.fmt.bufPrint(&buf, "? {s}", .{question}) catch question);
     }
     fn renderResults(self: *Window) void {
         const rows = if (self.palette_rows) |*rows| rows else return;
@@ -1128,7 +1153,7 @@ const Window = struct {
                 .title = o.text(r.title),
                 .subtitle = o.text(r.subtitle),
                 .symbol = o.text(r.symbol),
-                .section = if (eqText(r.action, "tab")) .tabs else if (eqText(r.action, "navigate")) (if (eqText(r.symbol, "magnifyingglass")) .web else .navigation) else if (r.address == null) .commands else .history,
+                .section = if (eqText(r.action, "tab")) .tabs else if (eqText(r.action, "ask")) .agent else if (eqText(r.action, "navigate")) (if (eqText(r.symbol, "magnifyingglass")) .web else .navigation) else if (r.address == null) .commands else .history,
                 .tall = r.address != null or r.tab != null,
             };
         }
@@ -1146,7 +1171,7 @@ const Window = struct {
             state = .{
                 .enabled = true,
                 .has_address = result.address != null,
-                .action = if (eqText(result.action, "tab")) .switch_tab else if (result.address == null) .run_command else if (eqText(result.symbol, "magnifyingglass")) .search_web else .open,
+                .action = if (eqText(result.action, "tab")) .switch_tab else if (eqText(result.action, "ask")) .ask_agent else if (result.address == null) .run_command else if (eqText(result.symbol, "magnifyingglass")) .search_web else .open,
             };
         }
         actions.update(state, native_ui.bounds(self.footer).size.width);
@@ -1165,7 +1190,7 @@ const Window = struct {
             };
         }
         if (r.address) |address| {
-            const url = a.url(o.text(address));
+            const url = if (eqText(r.action, "ask")) self.askAgent(o.text(address)) orelse return else a.url(o.text(address));
             if (internal_pages.classify(a.absolute(url))) |page| {
                 try perform(self, switch (page) {
                     .settings => .settings,
@@ -1563,6 +1588,8 @@ fn notifyInternal(page: internal_pages.Page, db: ?sql.Database) void {
     }
 }
 fn settingsSnapshot(w: *Window) !Id {
+    var agents: [agent.Harness.all.len]settings_service.AgentStatus = undefined;
+    for (agent.Harness.all, &agents) |harness, *entry| entry.* = .{ .harness = harness, .available = agent.installed(harness) };
     return settings_service.snapshot(w.store.db, .{
         .private = w.mode == .private,
         .is_default = broder_is_default_browser(),
@@ -1572,6 +1599,8 @@ fn settingsSnapshot(w: *Window) !Id {
         .adblock_installed = if (blocker) |*b| try b.db.setting("adblock.identifier") != null else false,
         .adblock_enabled = if (blocker) |*b| b.enabled() else false,
         .high_refresh_rate = highRefreshRate(),
+        .search_agent = if (database) |db| settings_service.searchAgent(db) else null,
+        .agents = &agents,
         .look = look,
         .adblock_updating = if (blocker) |b| b.updating else false,
         .adblock_status = if (blocker) |b| if (b.updating) b.status() else o.text(b.failure) else "",
@@ -1597,8 +1626,16 @@ fn applySettingsChanges(db: sql.Database, changes: settings_service.Changes) voi
     }
     if (changes.adblock) blockerChanged();
     if (changes.appearance) appearanceChanged();
-    if (changes.display or changes.appearance) notifyInternal(.settings, null);
+    if (changes.search) startAgent();
+    if (changes.display or changes.appearance or changes.search) notifyInternal(.settings, null);
     if (changes.zoom or changes.camera or changes.microphone or changes.permissions or changes.location or changes.downloads or changes.links) notifyInternal(.settings, db);
+}
+/// The agent server costs a web process and a listening port, so it runs only
+/// once an agent is chosen to answer searches, and then until Broder quits.
+/// The agent's own process comes and goes with use.
+fn startAgent() void {
+    const db = database orelse return;
+    if (settings_service.searchAgent(db) != null) agent.start(db, profileDirectory());
 }
 fn patchSettings(w: *Window, params: Id) !void {
     var patch = try settings_service.parsePatch(alloc, params);
@@ -3356,7 +3393,8 @@ fn openProfile() !void {
 fn commitVisit(w: *Window, tab: *Tab) !void {
     const url = send(tab.web, "URL", Id, .{});
     const title = send(tab.web, "title", Id, .{});
-    const visit = try model.recordVisit(w.store.db, url, o.text(title), model.now(), &.{}, tab.id, tab.navigation_source);
+    // An agent chat commits under a provisional address, which stops working when Broder quits.
+    const visit = if (agent.owns(url)) null else try model.recordVisit(w.store.db, url, o.text(title), model.now(), &.{}, tab.id, tab.navigation_source);
     tab.visit = visit;
     if (visit != null) notifyInternal(.history, w.store.db);
     tab.navigation_pending = false;
@@ -3923,6 +3961,7 @@ fn shouldTerminate(_: Id, _: o.Sel, _: Id) callconv(.c) usize {
     stopActivity();
     terminating = true;
     stopExtensions();
+    agent.stop();
     return 1;
 }
 fn reopened(_: Id, _: o.Sel, _: Id, _: bool) callconv(.c) bool {
@@ -3975,6 +4014,7 @@ fn start() !void {
     const z = std.mem.span(send(path, "UTF8String", [*:0]const u8, .{}));
     database = try sql.Database.open(z);
     loadLook();
+    startAgent();
     const profile_url = send(o.cls("NSURL"), "fileURLWithPath:isDirectory:", Id, .{ directory, true });
     extension_manager = broder_extensions_create(profile_url, send(o.cls("WKWebsiteDataStore"), "defaultDataStore", Id, .{}), extensionsChanged, extensionNavigate);
     if (extension_manager == null) return error.ExtensionRuntimeUnavailable;
@@ -9819,6 +9859,240 @@ test "typing an open tab's title searches before offering to switch to it" {
     try std.testing.expectEqualStrings("Search for “steve jobs”", o.text(w.results.items[0].title));
     try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
     try std.testing.expect(eqText(w.results.items[1].action, "tab") and eq(w.results.items[1].tab, video));
+}
+extern "c" fn setenv([*:0]const u8, [*:0]const u8, c_int) c_int;
+extern "c" fn unsetenv([*:0]const u8) c_int;
+test "agent search asks the chosen agent in a chat tab and streams its answer" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const profile = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ profile, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(files, "removeItemAtURL:error:", bool, .{ profile, @as(Id, null) });
+    // A stand-in for `codex app-server`, selected the way an install is overridden.
+    const fake = send(send(files, "currentDirectoryPath", Id, .{}), "stringByAppendingPathComponent:", Id, .{str("test/fixtures/fake-codex-app-server.py")});
+    try std.testing.expectEqual(@as(c_int, 0), setenv("BRODER_CODEX_PATH", send(fake, "UTF8String", [*:0]const u8, .{}), 1));
+    defer _ = unsetenv("BRODER_CODEX_PATH");
+    // Nothing below may reach a real Codex install and the developer's account.
+    try std.testing.expectEqualStrings(o.text(fake), o.text(agent.locate(.codex)));
+    try std.testing.expect(agent.installed(.codex) and !agent.ready(.codex));
+    // The agent's process is kept for half an hour after its last use; here, for a moment.
+    try std.testing.expectEqual(@as(c_int, 0), setenv("BRODER_AGENT_IDLE", "0.2", 1));
+    defer _ = unsetenv("BRODER_AGENT_IDLE");
+    agent.start(database.?, send(profile, "path", Id, .{}));
+    defer agent.stop();
+    try std.testing.expect(agent.ready(.codex));
+    try std.testing.expectEqual(@as(usize, 0), agent.processes());
+
+    const w = try makeWindow(null, null);
+    const question = "why is the sky blue";
+    // Searches use the search engine until an agent is chosen, and always in private windows.
+    ui.native.textField(w.input).setText(question);
+    try w.search();
+    try std.testing.expectEqualStrings("Search for “why is the sky blue”", o.text(w.results.items[0].title));
+    try database.?.setSetting("search.provider", "codex");
+    const private = try makeWindowMode(null, null, true, .private, null);
+    ui.native.textField(private.input).setText(question);
+    try private.search();
+    try std.testing.expectEqualStrings("Search for “why is the sky blue”", o.text(private.results.items[0].title));
+    // A command that matches comes first, with the question below it: nothing is started for that.
+    ui.native.textField(w.input).setText("settings");
+    try w.search();
+    try std.testing.expect(!eqText(w.results.items[0].action, "ask"));
+    var offered = false;
+    for (w.results.items) |row| offered = offered or eqText(row.action, "ask");
+    try std.testing.expect(offered);
+    for (0..40) |_| pump();
+    try std.testing.expectEqual(@as(usize, 0), agent.processes());
+    ui.native.textField(w.input).setText(question);
+    try w.search();
+    try std.testing.expectEqualStrings("Ask “why is the sky blue”", o.text(w.results.items[0].title));
+    try std.testing.expectEqualStrings("Codex", o.text(w.results.items[0].subtitle));
+    try std.testing.expectEqualStrings("Ask Agent", w.palette_actions.?.primary_label.text());
+    try std.testing.expect(!send(ui.native.id(w.palette_actions.?.background), "isHidden", bool, .{}));
+    // With the question first, the agent starts while it is still being typed.
+    const warm_deadline = model.now() + 10;
+    while (agent.processes() == 0 and model.now() < warm_deadline) pump();
+    try std.testing.expectEqual(@as(usize, 1), agent.processes());
+    // Addresses still navigate; only what would have been searched is asked.
+    ui.native.textField(w.input).setText("example.com");
+    try w.search();
+    try std.testing.expectEqualStrings("Go to example.com", o.text(w.results.items[0].title));
+    ui.native.textField(w.input).setText(question);
+    try w.search();
+
+    try w.activateResult(0);
+    const tab = w.selected().?;
+    try std.testing.expect(agent.owns(a.url(o.text(tab.url))));
+    try std.testing.expect(std.mem.indexOf(u8, o.text(tab.url), "/codex/threads/") != null);
+    const minted = o.retain(tab.url);
+    defer o.release(minted);
+    const settled = "!document.getElementById('send').classList.contains('stop') && document.getElementById('thread').getAttribute('aria-busy') === 'false'";
+    var buffer: [1024]u8 = undefined;
+    errdefer if (testJavaScript(tab.web, "`${location.href} ${document.readyState} ${document.title}\n${document.body?.innerText}`")) |page| {
+        std.debug.print("agent chat page: {s}\n", .{o.text(page)});
+        o.release(page);
+    } else |_| {};
+    // The answer streams into the page as Markdown, after the agent's search.
+    try testWaitScript(tab.web, "document.querySelector('.user .bubble')?.textContent === 'why is the sky blue'");
+    try testWaitScript(tab.web, try std.fmt.bufPrint(&buffer, "{s} && document.querySelector('.assistant')?.textContent === 'Echo: why is the sky blue'", .{settled}));
+    try testWaitScript(tab.web, "document.querySelector('.assistant strong')?.textContent === 'Echo:' && document.querySelector('.activity .label').textContent === 'Searched the web' && document.title === 'why is the sky blue'");
+    // The selected chat tab shows its question, not its loopback address.
+    const titled = model.now() + 5;
+    while (!std.mem.eql(u8, tab.cell.?.contents.title.text(), "why is the sky blue") and model.now() < titled) pump();
+    try std.testing.expectEqualStrings("why is the sky blue", tab.cell.?.contents.title.text());
+    // The picker shows ChatGPT's Instant; its slider picks the effort for later turns.
+    try testWaitScript(tab.web, "!document.getElementById('model').hidden && document.getElementById('model').innerText.replace(/\\s+/g, ' ').trim() === 'GPT-6 Sol Low'");
+    o.release(try testJavaScript(tab.web, "document.getElementById('model').click(); true"));
+    try testWaitScript(tab.web, "document.getElementById('models').matches(':popover-open') && document.getElementById('model-select').options.length === 3 && document.getElementById('model-select').value === 'gpt-6-sol' && document.getElementById('effort').max === '3'");
+    o.release(try testJavaScript(tab.web, "const range = document.getElementById('effort'); range.value = '1'; range.dispatchEvent(new Event('input')); range.dispatchEvent(new Event('change')); true"));
+    // While the picker is open only its own labels show the choice: the button just says "Effort".
+    try testWaitScript(tab.web, "document.getElementById('effort-value').value === 'Medium' && document.getElementById('model').innerText.replace(/\\s+/g, ' ').trim() === 'Effort'");
+    try testWaitScript(tab.web, "(pick => pick.lastElementChild.id === 'effort-value' && pick.querySelectorAll('svg').length === 1 && pick.querySelector('select + svg') !== null && pick.getBoundingClientRect().right - pick.lastElementChild.getBoundingClientRect().right < 1)(document.querySelector('.models .pick'))");
+    o.release(try testJavaScript(tab.web, "document.getElementById('models').hidePopover(); true"));
+    try testWaitScript(tab.web, "document.getElementById('model').innerText.replace(/\\s+/g, ' ').trim() === 'GPT-6 Sol Medium'");
+    // Chats are not browsing history.
+    try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM visits", &.{}));
+    try std.testing.expect(tab.visit == null);
+
+    // A follow-up typed into the page continues the same conversation. Its answer's
+    // image cannot load, so it becomes a link to the image.
+    o.release(try testJavaScript(tab.web, "const input = document.getElementById('input'); input.value = 'a picture at sunset'; input.dispatchEvent(new Event('input')); document.getElementById('composer').requestSubmit(); true"));
+    try testWaitScript(tab.web, try std.fmt.bufPrint(&buffer, "{s} && document.querySelectorAll('.user').length === 2 && [...document.querySelectorAll('.assistant')].at(-1).textContent === 'Echo: a picture at sunset Broken' && document.getElementById('input').value === ''", .{settled}));
+    try testWaitScript(tab.web, "(() => { const answer = [...document.querySelectorAll('.assistant')].at(-1); const link = answer.querySelector('a'); return !answer.querySelector('img, .image') && link?.textContent === 'Broken' && link.href === 'https://127.0.0.1:9/missing.png' && link.target === '_blank'; })()");
+    // Both answers came from one agent process. Left alone it stops, and the next message
+    // starts another, which resumes the conversation.
+    try std.testing.expectEqual(@as(usize, 1), agent.processes());
+    const idle_deadline = model.now() + 20;
+    while (agent.processes() > 0 and model.now() < idle_deadline) pump();
+    try std.testing.expectEqual(@as(usize, 0), agent.processes());
+    // A running answer can be stopped from the page.
+    o.release(try testJavaScript(tab.web, "input.value = 'a slow one'; input.dispatchEvent(new Event('input')); document.getElementById('composer').requestSubmit(); true"));
+    try testWaitScript(tab.web, "document.getElementById('send').classList.contains('stop') && [...document.querySelectorAll('.assistant')].at(-1).textContent.includes('tick')");
+    o.release(try testJavaScript(tab.web, "document.getElementById('composer').requestSubmit(); true"));
+    try testWaitScript(tab.web, try std.fmt.bufPrint(&buffer, "{s} && document.querySelectorAll('.user').length === 3", .{settled}));
+
+    // Reloading shows the same conversation without asking again.
+    o.release(try testJavaScript(tab.web, "window.beforeReload = true"));
+    try perform(w, .reload);
+    try testWaitScript(tab.web, try std.fmt.bufPrint(&buffer, "window.beforeReload === undefined && {s} && document.querySelectorAll('.user').length === 3 && document.querySelectorAll('.assistant').length === 3 && document.querySelector('.assistant strong')?.textContent === 'Echo:'", .{settled}));
+    // The page cannot mint chats or reach other routes, and other origins are refused.
+    o.release(try testJavaScript(tab.web, "window.probe = null; Promise.all(['/api/chats', '/api/chats/00000000-0000-4000-8000-000000000000/messages', '/server/main.js', '/ui/chat.js'].map(path => fetch(path, path.startsWith('/api/') ? {method: 'POST', body: '{}'} : {}).then(response => response.status, error => String(error)))).then(all => window.probe = all.join()); true"));
+    try testWaitScript(tab.web, "window.probe !== null");
+    const probe = try testJavaScript(tab.web, "window.probe");
+    defer o.release(probe);
+    try std.testing.expectEqualStrings("404,404,404,200", o.text(probe));
+
+    // The chat's address is by now its saved thread, which a restarted server reads back.
+    try std.testing.expect(!eq(tab.url, minted) and agent.owns(a.url(o.text(tab.url))));
+    const address = o.retain(tab.url);
+    defer o.release(address);
+    agent.stop();
+    agent.start(database.?, send(profile, "path", Id, .{}));
+    try std.testing.expect(agent.owns(a.url(o.text(address))));
+    o.release(try testJavaScript(tab.web, "window.beforeReload = true"));
+    try perform(w, .reload);
+    try testWaitScript(tab.web, try std.fmt.bufPrint(&buffer, "window.beforeReload === undefined && {s} && document.querySelectorAll('.user').length === 3 && document.querySelectorAll('.assistant').length === 3 && document.querySelector('.user .bubble').textContent === 'why is the sky blue' && document.getElementById('notice').hidden && !document.getElementById('input').disabled", .{settled}));
+    try std.testing.expectEqualStrings(o.text(address), o.text(tab.url));
+    // The conversation continues where it left off.
+    o.release(try testJavaScript(tab.web, "input.value = 'after a restart'; input.dispatchEvent(new Event('input')); document.getElementById('composer').requestSubmit(); true"));
+    try testWaitScript(tab.web, try std.fmt.bufPrint(&buffer, "{s} && document.querySelectorAll('.user').length === 4 && [...document.querySelectorAll('.assistant')].at(-1).textContent === 'Echo: after a restart'", .{settled}));
+
+    // A second question opens its own chat, in a background tab with ⌘↵.
+    try perform(w, .palette);
+    ui.native.textField(w.input).setText("another question");
+    try w.search();
+    try w.activateResult(command);
+    try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+    const other = w.tabs.items[1];
+    try std.testing.expect(other != tab and agent.owns(a.url(o.text(other.url))) and !eq(other.url, address));
+    try testWaitScript(other.web, try std.fmt.bufPrint(&buffer, "{s} && document.querySelector('.assistant')?.textContent === 'Echo: another question'", .{settled}));
+    // An address that names no saved conversation says so: the first one did not outlive the restart.
+    send(other.web, "loadRequest:", void, .{send(o.cls("NSURLRequest"), "requestWithURL:", Id, .{a.url(o.text(minted))})});
+    try testWaitScript(other.web, "document.getElementById('notice')?.textContent === 'This conversation has ended.' && document.getElementById('input').disabled && document.querySelectorAll('.user').length === 0");
+    try std.testing.expect(broder_test_desktop_isolated());
+
+    // -Dsnapshot=<path> saves the palette row and the chat page, light and dark.
+    if (getenv("BRODER_SNAPSHOT")) |path| {
+        send(w.native, "setContentSize:", void, .{o.Size{ .width = 1180, .height = 800 }});
+        w.layout();
+        try perform(w, .palette);
+        ui.native.textField(w.input).setText("how do I read a file in zig (showcase)");
+        try w.search();
+        try snapshot(w, try std.fmt.bufPrint(&buffer, "{s}.agent-palette.png", .{std.mem.span(path)}));
+        try w.activateResult(0);
+        try testWaitScript(tab.web, try std.fmt.bufPrint(&buffer, "{s} && document.querySelector('.assistant table') !== null", .{settled}));
+        // A hidden window draws no frames, so entry transitions would never finish.
+        o.release(try testJavaScript(tab.web, "document.styleSheets[0].insertRule('* { transition: none !important; }', document.styleSheets[0].cssRules.length); true"));
+        for ([_][2][]const u8{ .{ "NSAppearanceNameAqua", "light" }, .{ "NSAppearanceNameDarkAqua", "dark" } }) |look_| {
+            send(w.native, "setAppearance:", void, .{send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str(look_[0])})});
+            try testWaitScript(tab.web, if (std.mem.eql(u8, look_[1], "dark")) "matchMedia('(prefers-color-scheme: dark)').matches" else "!matchMedia('(prefers-color-scheme: dark)').matches");
+            for ([_][2][]const u8{ .{ "0", "top" }, .{ "end", "bottom" } }) |position| {
+                o.release(try testJavaScript(tab.web, try std.fmt.bufPrint(&buffer, "document.getElementById('scroller').scrollTop = {s}; true", .{if (std.mem.eql(u8, position[1], "top")) "0" else "document.getElementById('scroller').scrollHeight"})));
+                for (0..20) |_| pump();
+                try std.testing.expect(broder_test_web_png(tab.web, str(try std.fmt.bufPrint(&buffer, "{s}.agent-chat-{s}-{s}.png", .{ std.mem.span(path), look_[1], position[1] }))));
+            }
+        }
+        // The model picker, open.
+        o.release(try testJavaScript(tab.web, "document.getElementById('model').click(); true"));
+        try testWaitScript(tab.web, "document.getElementById('models').matches(':popover-open')");
+        for (0..20) |_| pump();
+        try std.testing.expect(broder_test_web_png(tab.web, str(try std.fmt.bufPrint(&buffer, "{s}.agent-chat-picker.png", .{std.mem.span(path)}))));
+        o.release(try testJavaScript(tab.web, "document.getElementById('models').hidePopover(); true"));
+        // Mid-answer: the stop button, the streaming dot and work in progress.
+        o.release(try testJavaScript(tab.web, "document.getElementById('input').value = 'a slow one'; document.getElementById('input').dispatchEvent(new Event('input')); document.getElementById('composer').requestSubmit(); true"));
+        try testWaitScript(tab.web, "document.getElementById('send').classList.contains('stop') && [...document.querySelectorAll('.assistant')].at(-1).textContent.includes('tick tick')");
+        try std.testing.expect(broder_test_web_png(tab.web, str(try std.fmt.bufPrint(&buffer, "{s}.agent-chat-streaming.png", .{std.mem.span(path)}))));
+        o.release(try testJavaScript(tab.web, "document.getElementById('composer').requestSubmit(); true"));
+        try testWaitScript(tab.web, settled);
+    }
+}
+extern "c" fn broder_test_web_png(Id, Id) bool;
+// Opt-in with -Dagent-live=true: the same path against the installed Codex CLI,
+// using the developer's own login and quota. Never part of a normal run.
+test "agent search live asks the installed agent a real question" {
+    if (getenv("BRODER_AGENT_LIVE") == null) return;
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const profile = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ profile, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(files, "removeItemAtURL:error:", bool, .{ profile, @as(Id, null) });
+    agent.start(database.?, send(profile, "path", Id, .{}));
+    defer agent.stop();
+    try std.testing.expect(agent.ready(.codex));
+    try database.?.setSetting("search.provider", "codex");
+    const w = try makeWindow(null, null);
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 1180, .height = 800 }});
+    w.layout();
+    ui.native.textField(w.input).setText("What is the capital of France? Answer in one short sentence.");
+    try w.search();
+    try std.testing.expectEqualStrings("Codex", o.text(w.results.items[0].subtitle));
+    try w.activateResult(0);
+    const tab = w.selected().?;
+    const deadline = model.now() + 120;
+    var finished = false;
+    while (!finished and model.now() < deadline) {
+        const state = testJavaScript(tab.web, "document.getElementById('thread').getAttribute('aria-busy') === 'false' && document.querySelectorAll('.assistant, .error').length > 0") catch null;
+        defer o.release(state);
+        finished = state != null and send(state, "boolValue", bool, .{});
+        pump();
+    }
+    const transcript = try testJavaScript(tab.web, "[...document.querySelectorAll('.row:not(.pending)')].filter(row => !row.hidden).map(row => `${row.classList[1]}: ${row.textContent.trim()}`).join('\\n')");
+    defer o.release(transcript);
+    std.debug.print("AGENT_LIVE transcript\n{s}\n", .{o.text(transcript)});
+    try std.testing.expect(finished);
+    try testWaitScript(tab.web, "document.querySelector('.error') === null && /Paris/.test([...document.querySelectorAll('.assistant')].at(-1).textContent)");
+    if (getenv("BRODER_SNAPSHOT")) |path| {
+        var buffer: [1024]u8 = undefined;
+        o.release(try testJavaScript(tab.web, "document.styleSheets[0].insertRule('* { transition: none !important; }', document.styleSheets[0].cssRules.length); true"));
+        for (0..20) |_| pump();
+        try std.testing.expect(broder_test_web_png(tab.web, str(try std.fmt.bufPrint(&buffer, "{s}.agent-live.png", .{std.mem.span(path)}))));
+    }
 }
 test "vertical tabs header shares the selected tab menu and palette switches both orientations" {
     const pool = o.pool();

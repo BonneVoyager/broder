@@ -526,6 +526,21 @@ NSRect broder_test_caret_rect(void *fieldValue) {
     return result;
 }
 
+// Saves what the web view renders, which a window snapshot cannot see.
+bool broder_test_web_png(void *webValue, void *path) {
+    __block BOOL done = NO;
+    __block BOOL saved = NO;
+    [(__bridge WKWebView *)webValue takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image, NSError *error) {
+        NSBitmapImageRep *rep = image ? [NSBitmapImageRep imageRepWithData:image.TIFFRepresentation] : nil;
+        saved = [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:(__bridge NSString *)path atomically:YES];
+        done = YES;
+    }];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+    while (!done && deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    return saved;
+}
+
 // Measure the rendered marker, independently of WebKit's viewport geometry APIs.
 double broder_test_web_anchor_distance(void *webValue, double x, double y) {
     WKWebView *web = (__bridge WKWebView *)webValue;

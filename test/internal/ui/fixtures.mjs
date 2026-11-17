@@ -10,6 +10,7 @@ export function settingsFixture() {
       'links.sites': { 'https://example.com': { magnet: { app: 'Transmission', default: true }, zoommtg: { app: '', default: false } } },
       'adblock.enabled': true,
       'display.highRefreshRate': false,
+      'search.provider': 'duckduckgo',
       'appearance.glass': 'regular',
       'appearance.frost': 1,
       'appearance.tint': null,
@@ -28,6 +29,7 @@ export function settingsFixture() {
       defaultBrowser: { isDefault: false, pending: false, error: '' },
       passkeysAvailable: true,
       adblock: { installed: true, updating: false, status: '', summary: 'EasyList installed · 72,419 rules' },
+      agents: [{ id: 'codex', name: 'Codex', available: true }],
     },
   };
 }

@@ -35,6 +35,7 @@ The shared client exports `settings.get()` and `settings.patch({...})`.
     "links.sites": {"https://example.com": {"magnet": {"app": "Transmission", "default": true}}},
     "adblock.enabled": false,
     "display.highRefreshRate": false,
+    "search.provider": "duckduckgo",
     "appearance.glass": "regular",
     "appearance.frost": 1,
     "appearance.tint": null,
@@ -52,10 +53,14 @@ The shared client exports `settings.get()` and `settings.patch({...})`.
     "private": false,
     "defaultBrowser": {"isDefault": false, "pending": false, "error": ""},
     "passkeysAvailable": true,
-    "adblock": {"installed": false, "updating": false, "status": "", "summary": ""}
+    "adblock": {"installed": false, "updating": false, "status": "", "summary": ""},
+    "agents": [{"id": "codex", "name": "Codex", "available": true}]
   }
 }
 ```
+
+`status.agents` lists every agent Broder can launch; `available` is true when
+its executable is installed on this Mac.
 
 `settings.patch` is the only settings-write method. Its params are the patch
 object itself; omitted keys remain unchanged. For example:
@@ -77,6 +82,7 @@ await settings.patch({
 | `links.sites` | Object of origins to maps of URL schemes; a scheme's `null` stops that site opening those links without asking, an origin's `null` removes all its schemes. Any other value is rejected: sites are allowed only from the app prompt |
 | `adblock.enabled` | Boolean; `null` resets to false; enabling requires an installed filter |
 | `display.highRefreshRate` | Boolean; `null` resets to false; true lets pages render at the display's full refresh rate (e.g. 120 fps) instead of ~60 fps, for web views created afterwards |
+| `search.provider` | `"duckduckgo"` or an agent id from `status.agents`; `null` resets to `"duckduckgo"`. An agent that is not installed is accepted, and searches use the search engine until it is. See [agent search](agent-search.md) |
 | `appearance.glass` | `"regular"`, `"clear"` or `"none"` window glass; `null` resets to `"regular"` |
 | `appearance.frost`, `appearance.tintStrength`, `appearance.grain`, `appearance.frameShadow` | Number from 0 through 1, stored to two decimals; `null` resets (frost 1, tint strength 0.4, grain 0, shadow 0) |
 | `appearance.tint`, `appearance.tintSecondary` | `"#rrggbb"` color (stored lowercase) or `null` for no tint / a solid tint without gradient |
@@ -105,7 +111,7 @@ invalidation events occur only after commit. An empty patch succeeds without
 invalidating pages. Successful patches return `{}`. Forms retain focus and scroll.
 
 Profile values use the native caller's session. `adblock.enabled`,
-`display.highRefreshRate` and every `appearance.*` key are application-wide;
+`display.highRefreshRate`, `search.provider` and every `appearance.*` key are application-wide;
 appearance changes restyle all open windows immediately. In private browsing, a patch
 mixing these global keys with profile keys is rejected
 with `MixedScopes` before writes; send separate patches for the separate scopes.

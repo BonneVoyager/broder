@@ -137,6 +137,7 @@ pub const Footer = struct {
         switch_tab,
         run_command,
         search_web,
+        ask_agent,
         open_new_tab,
         fn title(self: Action) []const u8 {
             return switch (self) {
@@ -144,6 +145,7 @@ pub const Footer = struct {
                 .switch_tab => "Switch to Tab",
                 .run_command => "Run Command",
                 .search_web => "Search Web",
+                .ask_agent => "Ask Agent",
                 .open_new_tab => "Open New Tab",
             };
         }

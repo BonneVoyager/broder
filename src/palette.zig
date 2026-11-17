@@ -6,7 +6,7 @@ const n = @import("ui_native.zig");
 const chrome = @import("palette_chrome.zig");
 // SQL returns at most 14 matches, plus the synthesized navigation/search suggestion.
 pub const capacity = 15;
-pub const Section = enum { tabs, navigation, web, history, commands };
+pub const Section = enum { tabs, navigation, web, history, commands, agent };
 pub const Entry = struct { title: []const u8, subtitle: []const u8, symbol: []const u8, section: Section, tall: bool };
 const Row = struct {
     button: ui.Button,
@@ -72,7 +72,7 @@ const Heading = struct { label: ui.Label, frame: ?o.Rect = null, visible: bool =
 pub const Rows = struct {
     document: ui.View,
     rows: [capacity]Row,
-    headings: [5]Heading,
+    headings: [6]Heading,
     count: usize = 0,
     selected: ?usize = null,
     document_size: o.Size = .{},
@@ -94,7 +94,7 @@ pub const Rows = struct {
             chrome.secondaryImage(row.icon);
             row.enter.view().setHidden(true);
         }
-        for (&self.headings, [_][]const u8{ "Open Tabs", "Navigation", "Search Web", "History", "Commands" }) |*heading, title| {
+        for (&self.headings, [_][]const u8{ "Open Tabs", "Navigation", "Search Web", "History", "Commands", "Ask Agent" }) |*heading, title| {
             heading.* = .{ .label = ui.label(document, .{ .text = title, .font_size = 11, .weight = .medium, .color = .secondary }) };
             chrome.secondary(heading.label);
             heading.label.view().setHidden(true);
@@ -108,7 +108,7 @@ pub const Rows = struct {
         std.debug.assert(entries.len <= capacity);
         var y: f64 = 12;
         var previous: ?Section = null;
-        var used: [5]bool = @splat(false);
+        var used: [6]bool = @splat(false);
         for (entries, 0..) |entry, i| {
             if (previous != entry.section) {
                 if (i != 0) y += 12;

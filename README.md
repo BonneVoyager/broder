@@ -112,6 +112,43 @@ small native request/reply bridge. Websites cannot use that bridge or open a
 privileged internal page. Bundled scripts render stored titles and addresses as
 text; no frontend framework or remote assets are required.
 
+## Agent search
+
+Broder can answer searches with a local agent instead of a search engine. When
+the [Codex CLI](https://developers.openai.com/codex/) is installed, **Settings →
+Search → Answer searches with** offers **Codex (agent)**. With it chosen, text
+that would have been searched — ambiguous input, or anything after `? ` — shows
+an **Ask Agent** row in the palette, and Enter opens a chat tab that streams
+the agent's answer. `⌘↵` opens the chat in a background tab. Addresses still
+navigate, and private windows keep the search engine, because an agent answers
+under your own account.
+
+The chat tab renders Markdown answers as they arrive, shows the agent's web
+searches and reasoning summaries, takes follow-up questions, and can stop a
+running answer (the send button, or Escape). Reloading the tab shows the same
+conversation without asking again. Codex saves each conversation as one of its
+own threads, so a chat tab restored after Broder restarts shows its conversation
+and continues it, and the conversation is also listed in Codex itself. Chats
+are not added to browsing history.
+
+The agent logic is JavaScript running in its own WebKit realm with no network
+or file access. Zig's `std.http` exposes it to chat tabs on a loopback port and
+relays requests through WebKit message handlers; the realm talks to
+`codex app-server` through the same bridge. Codex runs read-only, with
+approvals off, in an empty directory inside the profile. The server starts only
+once an agent is chosen. Codex itself is one `codex app-server` process shared
+by every chat: it starts while you type a question, once **Ask** is the first
+candidate in the palette, or when a chat tab opens, and stops after half an
+hour without use. See [agent search](docs/agent-search.md) for the
+architecture, the bridge protocol, what the port exposes and how to add another
+agent. Set `BRODER_CODEX_PATH` to use a specific `codex` executable.
+
+This is a proof of concept. Answers come from ChatGPT's Instant model (GPT-6
+Sol at low reasoning effort) until you pick another model or effort from the
+picker beside the chat's input. Broder leaves out your plugins, MCP servers
+and the other tools an answer does not need. File and image attachments are
+not supported.
+
 ## Extensions
 
 Browse the Chrome Web Store in a regular tab, open an extension listing, then
@@ -436,6 +473,7 @@ zig build test-ui                      # frontend behavior with mocked native re
 zig build test-services -Doptimize=debug
 zig build test-internal -Doptimize=debug
 zig build test-extensions               # package, production runtime and exploratory checks
+zig build test-agent -Doptimize=debug   # agent server, HTTP bridge and chat tab
 zig build test -Doptimize=safe --summary all
 zig build test -Doptimize=debug -Dtest-filter=FIDO --summary all
 zig build test -Doptimize=fast -Dstrip=true --summary all

@@ -46,12 +46,14 @@ pub fn build(b: *std.Build) void {
         }
     }
     run_tests.addFileInput(b.path("test/fixtures/browser-server.py"));
+    run_tests.addFileInput(b.path("test/fixtures/fake-codex-app-server.py"));
     run_tests.addFileInput(b.path("test/fixtures/playback.mp4"));
     if (b.option(bool, "visible-tests", "Show test windows on the desktop (default: hidden)") orelse false) {
         run_tests.setEnvironmentVariable("BRODER_VISIBLE_TESTS", "1");
         run_tests.has_side_effects = true;
     } else run_tests.removeEnvironmentVariable("BRODER_VISIBLE_TESTS");
-    if (b.option([]const u8, "snapshot", "Save a native test-window PNG")) |path| {
+    const snapshot = b.option([]const u8, "snapshot", "Save a native test-window PNG");
+    if (snapshot) |path| {
         run_tests.setEnvironmentVariable("BRODER_SNAPSHOT", path);
         run_tests.has_side_effects = true;
     }
@@ -73,6 +75,12 @@ pub fn build(b: *std.Build) void {
         run_tests.setEnvironmentVariable("BRODER_PALETTE_BENCHMARK", "1");
         run_tests.has_side_effects = true;
     }
+    // Off by default: it talks to the installed Codex CLI with the user's own login and quota.
+    const agent_live = b.option(bool, "agent-live", "Also ask the installed agent a real question (uses your Codex login)") orelse false;
+    if (agent_live) {
+        run_tests.setEnvironmentVariable("BRODER_AGENT_LIVE", "1");
+        run_tests.has_side_effects = true;
+    } else run_tests.removeEnvironmentVariable("BRODER_AGENT_LIVE");
     const test_step = b.step("test", "Run hidden native, UI API, and signed installer tests");
     test_step.dependOn(&run_tests.step);
     const api_checks = b.addSystemCommand(&.{ "python3", "test/test_ui_compile.py" });
@@ -87,6 +95,10 @@ pub fn build(b: *std.Build) void {
     ui_checks.setCwd(b.path("."));
     test_step.dependOn(&ui_checks.step);
     b.step("test-ui", "Run internal-page UI and bridge-client tests").dependOn(&ui_checks.step);
+    // The agent's modules have no package.json; Node detecting their module syntax is expected.
+    const agent_checks = b.addSystemCommand(&.{ "node", "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--test", "test/agent/test.mjs" });
+    agent_checks.setCwd(b.path("."));
+    test_step.dependOn(&agent_checks.step);
     const extension_checks = b.addSystemCommand(&.{ "python3", "test/extensions/run.py" });
     extension_checks.setCwd(b.path("."));
     const extension_step = b.step("test-extensions", "Run WebExtension package, runtime, and compatibility checks");
@@ -100,6 +112,7 @@ pub fn build(b: *std.Build) void {
     const lanes = .{
         .{ "test-services", "Run internal page service and route tests", &.{ "internal history", "settings mutations", "internal routes", "extension requests" } },
         .{ "test-internal", "Run actual WebKit internal page integration tests", &.{ "internal host", "internal pages" } },
+        .{ "test-agent", "Run agent server, HTTP bridge and chat tab tests", &.{"agent"} },
     };
     inline for (lanes) |lane| {
         const selected = b.addTest(.{ .root_module = nativeModule(b, target, optimize, sdk, "src/tests.zig"), .filters = lane[2] });
@@ -112,7 +125,17 @@ pub fn build(b: *std.Build) void {
         run_selected.setCwd(b.path("."));
         run_selected.removeEnvironmentVariable("BRODER_VISIBLE_TESTS");
         run_selected.removeEnvironmentVariable("BRODER_UPDATE_TAB_SNAPSHOTS");
-        b.step(lane[0], lane[1]).dependOn(&run_selected.step);
+        if (snapshot) |path| {
+            run_selected.setEnvironmentVariable("BRODER_SNAPSHOT", path);
+            run_selected.has_side_effects = true;
+        } else run_selected.removeEnvironmentVariable("BRODER_SNAPSHOT");
+        if (agent_live) {
+            run_selected.setEnvironmentVariable("BRODER_AGENT_LIVE", "1");
+            run_selected.has_side_effects = true;
+        } else run_selected.removeEnvironmentVariable("BRODER_AGENT_LIVE");
+        const lane_step = b.step(lane[0], lane[1]);
+        lane_step.dependOn(&run_selected.step);
+        if (comptime std.mem.eql(u8, lane[0], "test-agent")) lane_step.dependOn(&agent_checks.step);
     }
     addUpdateTlds(b);
     // Without requesting an emitted binary, this checks semantics without LLVM code generation.
@@ -150,6 +173,8 @@ fn nativeModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     m.linkSystemLibrary("objc", .{});
     m.linkSystemLibrary("sqlite3", .{});
     m.addAnonymousImport("internal_assets", .{ .root_source_file = b.path("resources/internal/assets.zig") });
+    m.addAnonymousImport("agent_assets", .{ .root_source_file = b.path("resources/agent/assets.zig") });
+    m.addCSourceFile(.{ .file = b.path("src/agent_native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/extensions_runtime.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/extension_diagnostics.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/extension_package.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
@@ -215,6 +240,9 @@ fn addBundle(b: *std.Build, app: *std.Build.Step.Compile) Bundle {
     _ = files.addCopyFile(b.path("src/unicode/LICENSE.txt"), "Contents/Resources/Unicode-LICENSE.txt");
     for ([_][]const u8{ "settings/index.html", "settings/page.js", "history/index.html", "history/page.js", "extensions/index.html", "extensions/page.js", "shared/client.js", "shared/style.css" }) |asset| {
         _ = files.addCopyFile(b.path(b.fmt("resources/internal/{s}", .{asset})), b.fmt("Contents/Resources/internal/{s}", .{asset}));
+    }
+    for ([_][]const u8{ "server/index.html", "server/main.js", "server/server.js", "server/http.js", "server/router.js", "server/chats.js", "server/processes.js", "server/jsonrpc.js", "server/harness/index.js", "server/harness/codex.js", "ui/index.html", "ui/chat.css", "ui/chat.js", "ui/api.js", "ui/markdown.js", "ui/icon.svg" }) |asset| {
+        _ = files.addCopyFile(b.path(b.fmt("resources/agent/{s}", .{asset})), b.fmt("Contents/Resources/agent/{s}", .{asset}));
     }
     _ = files.add("Contents/PkgInfo", "APPL????");
 

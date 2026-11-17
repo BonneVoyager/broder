@@ -1,5 +1,30 @@
 # Testing without desktop interruptions
 
+`zig build test-agent -Doptimize=debug` covers agent search. Node runs the
+production agent server and chat-page modules (`test/agent/test.mjs`) against
+`test/fixtures/fake-codex-app-server.py`, a stand-in for `codex app-server`,
+through the same serialized messages the native bridge uses. The native tests
+cover the loopback HTTP front door (assets, streaming, connection reuse, and
+refused hosts, origins and methods) and one end-to-end run in hidden windows:
+the palette offers **Ask Agent** once Codex is chosen, a private window keeps
+searching, the chat tab streams a Markdown answer, takes a follow-up, stops a
+running answer, survives a reload without asking again and cannot reach other
+routes. The agent's process starts once the question is the palette's first
+candidate, and not while a command is. One agent process serves the chats, stops when left idle and is
+replaced by one that resumes the conversation; after the server restarts on the
+same port the tab reads its conversation back and continues it, and an address
+without a saved conversation reports that it has ended. Add `-Dsnapshot=/tmp/agent.png` to save the palette row and the chat page
+in light and dark. Hidden windows draw no frames, so check entry animations,
+the streaming indicator and scroll following in a visible window.
+
+`-Dagent-live=true` adds a run against the installed Codex CLI, and
+`node test/agent/live.mjs "question"` does the same without the app: it asks,
+restarts the server, reopens the conversation from Codex's storage and asks a
+follow-up, printing how long each answer took to start. Both use your own Codex
+login and quota, and leave a thread in your Codex history, so neither is part
+of a normal test run. `BRODER_AGENT_DEBUG=1` logs the same timings from the
+app.
+
 `zig build test -Doptimize=debug -Dtest-filter='page controls relinquish'`
 checks that select and datalist controls relinquish DOM focus when switching
 tabs or opening the command palette, without changing their values or replacing
