@@ -141,7 +141,12 @@ pub fn build(b: *std.Build) void {
     // Without requesting an emitted binary, this checks semantics without LLVM code generation.
     const check = b.addExecutable(.{ .name = "broder-check", .root_module = app.root_module });
     check.use_llvm = llvm;
-    b.step("check", "Check the application without generating a binary").dependOn(&check.step);
+    const check_step = b.step("check", "Check the application and its tests without generating a binary");
+    check_step.dependOn(&check.step);
+    // A filtered test run never analyses the tests it skips; this analyses all of them.
+    const check_tests = b.addTest(.{ .name = "broder-check-tests", .root_module = tests.root_module });
+    check_tests.use_llvm = llvm;
+    check_step.dependOn(&check_tests.step);
 }
 
 fn optimizeOption(b: *std.Build) std.builtin.Optimize {

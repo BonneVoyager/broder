@@ -20,7 +20,7 @@ zig build                              # same as install (default step)
 zig build install -Dstrip=true          # production build without debug information
 zig build bundle                       # build cached signed app; do not install
 zig build exe                          # just zig-out/bin/broder
-zig build check                        # semantic checks without code generation
+zig build check                        # semantic checks of the app and tests, without code generation
 zig build run                          # install and open Broder.app
 zig build test --summary all            # hidden native, frontend, package/runtime tests
 ```
