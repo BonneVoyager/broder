@@ -25,7 +25,7 @@ const settings_commands = @import("settings_commands.zig");
 const history_service = @import("history_service.zig");
 const extensions_bridge = @import("extensions_bridge.zig");
 const j = @import("internal_json.zig");
-pub var icon_cache = favicons.Cache{ .changed = iconsChanged };
+pub var icon_cache = favicons.Cache{ .changed = navigation.iconsChanged };
 const a = @import("address.zig");
 const omnibox = @import("omnibox/input.zig");
 const model = @import("store.zig");
@@ -38,6 +38,7 @@ const observations = @import("observations.zig");
 const web_inspector = @import("web_inspector.zig");
 const file_types = @import("file_types.zig");
 const passkeys = @import("passkeys.zig");
+const navigation = @import("navigation.zig");
 const menus = @import("menus.zig");
 pub var blocker: ?adblock.Blocker = null;
 pub var download_manager: ?downloads.Manager = null;
@@ -51,7 +52,6 @@ extern "c" fn broder_extensions_toolbar(Id, Id) Id;
 extern "c" fn broder_extensions_toolbar_width(Id, Id) f64;
 extern "c" fn broder_extensions_sidebar(Id, Id) Id;
 extern "c" fn broder_extensions_sidebar_width(Id, Id) f64;
-extern "c" fn broder_extensions_allows_subframe(Id, Id, Id) bool;
 extern "c" fn broder_extensions_request(Id, Id, Id, Id, ExtensionReply) void;
 extern "c" fn broder_tab_drag_bind(Id, Id, Id, Id, Id) void;
 extern "c" fn broder_tab_drag_indicator(Id, f64, bool) void;
@@ -59,7 +59,7 @@ extern "c" fn broder_permission(Id, isize) void;
 extern "c" fn broder_web_zoom_event(Id, Id) void;
 pub extern "c" fn broder_web_zoom_cancel(Id) void;
 extern "c" fn broder_web_dismiss_transient_ui(Id) void;
-extern "c" fn broder_web_zoom_discard(Id) void;
+pub extern "c" fn broder_web_zoom_discard(Id) void;
 extern "c" fn broder_web_zoom_reset(Id) void;
 pub extern "c" fn broder_web_zoom_is_pinching(Id) bool;
 extern "c" fn broder_is_default_browser() bool;
@@ -70,7 +70,6 @@ const send = o.send;
 const str = o.string;
 const alloc = std.heap.c_allocator;
 pub extern "c" fn getenv([*:0]const u8) ?[*:0]const u8;
-extern "c" fn broder_policy(Id, isize) void;
 extern "c" fn broder_find(Id, Id, bool, ?*anyopaque, *const fn (?*anyopaque, bool) callconv(.c) void) void;
 pub extern "c" fn broder_evaluate(Id, Id, ?*anyopaque, *const fn (?*anyopaque, Id, Id) callconv(.c) void) void;
 extern "c" fn broder_block_copy(Id) Id;
@@ -190,11 +189,11 @@ pub const Tab = struct {
     /// tab-modal prompt, it is shown when the user selects the tab, unless the
     /// tab navigates first.
     pending_app_link: ?PendingAppLink = null,
-    fn clearBlockedPopup(self: *Tab) void {
+    pub fn clearBlockedPopup(self: *Tab) void {
         if (self.blocked_popup) |popup| popup.deinit();
         self.blocked_popup = null;
     }
-    fn clearPendingAppLink(self: *Tab) void {
+    pub fn clearPendingAppLink(self: *Tab) void {
         if (self.pending_app_link) |link| link.deinit();
         self.pending_app_link = null;
     }
@@ -235,7 +234,7 @@ pub const Tab = struct {
     }
     pub fn observe(self: *Tab) void {
         self.stopObserving();
-        self.observation = observations.broder_observe_web(self.web, null, webChanged);
+        self.observation = observations.broder_observe_web(self.web, null, navigation.webChanged);
     }
 };
 const Result = struct {
@@ -378,7 +377,7 @@ pub const Window = struct {
         std.debug.assert(!self.closed);
         return if (self.session) |session| &session.icons else &icon_cache;
     }
-    fn navigationIcon(self: *Window, tab: *Tab, url: Id) void {
+    pub fn navigationIcon(self: *Window, tab: *Tab, url: Id) void {
         const cached = self.iconCache().forPage(url);
         const previous_origin = a.origin(a.url(o.text(tab.url)));
         const same_origin = previous_origin != null and eq(previous_origin, a.origin(url));
@@ -393,7 +392,7 @@ pub const Window = struct {
         // Explicitly clear inherited controllers in private popup configurations.
         send(config, "setWebExtensionController:", void, .{if (self.mode == .regular and extension_manager != null) broder_extensions_controller(extension_manager) else @as(Id, null)});
     }
-    fn createWebView(self: *Window, tab: *Tab, config: Id) void {
+    pub fn createWebView(self: *Window, tab: *Tab, config: Id) void {
         std.debug.assert(tab.web == null and tab.kind == .web);
         self.configureWeb(config);
         tab.web = web_host.create(native_ui.bounds(self.content), config, delegate, self.mode == .private, userAgent());
@@ -434,7 +433,7 @@ pub const Window = struct {
         try model.setVisitSource(self.store.db, id, source_visit);
         return id;
     }
-    fn syncTabs(self: *Window) !void {
+    pub fn syncTabs(self: *Window) !void {
         const rows = try self.store.rows();
         defer rows.deinit();
         var updated: std.ArrayList(*Tab) = .empty;
@@ -1364,7 +1363,7 @@ pub const Window = struct {
         const accept = ui.native.id(self.ui_scope.button(v(panel), .{ .title = if (kind == .permission) "Allow" else "OK", .frame = o.rect(w - 112, h - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, dialogAccept), .key = "\r" }));
         _ = send(self.native, "makeFirstResponder:", bool, .{if (kind == .prompt) self.dialog_input else accept});
     }
-    fn showNotice(self: *Window, tab: *Tab, title: []const u8, message: []const u8) void {
+    pub fn showNotice(self: *Window, tab: *Tab, title: []const u8, message: []const u8) void {
         const surface = self.presentDialog(.{ .tab = tab, .block = null, .kind = .notice }, 170);
         const w = surface.width;
         _ = ui.label(v(surface.panel), .{ .text = title, .frame = o.rect(24, 24, w - 48, 26), .font_size = 20, .color = .primary });
@@ -1375,7 +1374,7 @@ pub const Window = struct {
     /// Chrome-style confirmation before a page opens another app. The user can
     /// pick among the apps that open the link, make that app the default, and
     /// let the requesting site open these links without asking again.
-    fn showAppLink(self: *Window, tab: *Tab, url: Id, scheme: []const u8, origin: Id, apps: Id) void {
+    pub fn showAppLink(self: *Window, tab: *Tab, url: Id, scheme: []const u8, origin: Id, apps: Id) void {
         const choices = send(apps, "count", usize, .{});
         const host = if (origin != null) send(a.url(o.text(origin)), "host", Id, .{}) else null;
         var h: f64 = 162;
@@ -1399,7 +1398,7 @@ pub const Window = struct {
         var make_default: ?ui.Checkbox = null;
         if (choices > 1) {
             _ = ui.label(v(panel), .{ .text = "Open with", .frame = o.rect(24, y + 5, 80, 18), .font_size = 13, .color = .primary });
-            picker = self.ui_scope.picker(v(panel), .{ .frame = o.rect(108, y, w - 132, 28), .accessibility_label = "Open with", .on_change = ui.onChange(ui.Picker, self, appLinkPicked) });
+            picker = self.ui_scope.picker(v(panel), .{ .frame = o.rect(108, y, w - 132, 28), .accessibility_label = "Open with", .on_change = ui.onChange(ui.Picker, self, navigation.appLinkPicked) });
             for (0..choices) |i| {
                 const choice = app_links.name(send(apps, "objectAtIndex:", Id, .{i}));
                 picker.?.add(if (i == 0) std.fmt.bufPrint(&buffer, "{s} (default)", .{o.text(choice)}) catch o.text(choice) else o.text(choice), @intCast(i));
@@ -1461,7 +1460,7 @@ pub const Window = struct {
         o.release(d.origin);
         broder_block_release(d.block);
     }
-    fn cancelFilePanel(self: *Window) void {
+    pub fn cancelFilePanel(self: *Window) void {
         if (self.file_panel) |panel| broder_open_panel_cancel(panel.session);
     }
 };
@@ -1486,7 +1485,7 @@ pub fn extensionVisible(tab: *Tab) bool {
     const scheme = o.text(send(a.url(text), "scheme", Id, .{}));
     return std.ascii.eqlIgnoreCase(scheme, "http") or std.ascii.eqlIgnoreCase(scheme, "https");
 }
-fn syncExtensions() void {
+pub fn syncExtensions() void {
     if (extension_manager == null) return;
     const window_snapshot = j.array();
     const key = send(application, "keyWindow", Id, .{});
@@ -1579,7 +1578,7 @@ fn pageForKind(kind: model.Kind) ?internal_pages.Page {
     };
 }
 /// Only committed changes are published, and profile changes never cross sessions.
-fn notifyInternal(page: internal_pages.Page, db: ?sql.Database) void {
+pub fn notifyInternal(page: internal_pages.Page, db: ?sql.Database) void {
     for (windows.items) |w| {
         if (w.closed) continue;
         if (db) |scope| if (w.store.db.handle != scope.handle) continue;
@@ -1786,7 +1785,7 @@ pub fn active() ?*Window {
     };
     return null;
 }
-fn webFullscreen(web: Id) bool {
+pub fn webFullscreen(web: Id) bool {
     return send(web, "fullscreenState", usize, .{}) != 0;
 }
 pub fn forWeb(web: Id) ?struct { window: *Window, tab: *Tab } {
@@ -1914,7 +1913,7 @@ pub fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: W
     var registered = false;
     const is_private = mode == .private;
     const session: ?*browser_session.Session = if (is_private)
-        (if (parent) |p| p.session.?.retain() else try browser_session.Session.create(delegate, downloadsChanged, downloadsProgressChanged, iconsChanged))
+        (if (parent) |p| p.session.?.retain() else try browser_session.Session.create(delegate, downloadsChanged, downloadsProgressChanged, navigation.iconsChanged))
     else
         null;
     errdefer if (!registered) {
@@ -2616,8 +2615,8 @@ pub fn openBlockedPopup(w: *Window, tab: *Tab) !void {
     const url = send(popup.request, "URL", Id, .{});
     // Never turn a script's blocked external-app launch into an implicit open.
     // Ordinary website requests retain their HTTP method, body and referrer.
-    if (!websiteURL(url)) return;
-    const web = try createRequestedWeb(w, tab, popup.configuration, url, popup.features);
+    if (!navigation.websiteURL(url)) return;
+    const web = try navigation.createRequestedWeb(w, tab, popup.configuration, url, popup.features);
     _ = send(web, "loadRequest:", Id, .{popup.request});
 }
 fn tabCloseCallback(w: *Window, sender: ui.Button) void {
@@ -2751,54 +2750,6 @@ pub fn textCommand(w: *Window, field: ui.TextField, key: ui.Command) bool {
     }
 }
 
-pub fn didStart(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
-    passkeys.cancel(web);
-    if (forWeb(web)) |found| {
-        found.tab.clearBlockedPopup();
-        found.window.updateTabMetadata(found.tab);
-        broder_web_zoom_discard(web);
-        if (found.window.file_panel) |panel| if (panel.tab == found.tab) found.window.cancelFilePanel();
-        if (found.window.dialog) |d| if (d.tab == found.tab) {
-            found.window.finishDialog(false);
-        };
-        found.tab.app_link_dismissed = false;
-        found.tab.clearPendingAppLink();
-        if (found.tab.cell) |*cell| cell.setLoading(send(web, "isLoading", bool, .{}));
-        found.tab.navigation_source = model.takeVisitSource(found.window.store.db, found.tab.id, found.tab.visit) catch |e| blk: {
-            report(e);
-            break :blk found.tab.visit;
-        };
-        o.release(found.tab.navigation);
-        found.tab.navigation = o.retain(navigation);
-        found.tab.navigation_pending = true;
-        found.tab.navigation_recorded = false;
-        found.tab.icon_generation += 1;
-        o.release(found.tab.icon_candidates);
-        found.tab.icon_candidates = null;
-    }
-}
-fn responsePolicy(_: Id, _: o.Sel, web: Id, response: Id, handler: Id) callconv(.c) void {
-    const can_show = send(response, "canShowMIMEType", bool, .{});
-    const url = send(send(response, "response", Id, .{}), "URL", Id, .{});
-    if (!can_show and send(url, "isFileURL", bool, .{})) {
-        // A dropped local document must not turn into a second downloaded copy.
-        broder_policy(handler, 0);
-        if (send(response, "isForMainFrame", bool, .{})) {
-            _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(
-                "<!doctype html><meta name=viewport content='width=device-width'><title>Cannot preview this file</title>" ++
-                    "<style>:root{color-scheme:light dark}body{font:16px system-ui;max-width:38em;margin:12vh auto;padding:24px}" ++
-                    "h1{font-size:24px}p{line-height:1.6}</style><h1>Cannot preview this file</h1>" ++
-                    "<p>This file format cannot be displayed in the browser. Open the original file in a compatible application.</p>",
-            ), url });
-        }
-        return;
-    }
-    const resource = send(response, "response", Id, .{});
-    const disposition = if (send(resource, "respondsToSelector:", bool, .{o.sel("valueForHTTPHeaderField:")})) o.text(send(resource, "valueForHTTPHeaderField:", Id, .{str("Content-Disposition")})) else "";
-    var parts = std.mem.splitScalar(u8, disposition, ';');
-    const attachment = std.ascii.eqlIgnoreCase(std.mem.trim(u8, parts.first(), " \t"), "attachment");
-    broder_policy(handler, if (can_show and !attachment) 1 else 2);
-}
 fn managerForDownload(download: Id) ?*downloads.Manager {
     for (windows.items) |w| {
         if (!w.closed) if (w.session) |session| if (session.download_manager.contains(download)) return &session.download_manager;
@@ -3022,238 +2973,6 @@ fn openProfile() !void {
     const path = profileDirectory();
     if (!send(send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{}), "openURL:", bool, .{send(o.cls("NSURL"), "fileURLWithPath:", Id, .{path})})) return error.NotAvailable;
 }
-fn commitVisit(w: *Window, tab: *Tab) !void {
-    const url = send(tab.web, "URL", Id, .{});
-    const title = send(tab.web, "title", Id, .{});
-    // An agent chat commits under a provisional address, which stops working when Broder quits.
-    const visit = if (agent.owns(url)) null else try model.recordVisit(w.store.db, url, o.text(title), model.now(), &.{}, tab.id, tab.navigation_source);
-    tab.visit = visit;
-    if (visit != null) notifyInternal(.history, w.store.db);
-    tab.navigation_pending = false;
-    tab.navigation_recorded = true;
-    reconcileActivity(.navigation, false);
-    try updateMetadata(w, tab);
-}
-fn didCommit(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
-    const found = forWeb(web) orelse return;
-    if (found.tab.navigation_recorded or navigation != found.tab.navigation) return;
-    commitVisit(found.window, found.tab) catch |e| report(e);
-}
-pub fn didFailNavigation(_: Id, _: o.Sel, web: Id, navigation: Id, failure: Id) callconv(.c) void {
-    const found = forWeb(web) orelse return;
-    if (navigation != found.tab.navigation) return;
-    if (found.tab.kind == .web and web_host.showFailure(web, failure)) return;
-    found.tab.navigation_pending = false;
-    found.tab.navigation_source = null;
-    updateMetadata(found.window, found.tab) catch |e| report(e);
-}
-// WebKit's native same-document callback distinguishes push/pop from replace.
-// No injected page scripts or URL-based guessing is needed.
-fn sameDocument(_: Id, _: o.Sel, web: Id, _: Id, kind: isize) callconv(.c) void {
-    const found = forWeb(web) orelse return;
-    const tab = found.tab;
-    const db = found.window.store.db;
-    // replaceState keeps this visit; the normal metadata transaction updates URL/title.
-    if (kind == 2) return; // _WKSameDocumentNavigationTypeSessionStateReplace
-    tab.navigation_source = model.takeVisitSource(db, tab.id, tab.visit) catch |e| {
-        report(e);
-        return;
-    };
-    commitVisit(found.window, tab) catch |e| report(e);
-}
-pub fn didFinish(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
-    const found = forWeb(web) orelse return;
-    const tab = found.tab;
-    const w = found.window;
-    if (navigation != tab.navigation) return;
-    if (!tab.navigation_recorded) commitVisit(w, tab) catch |e| report(e);
-    updateMetadata(w, tab) catch |e| report(e);
-    requestFavicon(tab);
-    w.updateTabMetadata(tab);
-}
-const IconLookup = struct { tab_id: Id, generation: u64 };
-pub fn requestFavicon(tab: *Tab) void {
-    tab.icon_generation += 1;
-    o.release(tab.icon_candidates);
-    tab.icon_candidates = null;
-    const context = alloc.create(IconLookup) catch return;
-    context.* = .{ .tab_id = o.retain(tab.id), .generation = tab.icon_generation };
-    broder_evaluate(tab.web, str("Array.from(document.querySelectorAll('link[rel~=\"icon\"],link[rel=\"apple-touch-icon\"]')).slice(0,4).map(link=>link.href)"), context, iconAddresses);
-}
-fn iconAddresses(raw: ?*anyopaque, result: Id, _: Id) callconv(.c) void {
-    const context: *IconLookup = @ptrCast(@alignCast(raw.?));
-    defer {
-        o.release(context.tab_id);
-        alloc.destroy(context);
-    }
-    for (windows.items) |w| {
-        if (w.closed) continue;
-        for (w.tabs.items) |tab| {
-            if (!eq(tab.id, context.tab_id) or tab.icon_generation != context.generation) continue;
-            const candidates = o.new("NSMutableArray");
-            if (send(result, "isKindOfClass:", bool, .{o.cls("NSArray")})) {
-                for (0..@min(4, send(result, "count", usize, .{}))) |i| {
-                    const item = send(result, "objectAtIndex:", Id, .{i});
-                    if (send(item, "isKindOfClass:", bool, .{o.cls("NSString")})) send(candidates, "addObject:", void, .{item});
-                }
-            }
-            if (a.origin(a.url(o.text(tab.url)))) |origin| {
-                const fallback = send(origin, "stringByAppendingString:", Id, .{str("/favicon.ico")});
-                if (!send(candidates, "containsObject:", bool, .{fallback})) send(candidates, "addObject:", void, .{fallback});
-            }
-            o.release(tab.icon_candidates);
-            tab.icon_candidates = candidates;
-            tab.icon_candidate = 0;
-            advanceIcon(w, tab);
-            return;
-        }
-    }
-}
-fn advanceIcon(w: *Window, tab: *Tab) void {
-    const count = send(tab.icon_candidates, "count", usize, .{});
-    while (tab.icon_candidate < count) {
-        const candidate = send(tab.icon_candidates, "objectAtIndex:", Id, .{tab.icon_candidate});
-        switch (w.iconCache().get(a.url(o.text(candidate)), model.now())) {
-            .pending => return,
-            .ready => |image| {
-                tab.icon_candidate += 1;
-                if (image != null) {
-                    o.release(tab.favicon);
-                    tab.favicon = o.retain(image);
-                    w.iconCache().rememberPage(a.url(o.text(tab.url)), a.url(o.text(candidate)));
-                    tab.icon_candidate = count;
-                    w.updateTabMetadata(tab);
-                    return;
-                }
-            },
-        }
-    }
-}
-fn iconsChanged() void {
-    for (windows.items) |w| {
-        if (w.closed) continue;
-        for (w.tabs.items) |tab| advanceIcon(w, tab);
-    }
-}
-pub fn updateMetadata(w: *Window, tab: *Tab) !void {
-    const url = send(tab.web, "URL", Id, .{});
-    const title = send(tab.web, "title", Id, .{});
-    if (url == null) return;
-    const text = str(a.absolute(url));
-    const url_changed = !eq(tab.url, text);
-    const was_empty = o.text(tab.url).len == 0;
-    const title_changed = o.text(title).len > 0 and !eq(tab.title, title);
-    if (!url_changed and !title_changed) return;
-    const next_title = if (title_changed) title else tab.title;
-    // URL KVO can arrive before didStart marks a new load pending. Only the
-    // committed document may update an existing visit during that interval.
-    const update_visit = !tab.navigation_pending and eq(url, send(tab.web, "_committedURL", Id, .{}));
-    // Commit tab and history together before updating the cached state. A failed
-    // write must remain eligible for the next callback, even if values repeat.
-    const db = w.store.db;
-    try db.exec("BEGIN IMMEDIATE");
-    errdefer db.exec("ROLLBACK") catch {};
-    try db.execute("UPDATE tabs SET url=?,title=? WHERE id=?", &.{ value(text), value(next_title), value(tab.id) });
-    if (update_visit) if (tab.visit) |id| {
-        try db.execute("UPDATE visits SET title=? WHERE id=? AND title IS NOT ?", &.{ value(next_title), .{ .integer = id }, value(next_title) });
-        if (url_changed) try db.execute("UPDATE visits SET url=? WHERE id=? AND url IS NOT ?", &.{ value(text), .{ .integer = id }, value(text) });
-    };
-    try db.exec("COMMIT");
-    if (update_visit and tab.visit != null) notifyInternal(.history, db);
-    if (url_changed) {
-        tab.icon_generation += 1;
-        o.release(tab.icon_candidates);
-        tab.icon_candidates = null;
-        w.navigationIcon(tab, url);
-    }
-    // A chat page that gives way to another page, even another chat, is over;
-    // one that renames itself to its thread is not, which the realm can tell.
-    if (url_changed) agent.left(o.text(tab.url), o.text(text));
-    o.release(tab.url);
-    tab.url = o.retain(text);
-    if (title_changed) {
-        o.release(tab.title);
-        tab.title = o.retain(title);
-    }
-    w.updateTabMetadata(tab);
-    // WebKit-created pages can begin navigating without going through load().
-    if (was_empty and url_changed) {
-        if (tab == w.selected()) {
-            if (w.palette_embedded) w.dismissPalette();
-            native_ui.remove(w.native_page);
-            w.native_page = null;
-            w.layout();
-        }
-        try w.attach();
-    }
-}
-fn webChanged(_: ?*anyopaque, web: Id, changes: c_uint) callconv(.c) void {
-    std.debug.assert(send(o.cls("NSThread"), "isMainThread", bool, .{}));
-    // Resolve ownership at delivery time: a live WebView can move to a child
-    // window, and a replaced/closed WebView must never update its old tab.
-    const found = forWeb(web) orelse return;
-    if (found.tab.kind == .web and changes & 1 != 0) {
-        updateMetadata(found.window, found.tab) catch |e| report(e);
-    }
-    // Audio-only notifications update the cell without writing visit metadata.
-    // Loading also changes on cancellation and failed provisional navigation.
-    if (changes & (1 | 4) != 0) found.window.updateTabMetadata(found.tab);
-    if (changes & 2 != 0 and !webFullscreen(web)) found.window.attach() catch |e| report(e);
-    if (found.tab.kind == .web) {
-        syncExtensions();
-        found.window.layout();
-    }
-}
-fn websiteURL(url: Id) bool {
-    const scheme = o.text(send(url, "scheme", Id, .{}));
-    inline for (.{ "https", "http", "file", "about", "data", "blob" }) |allowed| {
-        if (std.ascii.eqlIgnoreCase(scheme, allowed)) return true;
-    }
-    return false;
-}
-fn userInitiated(action: Id) bool {
-    return send(action, "respondsToSelector:", bool, .{o.sel("_isUserInitiated")}) and send(action, "_isUserInitiated", bool, .{});
-}
-fn openExternalNavigation(w: *Window, tab: *Tab, action: Id, url: Id) void {
-    const scheme_name = send(send(url, "scheme", Id, .{}), "lowercaseString", Id, .{});
-    const scheme = o.text(scheme_name);
-    if (tab.kind != .web or scheme.len == 0 or std.mem.eql(u8, scheme, "broder") or std.mem.eql(u8, scheme, "webkit-extension")) return;
-    const frame = send(action, "targetFrame", Id, .{});
-    const gesture = userInitiated(action);
-    // Download buttons often launch handlers such as magnet: through a hidden
-    // iframe. Only a user gesture lets a frame open an app, never an embedded ad.
-    if ((frame != null and !send(frame, "isMainFrame", bool, .{}) and !gesture) or send(action, "shouldPerformDownload", bool, .{})) return;
-    if (tab.app_link_dismissed and !gesture) return;
-    // A page cannot swap the link behind a prompt the user is about to answer.
-    if (w.dialog) |d| if (d.tab == tab) return;
-    const apps = app_links.handlers(url);
-    const source = send(action, "sourceFrame", Id, .{});
-    const origin = if (source != null) a.origin(policies.originURL(send(source, "securityOrigin", Id, .{}))) else null;
-    const remembered = app_links.remembered(w.store.db, if (origin != null) o.text(origin) else null, scheme, apps) catch |e| blk: {
-        report(e);
-        break :blk app_links.Remembered{};
-    };
-    if (remembered.forgotten) notifyInternal(.settings, w.store.db);
-    if (send(apps, "count", usize, .{}) == 0) {
-        var buffer: [256]u8 = undefined;
-        // Pages probe for installed apps; only explain a link the user chose.
-        if (gesture and w.selected() == tab) w.showNotice(tab, "Can\u{2019}t Open Link", std.fmt.bufPrint(&buffer, "No app on this Mac can open {s}: links.", .{scheme}) catch "No app on this Mac can open this link.");
-        return;
-    }
-    if (remembered.app != null or app_links.trusted(scheme)) {
-        openApp(tab, url, remembered.app orelse send(apps, "objectAtIndex:", Id, .{@as(usize, 0)}));
-        return;
-    }
-    if (w.selected() != tab) {
-        tab.clearPendingAppLink();
-        tab.pending_app_link = .{ .url = o.retain(url), .scheme = o.retain(scheme_name), .origin = o.retain(origin) };
-        return;
-    }
-    w.showAppLink(tab, url, scheme, origin, apps);
-}
-fn appLinkPicked(w: *Window, _: ui.Picker) void {
-    w.updateAppLink();
-}
 fn acceptAppLink(w: *Window, tab: *Tab, link: AppLink, origin: Id) void {
     const app = link.app();
     const chosen_default = if (link.picker) |picker| (picker.selection() orelse 0) == 0 else true;
@@ -3268,7 +2987,7 @@ fn acceptAppLink(w: *Window, tab: *Tab, link: AppLink, origin: Id) void {
     if (link.make_default) |box| if (box.checked()) app_links.setDefault(app, link.scheme);
     openApp(tab, link.url, app);
 }
-fn openApp(tab: *Tab, url: Id, app: Id) void {
+pub fn openApp(tab: *Tab, url: Id, app: Id) void {
     // The tab can close before the app launches; resolve it again on failure.
     const context = send(o.cls("NSArray"), "arrayWithObjects:count:", Id, .{ &[_]Id{ tab.id, app_links.name(app) }, @as(usize, 2) });
     app_links.open(url, app, o.retain(context), appOpened);
@@ -3284,126 +3003,6 @@ fn appOpened(context: ?*anyopaque, failure: Id) callconv(.c) void {
         w.showNotice(tab, std.fmt.bufPrint(&title, "Couldn\u{2019}t Open {s}", .{o.text(send(details, "objectAtIndex:", Id, .{@as(usize, 1)}))}) catch "Couldn\u{2019}t Open App", o.text(failure));
         return;
     };
-}
-fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(.c) void {
-    const found = forWeb(web) orelse {
-        broder_policy(handler, 0);
-        return;
-    };
-    const url = send(send(action, "request", Id, .{}), "URL", Id, .{});
-    const scheme = o.text(send(url, "scheme", Id, .{}));
-    if (std.ascii.eqlIgnoreCase(scheme, "broder")) {
-        broder_policy(handler, 0);
-        return;
-    }
-    if (std.ascii.eqlIgnoreCase(scheme, "webkit-extension")) {
-        const frame = send(action, "targetFrame", Id, .{});
-        const allowed = found.window.mode == .regular and extension_manager != null and frame != null and
-            !send(frame, "isMainFrame", bool, .{}) and broder_extensions_allows_subframe(extension_manager, web, url);
-        broder_policy(handler, if (allowed) 3 else 0);
-        return;
-    }
-    if (!websiteURL(url)) {
-        // Resolve app callbacks for links, script navigation and HTTP redirects
-        // alike. Cancel WebKit's load before handing off the original URL.
-        _ = o.retain(url);
-        defer o.release(url);
-        broder_policy(handler, 0);
-        openExternalNavigation(found.window, found.tab, action, url);
-        return;
-    }
-    const flags = send(action, "modifierFlags", usize, .{});
-    const type_ = send(action, "navigationType", isize, .{});
-    if (type_ == 0 and flags & command != 0) {
-        if (flags & option != 0) {
-            _ = found.window.childWindowFrom(url, true, found.tab.visit) catch |e| {
-                report(e);
-            };
-        } else if (!found.window.popup) {
-            _ = found.window.addLinkTab(found.tab.id, url, flags & shift != 0) catch |e| {
-                report(e);
-            };
-            found.window.sync() catch |e| report(e);
-        }
-        broder_policy(handler, 0);
-        return;
-    }
-    broder_policy(handler, if (send(action, "shouldPerformDownload", bool, .{})) 2 else 3);
-}
-pub fn createWeb(_: Id, _: o.Sel, web: Id, configuration: Id, action: Id, features: Id) callconv(.c) Id {
-    const requested = send(send(action, "request", Id, .{}), "URL", Id, .{});
-    const found = forWeb(web) orelse return null;
-    if (action != null and !userInitiated(action)) {
-        // WebKit's automatic-window preference is enabled only to observe these
-        // requests. Block here before external handoff or any UI allocation.
-        const previous_notice = if (found.tab.blocked_popup) |popup| popup.notice_until else null;
-        found.tab.clearBlockedPopup();
-        if (requested != null and websiteURL(requested)) {
-            found.tab.blocked_popup = .{ .configuration = o.retain(configuration), .request = o.retain(send(action, "request", Id, .{})), .features = o.retain(features), .notice_until = previous_notice orelse model.now() + 4 };
-            // Repeated requests replace the pending request without queuing a
-            // timer for every blocked window or extending the notice forever.
-            if (previous_notice == null) send(delegate, "performSelector:withObject:afterDelay:", void, .{ o.sel("popupNoticeExpired:"), web, @as(f64, 4) });
-        }
-        found.window.updateTabMetadata(found.tab);
-        return null;
-    }
-    if (requested != null and a.absolute(requested).len != 0 and !websiteURL(requested)) {
-        // New-window requests can reach the UI delegate before navigation
-        // policy. Hand off app URLs here without allocating an empty tab.
-        openExternalNavigation(found.window, found.tab, action, requested);
-        return null;
-    }
-    return createRequestedWeb(found.window, found.tab, configuration, requested, features) catch |e| {
-        report(e);
-        return null;
-    };
-}
-fn popupNoticeExpired(_: Id, _: o.Sel, web: Id) callconv(.c) void {
-    if (forWeb(web)) |found| found.window.updateTabMetadata(found.tab);
-}
-fn createRequestedWeb(source: *Window, opener: *Tab, configuration: Id, requested: Id, features: Id) !Id {
-    const popup = window_features.wantsPopup(features);
-    // Ordinary links from a popup get a normal browser window. Never turn an
-    // OAuth dialog into an invisible multi-tab container.
-    const separate = popup or source.popup;
-    const destination = if (separate) try makeWindowConfigured(null, null, false, source.mode, source, .{ .popup = popup, .features = features, .present = false }) else source;
-    errdefer if (separate) {
-        closeWindow(destination);
-        send(destination.native, "close", void, .{});
-    };
-    const id = if (separate) try destination.store.add(.web, null, true) else try destination.addLinkTab(opener.id, null, false);
-    errdefer {
-        destination.store.db.execute("DELETE FROM tabs WHERE id=?", &.{value(id)}) catch {};
-        if (!separate) destination.sync() catch {};
-    }
-    try model.setVisitSource(destination.store.db, id, opener.visit);
-    // Construct the related WebView before sync can show the empty-tab palette.
-    // WebKit's supplied configuration preserves window.opener, named targets,
-    // sessionStorage and POST bodies; WebKit performs navigation after return.
-    try destination.syncTabs();
-    for (destination.tabs.items) |tab| if (eq(tab.id, id)) {
-        destination.createWebView(tab, configuration);
-        // WebKit starts this request after the delegate returns. Use its known
-        // destination now so target=_blank tabs never begin with a cached globe.
-        if (requested != null) destination.navigationIcon(tab, requested);
-        try destination.sync();
-        if (separate) presentWindow(destination.native);
-        return tab.web;
-    };
-    return error.MissingCreatedTab;
-}
-fn webClosed(_: Id, _: o.Sel, web: Id) callconv(.c) void {
-    const found = forWeb(web) orelse return;
-    const w = found.window;
-    if (w.tabs.items.len == 1) {
-        send(w.native, "performClose:", void, .{@as(Id, null)});
-        return;
-    }
-    w.store.close(found.tab.id) catch |e| {
-        report(e);
-        return;
-    };
-    w.sync() catch |e| report(e);
 }
 fn alert(_: Id, _: o.Sel, web: Id, message: Id, _: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
@@ -3486,7 +3085,7 @@ fn foregroundActivity() ?activity.Target {
     if (send(native, "occlusionState", usize, .{}) & 2 == 0) return null;
     return activityTarget(w);
 }
-fn reconcileActivity(reason: activity.Reason, input: bool) void {
+pub fn reconcileActivity(reason: activity.Reason, input: bool) void {
     if (activity_tracker) |*tracker| tracker.update(foregroundActivity(), reason, activityClock(), input and activity_suspended == 0) catch |e| report(e);
 }
 fn endTabActivity(w: *Window, tab: *Tab, reason: activity.Reason) void {
@@ -3713,16 +3312,16 @@ pub fn register() void {
     o.method(d, "menuNeedsUpdate:", &menus.menuNeedsUpdate, "v@:@");
     o.method(d, "toggleVerticalTabs:", &menus.toggleVerticalTabs, "v@:@");
     o.method(d, "tabBarExtensions:", &menus.tabBarExtensions, "v@:@");
-    o.method(d, "webView:didCommitNavigation:", &didCommit, "v@:@@");
-    o.method(d, "webView:didFailProvisionalNavigation:withError:", &didFailNavigation, "v@:@@@");
-    o.method(d, "webView:didFailNavigation:withError:", &didFailNavigation, "v@:@@@");
-    o.method(d, "_webView:navigation:didSameDocumentNavigation:", &sameDocument, "v@:@@q");
+    o.method(d, "webView:didCommitNavigation:", &navigation.didCommit, "v@:@@");
+    o.method(d, "webView:didFailProvisionalNavigation:withError:", &navigation.didFailNavigation, "v@:@@@");
+    o.method(d, "webView:didFailNavigation:withError:", &navigation.didFailNavigation, "v@:@@@");
+    o.method(d, "_webView:navigation:didSameDocumentNavigation:", &navigation.sameDocument, "v@:@@q");
     o.method(d, "application:openURLs:", &openURLs, "v@:@@");
     o.method(d, "_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:", &menus.contextMenu, "v@:@@@@@?");
     o.method(d, "_webView:contextMenuDidCreateDownload:", &contextMenuDownload, "v@:@@");
     o.method(d, "_webView:saveDataToFile:suggestedFilename:mimeType:originatingURL:", &saveWebData, "v@:@@@@@");
     o.method(d, "_webView:dragDestinationActionMaskForDraggingInfo:", &webDragActions, "Q@:@@");
-    o.method(d, "webViewDidClose:", &webClosed, "v@:@");
+    o.method(d, "webViewDidClose:", &navigation.webClosed, "v@:@");
     o.method(d, "webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:", &locationRequest, "v@:@@@@?");
     o.method(d, "_webView:queryPermission:forOrigin:completionHandler:", &queryPermission, "v@:@@@@?");
     o.method(d, "selectMenuTab:", &menus.selectMenuTab, "v@:@");
@@ -3736,7 +3335,7 @@ pub fn register() void {
     o.method(d, "contextForward:", &menus.contextForward, "v@:@");
     o.method(d, "validateMenuItem:", &menus.validateMenuItem, "B@:@");
     inline for (.{
-        .{ "popupNoticeExpired:", &popupNoticeExpired, "v@:@" },
+        .{ "popupNoticeExpired:", &navigation.popupNoticeExpired, "v@:@" },
         .{ "applicationDidFinishLaunching:", &started, "v@:@" },
         .{ "applicationShouldTerminate:", &shouldTerminate, "Q@:@" },
         .{ "applicationShouldHandleReopen:hasVisibleWindows:", &reopened, "B@:@B" },
@@ -3750,16 +3349,16 @@ pub fn register() void {
         .{ "windowWillClose:", &closing, "v@:@" },
         .{ "attachmentExpired:", &attachmentExpired, "v@:@" },
         .{ "webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:", &mediaRequest, "v@:@@@Q@?" },
-        .{ "webView:decidePolicyForNavigationResponse:decisionHandler:", &responsePolicy, "v@:@@@?" },
+        .{ "webView:decidePolicyForNavigationResponse:decisionHandler:", &navigation.responsePolicy, "v@:@@@?" },
         .{ "webView:navigationAction:didBecomeDownload:", &becameDownload, "v@:@@@" },
         .{ "webView:navigationResponse:didBecomeDownload:", &becameDownload, "v@:@@@" },
         .{ "download:decideDestinationUsingResponse:suggestedFilename:completionHandler:", &downloadDestination, "v@:@@@@?" },
         .{ "downloadDidFinish:", &downloadFinished, "v@:@" },
         .{ "download:didFailWithError:resumeData:", &downloadFailed, "v@:@@@" },
-        .{ "webView:didStartProvisionalNavigation:", &didStart, "v@:@@" },
-        .{ "webView:didFinishNavigation:", &didFinish, "v@:@@" },
-        .{ "webView:decidePolicyForNavigationAction:decisionHandler:", &decidePolicy, "v@:@@@?" },
-        .{ "webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:", &createWeb, "@@:@@@@" },
+        .{ "webView:didStartProvisionalNavigation:", &navigation.didStart, "v@:@@" },
+        .{ "webView:didFinishNavigation:", &navigation.didFinish, "v@:@@" },
+        .{ "webView:decidePolicyForNavigationAction:decisionHandler:", &navigation.decidePolicy, "v@:@@@?" },
+        .{ "webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:", &navigation.createWeb, "@@:@@@@" },
         .{ "webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:", &alert, "v@:@@@@?" },
         .{ "webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:", &confirm, "v@:@@@@?" },
         .{ "webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:", &prompt, "v@:@@@@@?" },
