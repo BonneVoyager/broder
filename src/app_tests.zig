@@ -4935,6 +4935,98 @@ test "popup headers share only page contents without capsules or location editin
     try std.testing.expect(broder_test_desktop_isolated());
 }
 
+fn alertTexts(panel: Id) struct { message: []const u8, detail: []const u8 } {
+    return .{ .message = o.text(send(panel, "messageText", Id, .{})), .detail = o.text(send(panel, "informativeText", Id, .{})) };
+}
+
+test "startup alert for a newer profile tells the user to update Broder" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const panel = app.startupAlert(error.NewerProfileVersion);
+    defer o.release(panel);
+    const texts = alertTexts(panel);
+    try std.testing.expectEqualStrings("Broder could not start", texts.message);
+    try std.testing.expect(std.mem.startsWith(u8, texts.detail, "This profile was last used by a newer version of Broder. Update Broder to open it."));
+    try std.testing.expect(std.mem.indexOf(u8, texts.detail, "\n\nProfile folder: /") != null);
+    try std.testing.expect(std.mem.endsWith(u8, texts.detail, "\n\nError: NewerProfileVersion"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, texts.detail, "NewerProfileVersion"));
+}
+
+test "startup alert names unexpected errors and passes on SQLite's message" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const generic_panel = app.startupAlert(error.ExtensionRuntimeUnavailable);
+    defer o.release(generic_panel);
+    const generic = alertTexts(generic_panel);
+    try std.testing.expectEqualStrings("Broder could not start", generic.message);
+    try std.testing.expect(std.mem.startsWith(u8, generic.detail, "An unexpected problem stopped Broder from starting.\n\nProfile folder: /"));
+    try std.testing.expect(std.mem.endsWith(u8, generic.detail, "\n\nError: ExtensionRuntimeUnavailable"));
+    try std.testing.expectError(error.SQLite, app.database.?.exec("SELECT * FROM startup_alert_missing_table"));
+    const database_panel = app.startupAlert(error.SQLite);
+    defer o.release(database_panel);
+    const database = alertTexts(database_panel);
+    try std.testing.expect(std.mem.startsWith(u8, database.detail, "The profile database could not be opened or upgraded. SQLite reported: “no such table: startup_alert_missing_table”."));
+    try std.testing.expect(std.mem.endsWith(u8, database.detail, "\n\nError: SQLite"));
+}
+
+fn savedTestWindow(db: sql.Database, tabs: usize, popup: bool) !Id {
+    var store = try model.Store.init(db, null);
+    defer store.deinit();
+    for (0..tabs) |i| _ = try store.add(.web, a.url("about:blank"), i == 0);
+    // A popup holds one tab, so a saved popup with two is rejected by Window.sync.
+    if (popup) try db.execute("UPDATE windows SET popup=1 WHERE id=?", &.{value(store.window)});
+    return o.retain(store.window);
+}
+
+fn openTestWindows() usize {
+    var count: usize = 0;
+    for (app.windows.items) |w| count += @intFromBool(!w.closed);
+    return count;
+}
+
+test "restoring saved windows skips one that cannot be restored and opens the rest" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const db = app.database.?;
+    const bad = try savedTestWindow(db, 2, true);
+    defer o.release(bad);
+    const good = try savedTestWindow(db, 1, false);
+    defer o.release(good);
+    try app.restoreWindows(db);
+    try std.testing.expectEqual(@as(usize, 1), openTestWindows());
+    const restored = active().?;
+    try std.testing.expect(eq(restored.store.window, good));
+    try std.testing.expectEqual(@as(usize, 1), restored.tabs.items.len);
+    // The rejected window keeps its tabs as a reopenable closed window.
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM windows WHERE id=?", &.{value(bad)}));
+    try std.testing.expectEqual(@as(i64, 2), try db.scalar("SELECT count(*) FROM closed_window_tabs", &.{}));
+}
+
+test "restoring saved windows opens a fresh window when the only saved one fails" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const db = app.database.?;
+    const probe = try savedTestWindow(db, 2, true);
+    defer o.release(probe);
+    try std.testing.expectError(error.PopupWindowFull, makeWindow(probe, null));
+    const bad = try savedTestWindow(db, 2, true);
+    defer o.release(bad);
+    try app.restoreWindows(db);
+    try std.testing.expectEqual(@as(usize, 1), openTestWindows());
+    const fresh = active().?;
+    try std.testing.expect(!eq(fresh.store.window, bad) and !eq(fresh.store.window, probe));
+    try std.testing.expect(!fresh.popup);
+    try std.testing.expectEqual(@as(usize, 1), fresh.tabs.items.len);
+}
+
 test "popup restore constrains stale frames before creating native windows" {
     const pool = o.pool();
     defer o.release(pool);

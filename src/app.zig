@@ -3071,7 +3071,40 @@ fn profileDirectory() Id {
     return if (getenv("BRODER_PROFILE_DIRECTORY")) |path| str(std.mem.span(path)) else send(str("~/Library/Application Support/Broder"), "stringByExpandingTildeInPath", Id, .{});
 }
 fn started(_: Id, _: o.Sel, _: Id) callconv(.c) void {
-    start() catch |e| report(e);
+    start() catch |e| {
+        report(e);
+        const panel = startupAlert(e);
+        defer o.release(panel);
+        send(application, "activateIgnoringOtherApps:", void, .{true});
+        _ = send(panel, "runModal", isize, .{});
+        send(application, "terminate:", void, .{@as(Id, null)});
+    };
+}
+pub fn startupAlert(err: anyerror) Id {
+    const reason = switch (err) {
+        error.NewerProfileVersion => "This profile was last used by a newer version of Broder. Update Broder to open it.",
+        error.ProfileDirectory => "The profile folder could not be created. Check that its location exists and that you can write to it.",
+        error.SQLiteOpen, error.SQLite, error.InvalidProfileReferences => "The profile database could not be opened or upgraded.",
+        else => "An unexpected problem stopped Broder from starting.",
+    };
+    const sqlite = if (database) |db| (if (err == error.SQLite) db.message() else "") else "";
+    var buf: [4096]u8 = undefined;
+    const detail = std.fmt.bufPrint(&buf, "{s}{s}{s}{s}\n\nProfile folder: {s}\n\nError: {s}", .{ reason, if (sqlite.len > 0) " SQLite reported: “" else "", sqlite, if (sqlite.len > 0) "”." else "", o.text(profileDirectory()), @errorName(err) }) catch reason;
+    const panel = o.new("NSAlert");
+    send(panel, "setAlertStyle:", void, .{@as(usize, 2)}); // Critical
+    send(panel, "setMessageText:", void, .{str("Broder could not start")});
+    send(panel, "setInformativeText:", void, .{str(detail)});
+    _ = send(panel, "addButtonWithTitle:", Id, .{str("Quit")});
+    return panel;
+}
+pub fn restoreWindows(db: sql.Database) !void {
+    const rows = try db.query("SELECT id FROM windows ORDER BY position", &.{});
+    defer rows.deinit();
+    while (try rows.next()) {
+        // One unrestorable saved window must not keep the others from opening.
+        _ = makeWindow(str(rows.text(0)), null) catch |e| report(e);
+    }
+    if (active() == null) _ = try makeWindow(null, null);
 }
 fn start() !void {
     const directory = profileDirectory();
@@ -3095,14 +3128,7 @@ fn start() !void {
     try blocker.?.restore();
     download_manager = .{ .db = db, .delegate = delegate, .changed = downloadsChanged, .progress_changed = downloadsProgressChanged };
     try download_manager.?.restore();
-    const rows = try db.query("SELECT id FROM windows ORDER BY position", &.{});
-    defer rows.deinit();
-    while (try rows.next()) {
-        _ = try makeWindow(str(rows.text(0)), null);
-    }
-    if (windows.items.len == 0) {
-        _ = try makeWindow(null, null);
-    }
+    try restoreWindows(db);
     const active_id = try db.setting("active_window");
     for (windows.items) |w| if (eq(w.store.window, active_id)) {
         presentWindow(w.native);
