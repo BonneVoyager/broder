@@ -46,12 +46,13 @@ function createResponse() {
 }
 
 /**
- * @param {{ executables: Record<string, string[]>, verbose?: boolean, idle?: number, workspace?: string }} options
+ * @param {{ executables: Record<string, string[]>, verbose?: boolean, idle?: number, grace?: number, workspace?: string }} options
  *   `executables` maps a harness id to its command line, like the native launch table.
- *   `idle` shortens how long an unused harness process is kept; `workspace` reuses a
+ *   `idle` shortens how long an unused harness process is kept, and `grace` how long a
+ *   chat outlives its last tab; `workspace` reuses a
  *   directory, as a restarted browser does.
  */
-export function createBridge({ executables, verbose = false, idle, workspace = mkdtempSync(join(tmpdir(), 'broder-agent-')) }) {
+export function createBridge({ executables, verbose = false, idle, grace, workspace = mkdtempSync(join(tmpdir(), 'broder-agent-')) }) {
   const children = new Map();
   const responses = new Map();
   const posted = [];
@@ -89,13 +90,15 @@ export function createBridge({ executables, verbose = false, idle, workspace = m
     }
   }
 
-  server = createServer({ post, config: { origin: 'http://127.0.0.1:1', workspace, version: '0.0.0-test', idle } });
+  server = createServer({ post, config: { origin: 'http://127.0.0.1:1', workspace, version: '0.0.0-test', idle, grace } });
 
   return {
     server,
     workspace,
     posted,
     logs,
+    /** What the browser does when the tab showing a chat closes, or goes elsewhere: to the chat `next`, if it is one. */
+    close(id, next) { server.dispatch({ type: 'chat.close', id, next }); },
     /** What the palette does while a question is the first candidate. */
     warm(harness = 'codex') { server.dispatch({ type: 'warm', harness }); },
     /** The JSON-RPC requests written to harness processes so far, optionally of one method. */

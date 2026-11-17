@@ -14,6 +14,8 @@
 //   { type: 'thread', thread }      the id that reopens this conversation later
 
 export const maxPromptLength = 32_000;
+/** How long a chat outlives the last tab that showed it, in case one shows it again at once. */
+export const closeGrace = 3_000;
 const maxChats = 64;
 const identifier = /^[A-Za-z0-9-]{16,64}$/;
 
@@ -28,14 +30,17 @@ export class ChatError extends Error {
 /**
  * @param {string|null} saved the thread of a conversation to continue, for a chat read back from the harness
  * @param {(thread: string) => void} named called when a new chat learns its thread
+ * @param {() => void} ended called when the chat has ended because no tab shows it
  */
-function createChat(id, harness, log, saved, named) {
+function createChat(id, harness, log, saved, named, ended) {
   let items = [];
   const listeners = new Set();
   let active = false;
   let sequence = 0;
   let thread = saved;
   let session = null;
+  let leaving = 0; // counts down from the moment the last tab left
+  let left = false; // no tab shows this chat: it ends when its turn has
 
   function emit(event) {
     if (event.type === 'item') {
@@ -61,6 +66,18 @@ function createChat(id, harness, log, saved, named) {
   function settle() {
     for (const item of items) if (item.done === false) emit({ type: 'item', item: { id: item.id, done: true } });
     emit({ type: 'state', active: false });
+    if (left) end();
+  }
+  function close() {
+    clearTimeout(leaving);
+    leaving = 0;
+    session?.close();
+    session = null;
+    listeners.clear();
+  }
+  function end() {
+    close();
+    ended();
   }
 
   return {
@@ -102,21 +119,41 @@ function createChat(id, harness, log, saved, named) {
     warm() {
       if (!active) begin().warm();
     },
-    close() {
-      session?.close();
-      session = null;
-      listeners.clear();
+    /** A tab asked for this chat: it is being shown after all. */
+    stay() {
+      clearTimeout(leaving);
+      leaving = 0;
+      left = false;
     },
+    /**
+     * The tab that showed this chat is gone. Unless one asks for it within `grace`, or
+     * another is following its answer, the answer is stopped and the chat ends.
+     */
+    leave(grace) {
+      clearTimeout(leaving);
+      leaving = setTimeout(() => {
+        leaving = 0;
+        if (listeners.size > 0) return;
+        left = true;
+        if (!active) return end();
+        // The chat ends when the stopped turn settles.
+        session.interrupt().catch(error => log('warn', `interrupt failed: ${error?.message || error}`));
+      }, grace);
+      // Under Node, where the tests run this module, a pending countdown must not keep the process alive.
+      leaving.unref?.();
+    },
+    close,
   };
 }
 
-/** @param {{ harnesses: { get: (id: string) => object|null, all: () => object[] }, log?: Function }} options */
-export function createChats({ harnesses, log = () => {} }) {
+/** @param {{ harnesses: { get: (id: string) => object|null, all: () => object[] }, grace?: number, log?: Function }} options */
+export function createChats({ harnesses, grace = closeGrace, log = () => {} }) {
   const chats = new Map(); // by the id a chat was opened with, and by its thread once it has one
   const loading = new Map();
 
+  const forget = chat => { for (const [key, value] of chats) if (value === chat) chats.delete(key); };
   const create = (id, harness, saved = null) => {
-    const chat = createChat(id, harness, log, saved, thread => { if (chats.get(id) === chat && !chats.has(thread)) chats.set(thread, chat); });
+    const chat = createChat(id, harness, log, saved, thread => { if (chats.get(id) === chat && !chats.has(thread)) chats.set(thread, chat); }, () => forget(chat));
     return chat;
   };
   function keep(id, chat) {
@@ -127,7 +164,7 @@ export function createChats({ harnesses, log = () => {} }) {
       if (idle.active) continue;
       idle.close();
       open.delete(idle);
-      for (const [key, value] of chats) if (value === idle) chats.delete(key);
+      forget(idle);
     }
     chats.set(id, chat);
     return chat;
@@ -150,10 +187,22 @@ export function createChats({ harnesses, log = () => {} }) {
   return {
     /** The chat by that id: one already open, or a saved conversation read back from its harness. */
     async find(id) {
-      if (chats.has(id)) return chats.get(id);
+      if (chats.has(id)) {
+        chats.get(id).stay();
+        return chats.get(id);
+      }
       if (!identifier.test(id)) return null;
       if (!loading.has(id)) loading.set(id, load(id).finally(() => loading.delete(id)));
       return loading.get(id);
+    },
+    /**
+     * The tab that showed the chat closed or went elsewhere: to `next`, when that is a chat
+     * address too. A page that renames itself to its thread still shows the same chat.
+     * The saved conversation is not touched.
+     */
+    release(id, next) {
+      const chat = chats.get(id);
+      if (chat && chats.get(next) !== chat) chat.leave(grace);
     },
     /** Creates the chat a new agent tab is about to load, optionally asking right away. */
     open({ id, harness: harnessId, prompt }) {

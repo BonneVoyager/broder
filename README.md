@@ -129,7 +129,12 @@ running answer (the send button, or Escape). Reloading the tab shows the same
 conversation without asking again. Codex saves each conversation as one of its
 own threads, so a chat tab restored after Broder restarts shows its conversation
 and continues it, and the conversation is also listed in Codex itself. Chats
-are not added to browsing history.
+are not added to browsing history. Closing a chat tab, or leaving the chat for
+another page, even another chat, stops an answer that is still running and
+releases the conversation in Codex three seconds later, unless a tab shows it
+again first.
+The conversation stays saved, though Codex does not keep the unfinished answer
+of a turn that was stopped.
 
 The agent logic is JavaScript running in its own WebKit realm with no network
 or file access. Zig's `std.http` exposes it to chat tabs on a loopback port and

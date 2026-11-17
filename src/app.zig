@@ -201,6 +201,7 @@ const Tab = struct {
         self.pending_app_link = null;
     }
     fn deinit(self: *Tab) void {
+        agent.left(o.text(self.url), "");
         self.clearBlockedPopup();
         self.clearPendingAppLink();
         broder_web_zoom_discard(self.web);
@@ -3534,6 +3535,9 @@ fn updateMetadata(w: *Window, tab: *Tab) !void {
         tab.icon_candidates = null;
         w.navigationIcon(tab, url);
     }
+    // A chat page that gives way to another page, even another chat, is over;
+    // one that renames itself to its thread is not, which the realm can tell.
+    if (url_changed) agent.left(o.text(tab.url), o.text(text));
     o.release(tab.url);
     tab.url = o.retain(text);
     if (title_changed) {
@@ -10012,6 +10016,36 @@ test "agent search asks the chosen agent in a chat tab and streams its answer" {
     // An address that names no saved conversation says so: the first one did not outlive the restart.
     send(other.web, "loadRequest:", void, .{send(o.cls("NSURLRequest"), "requestWithURL:", Id, .{a.url(o.text(minted))})});
     try testWaitScript(other.web, "document.getElementById('notice')?.textContent === 'This conversation has ended.' && document.getElementById('input').disabled && document.querySelectorAll('.user').length === 0");
+    // Closing a tab ends its chat: the answer nobody is reading is stopped rather than
+    // finished, and the conversation it leaves behind still reopens.
+    try perform(w, .palette);
+    ui.native.textField(w.input).setText("a slow one, left unread");
+    try w.search();
+    try w.activateResult(command);
+    try std.testing.expectEqual(@as(usize, 3), w.tabs.items.len);
+    const unread = w.tabs.items[2];
+    const provisional = o.retain(unread.url);
+    defer o.release(provisional);
+    try testWaitScript(unread.web, "document.getElementById('send').classList.contains('stop') && [...document.querySelectorAll('.assistant')].at(-1)?.textContent.includes('tick')");
+    const renamed = model.now() + 10;
+    while (eq(unread.url, provisional) and model.now() < renamed) pump();
+    try std.testing.expect(!eq(unread.url, provisional));
+    const unread_address = o.retain(unread.url);
+    defer o.release(unread_address);
+    try w.store.close(unread.id);
+    try w.sync();
+    try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+    const record = send(send(send(profile, "path", Id, .{}), "stringByAppendingPathComponent:", Id, .{str("Agent/workspace/fake-codex-threads")}), "stringByAppendingPathComponent:", Id, .{send(send(a.url(o.text(unread_address)), "lastPathComponent", Id, .{}), "stringByAppendingPathExtension:", Id, .{str("json")})});
+    const stopped = model.now() + 15;
+    var interrupted = false;
+    while (!interrupted and model.now() < stopped) {
+        pump();
+        const saved = send(o.cls("NSString"), "stringWithContentsOfFile:encoding:error:", Id, .{ record, @as(usize, 4), @as(Id, null) });
+        interrupted = saved != null and send(saved, "containsString:", bool, .{str("\"interrupted\"")});
+    }
+    try std.testing.expect(interrupted);
+    send(other.web, "loadRequest:", void, .{send(o.cls("NSURLRequest"), "requestWithURL:", Id, .{a.url(o.text(unread_address))})});
+    try testWaitScript(other.web, try std.fmt.bufPrint(&buffer, "{s} && document.getElementById('notice').hidden && document.querySelector('.user .bubble')?.textContent === 'a slow one, left unread' && /^(tick ?)+$/.test([...document.querySelectorAll('.assistant')].at(-1)?.textContent ?? '')", .{settled}));
     try std.testing.expect(broder_test_desktop_isolated());
 
     // -Dsnapshot=<path> saves the palette row and the chat page, light and dark.

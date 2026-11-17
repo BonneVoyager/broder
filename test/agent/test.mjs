@@ -274,6 +274,83 @@ test('the idle server stops, and the next message starts one that resumes the th
   assert.equal(bridge.sent('turn/start').length, 2);
 });
 
+test('closing the tab stops the answer, lets go of the thread and keeps the conversation', async t => {
+  const bridge = fixture(t, undefined, { grace: 30 });
+  const id = randomUUID();
+  bridge.open(id, 'a slow one');
+  const page = bridge.request('GET', `/api/chats/${id}/stream`);
+  const seen = page.events();
+  let thread = null;
+  for (let event = (await seen.next()).value; ; event = (await seen.next()).value) {
+    thread ??= event.type === 'thread' ? event.thread : event.chat?.thread;
+    if (thread && event.type === 'delta') break;
+  }
+  // The tab closes: its stream drops, and the browser says the chat is no longer shown.
+  page.abort();
+  bridge.close(id);
+  await until(() => bridge.sent('thread/unsubscribe').length === 1, 'the thread to be let go');
+  const order = bridge.sent().map(message => message.method).filter(method => method === 'turn/interrupt' || method === 'thread/unsubscribe');
+  assert.deepEqual(order, ['turn/interrupt', 'thread/unsubscribe']);
+  assert.equal(bridge.sent('thread/unsubscribe')[0].params.threadId, thread);
+  // The chat is gone from this server, and the conversation is where Codex saved it.
+  assert.equal((await bridge.request('GET', `/api/chats/${id}/stream`).head).status, 404);
+  const [reopened] = await collect(bridge.request('GET', `/api/chats/${thread}/stream`));
+  assert.equal(reopened.chat.active, false);
+  assert.deepEqual(reopened.chat.items.map(item => item.kind), ['user', 'activity', 'assistant']);
+  assert.match(reopened.chat.items.at(-1).text, /^(tick ?)+$/);
+  const { items } = transcript(await collect(bridge.request('POST', `/api/chats/${thread}/messages`, { text: 'still here' })));
+  assert.equal(items.at(-1).text, '**Echo:** still here');
+  assert.equal(bridge.sent('thread/resume').length, 1);
+});
+
+test('a chat that is shown again, or still followed, outlives the tab that left', async t => {
+  const bridge = fixture(t, undefined, { grace: 30 });
+  const pause = () => new Promise(resolve => setTimeout(resolve, 120));
+  // Closed and reopened at once: the tab that asks again keeps the chat.
+  const id = randomUUID();
+  bridge.open(id, 'hello');
+  await collect(bridge.request('GET', `/api/chats/${id}/stream`));
+  bridge.close(id);
+  assert.equal((await collect(bridge.request('GET', `/api/chats/${id}/stream`))).length, 1);
+  await pause();
+  assert.equal(bridge.sent('thread/unsubscribe').length, 0);
+  assert.equal((await bridge.request('GET', `/api/chats/${id}/stream`).head).status, 200);
+  // Shown in two tabs: one closing does not stop the answer the other is following.
+  const shared = randomUUID();
+  bridge.open(shared, 'a slow one');
+  const following = bridge.request('GET', `/api/chats/${shared}/stream`);
+  const seen = following.events();
+  assert.equal((await seen.next()).value.type, 'snapshot');
+  bridge.close(shared);
+  await pause();
+  assert.equal(bridge.sent('turn/interrupt').length, 0);
+  await bridge.request('POST', `/api/chats/${shared}/interrupt`, {}).text();
+  for await (const event of seen) if (event.type === 'state') assert.equal(event.active, false);
+  assert.equal(bridge.sent('thread/unsubscribe').length, 0);
+  // A page that renames itself to its thread still shows the chat, even once the answer is done.
+  const renamed = randomUUID();
+  bridge.open(renamed, 'hello');
+  const answered = await collect(bridge.request('GET', `/api/chats/${renamed}/stream`));
+  const thread = answered.map(event => event.type === 'thread' ? event.thread : event.chat?.thread).find(Boolean);
+  assert.ok(thread);
+  bridge.close(renamed, thread);
+  await pause();
+  assert.equal(bridge.sent('thread/unsubscribe').length, 0);
+  assert.equal((await bridge.request('GET', `/api/chats/${renamed}/stream`).head).status, 200);
+  // A tab that loads another chat's address leaves the first one.
+  const elsewhere = randomUUID();
+  bridge.open(elsewhere, 'hello');
+  await collect(bridge.request('GET', `/api/chats/${elsewhere}/stream`));
+  bridge.close(thread, elsewhere);
+  await until(() => bridge.sent('thread/unsubscribe').length === 1, 'the first chat to be let go');
+  assert.equal(bridge.sent('thread/unsubscribe')[0].params.threadId, thread);
+  assert.equal((await bridge.request('GET', `/api/chats/${elsewhere}/stream`).head).status, 200);
+  // A chat this server never had is nothing to end.
+  bridge.close(randomUUID());
+  bridge.close('short');
+  assert.equal(bridge.logs.filter(entry => entry.level === 'error' || entry.level === 'warn').length, 0);
+});
+
 test('follow-ups continue the thread; busy, malformed and unknown requests are refused', async t => {
   const bridge = fixture(t);
   const id = randomUUID();

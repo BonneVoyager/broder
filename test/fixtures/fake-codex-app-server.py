@@ -206,6 +206,11 @@ for line in sys.stdin:
             continue
         loaded[entry["id"]] = entry["originator"]
         send({"id": identifier, "result": {"thread": {"id": entry["id"]}}})
+    elif method == "thread/unsubscribe":
+        # Codex keeps taking turns for a thread it no longer reports on; refusing them here
+        # shows up a client that forgets to resume.
+        known = loaded.pop(params.get("threadId"), None) is not None
+        send({"id": identifier, "result": {"status": "unsubscribed" if known else "notSubscribed"}})
     elif method == "turn/start":
         if params["threadId"] not in loaded:
             send({"id": identifier, "error": {"code": -32600, "message": f"thread not loaded: {params['threadId']}"}})

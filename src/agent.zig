@@ -230,6 +230,29 @@ pub fn ask(harness: Harness, prompt: []const u8) Id {
     const address = send(send(s.origin, "stringByAppendingString:", Id, .{str(prefix)}), "stringByAppendingString:", Id, .{id});
     return send(o.cls("NSURL"), "URLWithString:", Id, .{address});
 }
+/// A tab stopped showing `address`: it closed, or went to `next` (empty when
+/// it closed). If that was a chat, the realm ends it a moment later, unless a
+/// tab asks for it again: a running answer is stopped and the agent lets go of
+/// the thread. A chat page that renames itself to its thread, whose `next`
+/// names the same chat, keeps it. The saved conversation is not touched, and
+/// the address reopens it.
+pub fn left(address: []const u8, next: []const u8) void {
+    const s = if (state) |*running| running else return;
+    const id = chatId(s, address) orelse return;
+    const message = j.object();
+    j.set(message, "type", str("chat.close"));
+    j.set(message, "id", str(id));
+    if (chatId(s, next)) |shown| j.set(message, "next", str(shown));
+    broder_agent_realm_send(s.realm, message);
+}
+/// The chat `address` names, if it is a chat page of this server.
+fn chatId(s: *const State, address: []const u8) ?[]const u8 {
+    const origin = o.text(s.origin);
+    if (!std.mem.startsWith(u8, address, origin)) return null;
+    const path = address[origin.len..];
+    if (!chatAddress(path)) return null;
+    return path[std.mem.lastIndexOfScalar(u8, path, '/').? + 1 ..];
+}
 /// Whether `url` is one of this server's pages.
 pub fn owns(url: Id) bool {
     const s = state orelse return false;

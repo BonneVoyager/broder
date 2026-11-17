@@ -448,8 +448,12 @@ export function createCodex({ spawn, workspace, client, idle = idleTimeout, log 
         },
         close() {
           closed = true;
-          owner?.threads.delete(threadId);
+          const loaded = owner;
           owner = null;
+          if (!loaded) return;
+          loaded.threads.delete(threadId);
+          // Codex unloads a thread once nobody subscribes to it. The conversation stays saved.
+          if (loaded === connection) loaded.rpc.request('thread/unsubscribe', { threadId }).catch(error => log('debug', `codex: unsubscribe failed: ${error.message}`));
         },
       };
     },

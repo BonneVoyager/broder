@@ -12,7 +12,7 @@
 //       interrupt(): Promise<void>   asks the running turn to stop; send() then settles
 //       warm(): void                 a tab shows the chat: be ready for its next message
 //       history(): Promise<item[]|null>   the saved conversation `thread` names, or null if there is none
-//       close(): void
+//       close(): void                the chat is over here: let go of what it holds; the conversation stays saved
 //     }
 //   }
 //

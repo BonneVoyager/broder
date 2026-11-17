@@ -13,7 +13,8 @@ routes. The agent's process starts once the question is the palette's first
 candidate, and not while a command is. One agent process serves the chats, stops when left idle and is
 replaced by one that resumes the conversation; after the server restarts on the
 same port the tab reads its conversation back and continues it, and an address
-without a saved conversation reports that it has ended. Add `-Dsnapshot=/tmp/agent.png` to save the palette row and the chat page
+without a saved conversation reports that it has ended. Closing a tab mid-answer
+stops the answer, and its address still reopens the conversation. Add `-Dsnapshot=/tmp/agent.png` to save the palette row and the chat page
 in light and dark. Hidden windows draw no frames, so check entry animations,
 the streaming indicator and scroll following in a visible window.
 
