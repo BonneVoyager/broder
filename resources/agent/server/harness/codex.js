@@ -2,17 +2,15 @@
 // every chat, with one Codex thread per chat. Protocol reference:
 // `codex app-server generate-ts`.
 //
-// Threads are saved by Codex itself (`~/.codex/sessions`), so a chat is its
-// thread: the thread id reopens the conversation after the server, or Broder,
-// has restarted.
+// Codex saves threads itself (`~/.codex/sessions`), so a chat's thread id
+// reopens the conversation after the server, or Broder, has restarted.
 //
-// Codex spends about a second preparing a new thread before it can take a
-// turn. So the server starts, with a spare thread, as soon as a question is
-// about to be asked, keeps a spare ready for the next chat while it runs, and
-// stops once nothing has used it for a while.
+// Codex needs about a second to prepare a new thread, so the server starts
+// with a spare thread as soon as a question is about to be asked, keeps a
+// spare ready while it runs, and stops once unused for a while.
 //
-// Every turn names its model and reasoning effort: by default ChatGPT's
-// Instant (GPT-6 Sol at low effort), or whatever the chat page last picked.
+// Every turn names its model and reasoning effort: `instant` by default, or
+// whatever the chat page last picked.
 
 import { createRpc, RpcError } from '../jsonrpc.js';
 
@@ -20,7 +18,7 @@ export const id = 'codex';
 export const name = 'Codex';
 /** How long the app server is kept after its last use. */
 export const idleTimeout = 30 * 60_000;
-/** What answers until the user picks otherwise: ChatGPT's Instant, GPT-6 Sol with little reasoning. */
+/** What answers until the user picks otherwise: ChatGPT's Instant. */
 export const instant = { model: 'gpt-6-sol', effort: 'low' };
 const modelPages = 5;
 

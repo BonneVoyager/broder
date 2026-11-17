@@ -47,8 +47,7 @@ pub fn showFailure(web: o.Id, failure: o.Id) bool {
 }
 
 /// WebKit throttles page rendering to ~60fps on ProMotion displays unless this
-/// feature is off. It is read only when a web view is created; later changes
-/// to an existing view's preferences do not alter its rendering cadence.
+/// feature is off. It is read only when a web view is created.
 pub fn near60FPSFeature() o.Id {
     const Cache = struct {
         var resolved = false;

@@ -1,20 +1,12 @@
 //! Recycles WebKit's GPU process when it keeps connections for web processes
 //! that no longer exist.
 //!
-//! On macOS 27, WebKit's GPU process can keep a closed page's connection alive
-//! after its web process exits. This was observed after closing YouTube watch
-//! pages: the page's RemoteAudioVideoRendererProxyManager is never destroyed.
-//! Each stale connection pins the page's IOSurfaces, about 200 for a YouTube
-//! tab. The leak happens with a plain WKWebView as well, whichever way the page
-//! is closed. Once the per-client limit of 16384 IOSurfaces is reached, video
-//! decoding fails in every tab (DecodeError, then FormatError) and page layers
-//! stop allocating. Safari and newly launched instances keep working because
-//! each has its own GPU process.
-//!
-//! WebKit relaunches a terminated GPU process and existing pages keep running
-//! without reloading, so terminating it releases the leak. Pages lose their
-//! WebGL contexts and must restore them, and playback and capture are briefly
-//! interrupted. For that reason, recycling waits until no tab plays audio or
+//! On macOS 27, WebKit's GPU process can keep a closed page's connection, and
+//! the IOSurfaces it pins, after the page's web process exits. At the
+//! per-client limit of 16384 IOSurfaces, video decoding and layer allocation
+//! fail in every tab. Terminating the process releases the leak, and WebKit
+//! relaunches it without reloading pages. Playback, capture and WebGL are
+//! briefly interrupted, so recycling waits until no tab plays audio or
 //! captures the camera or microphone, unless the leak is close to the limit.
 const std = @import("std");
 const builtin = @import("builtin");

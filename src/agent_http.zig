@@ -5,8 +5,7 @@
 //!
 //! The socket accepts only what an agent tab sends: the exact loopback Host
 //! (so a rebound DNS name cannot reach it), no foreign Origin, GET and POST,
-//! and bounded heads and bodies. It is bound without SO_REUSEPORT, so no other
-//! process can share the port.
+//! and bounded heads and bodies.
 const std = @import("std");
 const Io = std.Io;
 const net = Io.net;

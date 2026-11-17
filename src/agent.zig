@@ -185,22 +185,19 @@ pub fn stop() void {
     }
 }
 
-/// Whether the harness's executable is installed on this Mac.
 pub fn installed(harness: Harness) bool {
     return locate(harness) != null;
 }
-/// Whether the harness can answer right now: it is installed and the server runs.
 pub fn ready(harness: Harness) bool {
     return state != null and installed(harness);
 }
-/// How many agent processes are running: one per harness in use, none once it has been idle.
+/// One agent process runs per harness in use, and none once it has been idle.
 pub fn processes() usize {
     return broder_agent_process_count();
 }
 /// A question for `harness` is about to be asked: its process is started, or
-/// kept, and a thread is prepared, so that the answer begins when the question
-/// is asked rather than a second later. Cheap to repeat for every keystroke;
-/// the realm hears of it every few seconds at most.
+/// kept, and a thread is prepared, so the answer begins without delay. Cheap to
+/// repeat for every keystroke; the realm hears of it every few seconds at most.
 pub fn warm(harness: Harness) void {
     const s = if (state) |*running| running else return;
     const last = &s.warmed[@backingInt(harness)];
@@ -230,12 +227,11 @@ pub fn ask(harness: Harness, prompt: []const u8) Id {
     const address = send(send(s.origin, "stringByAppendingString:", Id, .{str(prefix)}), "stringByAppendingString:", Id, .{id});
     return send(o.cls("NSURL"), "URLWithString:", Id, .{address});
 }
-/// A tab stopped showing `address`: it closed, or went to `next` (empty when
-/// it closed). If that was a chat, the realm ends it a moment later, unless a
-/// tab asks for it again: a running answer is stopped and the agent lets go of
-/// the thread. A chat page that renames itself to its thread, whose `next`
-/// names the same chat, keeps it. The saved conversation is not touched, and
-/// the address reopens it.
+/// A tab stopped showing `address`: it closed (`next` is empty) or went to
+/// `next`. The realm ends a chat a moment later, stopping its answer and
+/// releasing its thread, unless a tab asks for it again or `next` names the
+/// same chat, as when the page renames itself to its thread. The saved
+/// conversation is kept, and the address reopens it.
 pub fn left(address: []const u8, next: []const u8) void {
     const s = if (state) |*running| running else return;
     const id = chatId(s, address) orelse return;

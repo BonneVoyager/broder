@@ -1582,8 +1582,7 @@ pub fn notifyInternal(page: internal_pages.Page, db: ?sql.Database) void {
         for (w.tabs.items) |tab| if (pageForKind(tab.kind) == page and tab.web != null) internal_bridge.notify(tab.web, page);
     }
 }
-/// Application-wide, stored in the regular profile like ad blocking. Only web
-/// views created after a change pick it up.
+/// Application-wide, stored in the regular profile like ad blocking.
 pub fn highRefreshRate() bool {
     const db = database orelse return false;
     return std.mem.eql(u8, o.text(db.setting("display.highRefreshRate") catch null), "1");
