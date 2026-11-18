@@ -119,12 +119,11 @@ zig build test -Doptimize=debug --summary all
 zig build test -Dsnapshot=/tmp/broder-palette.png --summary all
 mkdir -p .build/tab-snapshots
 zig build test -Dtab-snapshots="$PWD/.build/tab-snapshots" --summary all
-zig build test -Doptimize=safe --summary all
 zig build test -Doptimize=fast -Dstrip=true --summary all
 ```
 
-The default is production optimization (`fast`); `-Doptimize=debug` enables
-debug runtime safety checks and a faster development compilation cycle.
+The default is `safe`, which keeps runtime safety checks in optimized code;
+`-Doptimize=debug` keeps them with a faster development compilation cycle.
 
 The default native integration fixture creates real AppKit windows but never
 orders them onto the desktop. It sets the test application's activation policy

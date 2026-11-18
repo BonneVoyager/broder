@@ -25,9 +25,10 @@ zig build run                          # install and open Broder.app
 zig build test --summary all            # hidden native, frontend, package/runtime tests
 ```
 
-All steps default to production optimization (`fast`). Debug information is
-retained unless `-Dstrip=true` is supplied. Use `-Doptimize=debug` for development
-or runtime safety checks while testing:
+All steps default to `safe`: optimized, with bounds checks and assertions kept,
+so a broken invariant stops with its line instead of corrupting memory. Debug
+information is retained unless `-Dstrip=true` is supplied. Use `-Doptimize=debug`
+for a faster development compilation cycle:
 
 ```sh
 zig build run -Doptimize=debug
@@ -480,7 +481,6 @@ zig build test-services -Doptimize=debug
 zig build test-internal -Doptimize=debug
 zig build test-extensions               # package, production runtime and exploratory checks
 zig build test-agent -Doptimize=debug   # agent server, HTTP bridge and chat tab
-zig build test -Doptimize=safe --summary all
 zig build test -Doptimize=debug -Dtest-filter=FIDO --summary all
 zig build test -Doptimize=fast -Dstrip=true --summary all
 zig build test -Dpalette-benchmark=true -Doptimize=fast -Dstrip=true

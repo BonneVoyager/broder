@@ -319,11 +319,13 @@ pub const Store = struct {
         try self.db.execute("UPDATE tabs SET url=? WHERE id=?", &.{ t(a.absolute(url)), obj(selected_id) });
         return selected_id;
     }
+    /// The most tabs, history and commands one search returns.
+    pub const search_matches = 14;
     pub fn search(self: Store, query: []const u8) !sql.Query {
         return self.searchWithTabMode(query, false);
     }
     pub fn searchWithTabMode(self: Store, query: []const u8, vertical: bool) !sql.Query {
-        return self.db.query(@embedFile("search.sql"), &.{ obj(self.window), t(query), obj(try self.selected()), .{ .integer = @intFromBool(vertical) } });
+        return self.db.query(@embedFile("search.sql"), &.{ obj(self.window), t(query), obj(try self.selected()), .{ .integer = @intFromBool(vertical) }, .{ .integer = search_matches } });
     }
     pub fn attached(self: Store, at: f64) !sql.Query {
         return self.db.query("SELECT tabs.id,CASE WHEN tabs.id=windows.selected_tab_id THEN NULL ELSE tab_focus.last_active_at+60 END FROM tabs JOIN windows ON tabs.window_id=windows.id LEFT JOIN tab_focus ON tab_focus.tab_id=tabs.id WHERE tabs.window_id=? AND tabs.kind IN ('web','settings','history','extensions') AND (tabs.id=windows.selected_tab_id OR tab_focus.last_active_at+60>?) ORDER BY (tabs.id=windows.selected_tab_id) DESC,tab_focus.sequence DESC LIMIT 10", &.{ obj(self.window), .{ .real = at } });
@@ -824,7 +826,7 @@ test "palette history is latest per URL suppresses open tabs and is bounded in r
         try std.testing.expectEqualStrings(try std.fmt.bufPrint(&expected, "https://history.test/{d}", .{30 - count}), rows.text(5));
         count += 1;
     }
-    try std.testing.expectEqual(@as(i64, 14), count);
+    try std.testing.expectEqual(@as(i64, Store.search_matches), count);
     try db.exec("DELETE FROM visits WHERE id>=4");
     const remaining = try store.search("needle");
     defer remaining.deinit();
@@ -874,7 +876,7 @@ test "a complete recent result set skips the full history scan" {
     defer rows.deinit();
     var count: usize = 0;
     while (try rows.next()) count += 1;
-    try std.testing.expectEqual(@as(usize, 14), count);
+    try std.testing.expectEqual(@as(usize, Store.search_matches), count);
     // 256 recent visits plus tabs/commands; never all 10,000 visits.
     try std.testing.expect(matcher.test_calls - calls < 300);
 }

@@ -24,6 +24,7 @@ const sql = @import("database.zig");
 const policies = @import("policies.zig");
 const adblock = @import("adblock.zig");
 const web_inspector = @import("web_inspector.zig");
+const palette = @import("palette.zig");
 const Id = o.Id;
 const send = o.send;
 const str = o.string;
@@ -5916,6 +5917,19 @@ test "typing an open tab's title searches before offering to switch to it" {
     try std.testing.expectEqualStrings("Search for “steve jobs”", o.text(w.results.items[0].title));
     try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
     try std.testing.expect(eqText(w.results.items[1].action, "tab") and eq(w.results.items[1].tab, video));
+}
+test "an unknown TLD with a full page of history fits the palette" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    try w.store.db.exec("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 20) INSERT INTO visits(url,title,visited_at) SELECT 'https://effect.webdocs.test/' || i,'Effect docs ' || i,i FROM n");
+    // Both the search and the address suggestion join a full page of history matches.
+    ui.native.textField(w.input).setText("effect.webdocs");
+    try w.search();
+    try std.testing.expectEqual(@as(usize, palette.capacity), w.results.items.len);
+    try std.testing.expectEqualStrings("Go to effect.webdocs", o.text(w.results.items[1].title));
 }
 extern "c" fn setenv([*:0]const u8, [*:0]const u8, c_int) c_int;
 extern "c" fn unsetenv([*:0]const u8) c_int;

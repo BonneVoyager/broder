@@ -4,8 +4,10 @@ const ui = @import("ui.zig");
 const o = @import("objc.zig");
 const n = @import("ui_native.zig");
 const chrome = @import("palette_chrome.zig");
-// SQL returns at most 14 matches, plus the synthesized navigation/search suggestion.
-pub const capacity = 15;
+/// Rows the omnibox adds to the store's matches: the search (or agent
+/// question), and the address when the text has an unknown TLD.
+pub const suggestions = 2;
+pub const capacity = @import("store.zig").Store.search_matches + suggestions;
 pub const Section = enum { tabs, navigation, web, history, commands, agent };
 pub const Entry = struct { title: []const u8, subtitle: []const u8, symbol: []const u8, section: Section, tall: bool };
 const Row = struct {
@@ -178,11 +180,11 @@ test "filtering reuses bounded native rows and dispatches current slot after shr
     var entries: [capacity]Entry = @splat(.{ .title = "History", .subtitle = "https://example.test", .symbol = "clock", .section = .history, .tall = true });
     rows.update(&entries, 0, 734, 350);
     const first = rows.rows[0].button;
-    const last = rows.rows[14].button;
+    const last = rows.rows[capacity - 1].button;
     const children = o.send(document, "subviews", o.Id, .{});
     const count = o.send(children, "count", usize, .{});
-    rows.select(14);
-    try std.testing.expect(rows.rows[14].selected and !rows.rows[0].selected);
+    rows.select(capacity - 1);
+    try std.testing.expect(rows.rows[capacity - 1].selected and !rows.rows[0].selected);
     entries[0] = .{ .title = "Settings", .subtitle = "⌘,", .symbol = "gearshape", .section = .commands, .tall = false };
     rows.update(entries[0..1], 0, 600, 350);
     try std.testing.expectEqualStrings("Settings", rows.rows[0].title.text());
@@ -201,8 +203,8 @@ test "filtering reuses bounded native rows and dispatches current slot after shr
     entries[0] = entries[1];
     rows.update(&entries, 0, 734, 350);
     try std.testing.expectEqual(first, rows.rows[0].button);
-    try std.testing.expectEqual(last, rows.rows[14].button);
+    try std.testing.expectEqual(last, rows.rows[capacity - 1].button);
     try std.testing.expectEqual(count, o.send(o.send(document, "subviews", o.Id, .{}), "count", usize, .{}));
     last.click();
-    try std.testing.expectEqual(@as(?usize, 14), context.clicked);
+    try std.testing.expectEqual(@as(?usize, capacity - 1), context.clicked);
 }

@@ -150,8 +150,9 @@ pub fn build(b: *std.Build) void {
 }
 
 fn optimizeOption(b: *std.Build) std.builtin.Optimize {
-    return b.option(std.builtin.Optimize, "optimize", "Optimization mode (default: fast; use debug for development)") orelse switch (b.graph.release_mode) {
-        .off, .any, .fast => .fast,
+    return b.option(std.builtin.Optimize, "optimize", "Optimization mode (default: safe; use debug for development)") orelse switch (b.graph.release_mode) {
+        .off, .any => .safe,
+        .fast => .fast,
         .safe => .safe,
         .small => .small,
     };
