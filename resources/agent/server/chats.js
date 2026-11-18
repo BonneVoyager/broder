@@ -112,9 +112,9 @@ function createChat(id, harness, log, saved, named, ended) {
       session.interrupt().catch(error => log('warn', `interrupt failed: ${error?.message || error}`));
     },
     /** The models this chat's agent offers and the one its next turn uses. */
-    options: () => harness.options?.() ?? Promise.resolve({ models: [], model: null, effort: null }),
-    /** Picks the model and effort for the agent's later turns, in every chat; null if it has no such pair. */
-    configure: choice => harness.configure?.(choice) ?? Promise.resolve(null),
+    options: () => begin().options?.() ?? Promise.resolve({ models: [], model: null, effort: null }),
+    /** Picks the model and effort for this chat's later turns, and for chats opened after it; null if the agent has no such pair. */
+    configure: choice => begin().configure?.(choice) ?? Promise.resolve(null),
     /** A tab shows this chat: the next message should not wait for the agent to start. */
     warm() {
       if (!active) begin().warm();

@@ -5,12 +5,12 @@
 //   create(context) → {
 //     id, name,
 //     warm(): void                   a question is about to be asked: be ready to answer it
-//     options?(): Promise<{ models: [{ id, name, efforts, defaultEffort }], model, effort }>   what the chat page can pick
-//     configure?({ model, effort }): Promise<options|null>   picks them for later turns; null if unknown
 //     createSession({ emit, thread? }) → {
 //       send(text): Promise<void>    resolves when the turn ends, rejects when it fails
 //       interrupt(): Promise<void>   asks the running turn to stop; send() then settles
 //       warm(): void                 a tab shows the chat: be ready for its next message
+//       options?(): Promise<{ models: [{ id, name, efforts, defaultEffort }], model, effort }>   what the chat page can pick
+//       configure?({ model, effort }): Promise<options|null>   picks them for this chat's later turns and for new chats; null if unknown
 //       history(): Promise<item[]|null>   the saved conversation `thread` names, or null if there is none
 //       close(): void                the chat is over here: let go of what it holds; the conversation stays saved
 //     }

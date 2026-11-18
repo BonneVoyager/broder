@@ -150,9 +150,10 @@ agent. Set `BRODER_CODEX_PATH` to use a specific `codex` executable.
 
 This is a proof of concept. Answers come from ChatGPT's Instant model (GPT-6
 Sol at low reasoning effort) until you pick another model or effort from the
-picker beside the chat's input. Broder leaves out your plugins, MCP servers
-and the other tools an answer does not need. File and image attachments are
-not supported.
+picker beside the chat's input. A pick applies to that chat and to chats you
+open afterwards; the chats already open keep theirs. Broder leaves out your
+plugins, MCP servers and the other tools an answer does not need. File and
+image attachments are not supported.
 
 ## Extensions
 

@@ -9,8 +9,9 @@
 // with a spare thread as soon as a question is about to be asked, keeps a
 // spare ready while it runs, and stops once unused for a while.
 //
-// Every turn names its model and reasoning effort: `instant` by default, or
-// whatever the chat page last picked.
+// Every turn names its chat's model and reasoning effort. A chat starts with
+// the pair last picked in any chat, `instant` before any pick, and keeps it
+// until its own page picks another.
 
 import { createRpc, RpcError } from '../jsonrpc.js';
 
@@ -112,10 +113,10 @@ export function createCodex({ spawn, workspace, client, idle = idleTimeout, log 
   let countdown = 0;
   // The models this account can use, read once from the first server: a promise of a list.
   let catalog = null;
-  // The model and effort the user picked, or null for `instant`.
-  let picked = null;
-  // The selection resolved against the catalog once it is known.
-  let selection = null;
+  // That list, once it has been read.
+  let known = null;
+  // The model and effort new chats start with: the last pick in any chat, or null for `instant`.
+  let preferred = null;
 
   function connect() {
     if (connection) return connection;
@@ -166,7 +167,7 @@ export function createCodex({ spawn, workspace, client, idle = idleTimeout, log 
     if (catalog) return catalog;
     const reading = current.ready.then(() => listModels(current.rpc));
     catalog = reading;
-    reading.then(list => { selection = choose(list); }, () => { if (catalog === reading) catalog = null; });
+    reading.then(list => { known = list; }, () => { if (catalog === reading) catalog = null; });
     return reading;
   }
   async function listModels(rpc) {
@@ -186,22 +187,22 @@ export function createCodex({ spawn, workspace, client, idle = idleTimeout, log 
       isDefault: Boolean(model.isDefault),
     }));
   }
-  /** The user's pick, else Instant, else Codex's own default; an effort the model lacks becomes its default. */
-  function choose(list) {
-    const wanted = picked ?? instant;
+  /** `wanted`, else Instant, else Codex's own default; an effort the model lacks becomes its default. */
+  function choose(list, wanted) {
+    wanted ??= instant;
     const model = list.find(entry => entry.id === wanted.model) ?? list.find(entry => entry.id === instant.model) ?? list.find(entry => entry.isDefault) ?? list[0];
     if (!model) return null;
     const effort = model.efforts.includes(wanted.effort) ? wanted.effort : model.defaultEffort ?? model.efforts[0] ?? null;
     return { model: model.id, effort };
   }
-  /** The model and effort for the next turn, or null to leave Codex's configuration alone. */
-  async function selected(current) {
+  /** The model and effort for the next turn of a chat that wants `wanted`, or null to leave Codex's configuration alone. */
+  async function selected(current, wanted) {
     try {
-      await models(current);
+      return choose(await models(current), wanted);
     } catch (error) {
       log('warn', `codex: could not list the models: ${error?.message || error}`);
+      return null;
     }
-    return selection;
   }
 
   /** The user's MCP servers would start with every thread; none is needed to answer. */
@@ -217,16 +218,19 @@ export function createCodex({ spawn, workspace, client, idle = idleTimeout, log 
     }
   }
 
-  const threadSettings = current => ({
-    cwd: workspace, approvalPolicy: 'never', sandbox: 'read-only', developerInstructions: instructions, config: current.config,
-    // Known once the catalog is: a spare thread is then prepared for the model its turn will use.
-    ...(selection ? { model: selection.model } : {}),
-  });
+  function threadSettings(current, wanted) {
+    // Known once the catalog is: a thread is then prepared for the model its turn will use.
+    const choice = known && choose(known, wanted);
+    return {
+      cwd: workspace, approvalPolicy: 'never', sandbox: 'read-only', developerInstructions: instructions, config: current.config,
+      ...(choice ? { model: choice.model } : {}),
+    };
+  }
 
   /** The thread the next new chat will use, started ahead of it. Unused, it leaves nothing behind. */
   function spare(current) {
     if (current.spare) return current.spare;
-    const starting = current.ready.then(() => current.rpc.request('thread/start', threadSettings(current))).then(result => result.thread.id);
+    const starting = current.ready.then(() => current.rpc.request('thread/start', threadSettings(current, preferred))).then(result => result.thread.id);
     current.spare = starting;
     starting.catch(() => { if (current.spare === starting) current.spare = null; });
     return starting;
@@ -266,13 +270,13 @@ export function createCodex({ spawn, workspace, client, idle = idleTimeout, log 
     countdown.unref?.();
   }
 
-  /** The catalog and the current selection, for the chat page's model picker. */
-  async function options() {
+  /** The catalog and what a chat that wants `wanted` uses from it, for the chat page's model picker. */
+  async function options(wanted) {
     const current = connect();
     hold(current);
     try {
       const list = await models(current);
-      return { models: list.map(({ id: model, name: label, efforts, defaultEffort }) => ({ id: model, name: label, efforts, defaultEffort })), ...selection };
+      return { models: list.map(({ id: model, name: label, efforts, defaultEffort }) => ({ id: model, name: label, efforts, defaultEffort })), ...choose(list, wanted) };
     } catch (error) {
       if (!(error instanceof RpcError)) throw error;
       // An older Codex without a catalog: its configured model answers, and there is nothing to pick.
@@ -285,16 +289,6 @@ export function createCodex({ spawn, workspace, client, idle = idleTimeout, log 
   return {
     id,
     name,
-    options,
-    /** Picks the model and effort for every chat's next turn; null when the catalog has no such pair. */
-    async configure({ model, effort } = {}) {
-      const current = await options();
-      const entry = current.models.find(candidate => candidate.id === model);
-      if (!entry || !entry.efforts.includes(effort)) return null;
-      picked = { model, effort };
-      selection = { model, effort };
-      return { ...current, model, effort };
-    },
     /** A question is about to be asked: have the server running and a thread ready for it. */
     warm() {
       spare(connect()).catch(error => log('debug', `codex: warm-up failed: ${error.message}`));
@@ -307,6 +301,8 @@ export function createCodex({ spawn, workspace, client, idle = idleTimeout, log 
       let attaching = null;
       let turn = null;
       let closed = false;
+      // This chat's model and effort: what new chats started with when it did, until its page picks.
+      let wanted = preferred;
 
       function stop(running) {
         if (!running.id || running.stopping) return;
@@ -363,7 +359,7 @@ export function createCodex({ spawn, workspace, client, idle = idleTimeout, log 
         const attempt = { current, done: null };
         attempt.done = (async () => {
           await current.ready;
-          if (threadId) await current.rpc.request('thread/resume', { threadId, ...threadSettings(current), excludeTurns: true });
+          if (threadId) await current.rpc.request('thread/resume', { threadId, ...threadSettings(current, wanted), excludeTurns: true });
           else {
             threadId = await takeSpare(current);
             emit({ type: 'thread', thread: threadId });
@@ -385,7 +381,7 @@ export function createCodex({ spawn, workspace, client, idle = idleTimeout, log 
           const current = connect();
           hold(current);
           try {
-            const [, choice] = await Promise.all([attach(current), selected(current)]);
+            const [, choice] = await Promise.all([attach(current), selected(current, wanted)]);
             if (owner !== current) throw new Error('Codex stopped.');
             running.ready = performance.now();
             if (running.interrupted) return;
@@ -406,6 +402,15 @@ export function createCodex({ spawn, workspace, client, idle = idleTimeout, log 
           if (!turn) return;
           turn.interrupted = true;
           stop(turn);
+        },
+        options: () => options(wanted),
+        /** Picks the model and effort for this chat's later turns and for chats yet to start; null when the catalog has no such pair. */
+        async configure({ model, effort } = {}) {
+          const current = await options(wanted);
+          const entry = current.models.find(candidate => candidate.id === model);
+          if (!entry || !entry.efforts.includes(effort)) return null;
+          wanted = preferred = { model, effort };
+          return { ...current, model, effort };
         },
         /** A tab shows this chat: have its thread loaded before a message is sent. */
         warm() {

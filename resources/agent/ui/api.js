@@ -52,9 +52,9 @@ export function createApi(chat, fetcher = (...args) => fetch(...args)) {
     /** Starts a turn; yields the same events as `stream`. */
     message: async text => events((await post('messages', { text })).body),
     interrupt: () => post('interrupt', {}),
-    /** The models the agent offers and the one its next turn uses. */
+    /** The models the agent offers and the one this chat's next turn uses. */
     options: async () => (await send('model')).json(),
-    /** Picks the model and reasoning effort for the agent's later turns. */
+    /** Picks the model and reasoning effort for this chat's later turns, and for new chats. */
     configure: async choice => (await post('model', choice)).json(),
   };
 }

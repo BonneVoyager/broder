@@ -159,7 +159,7 @@ test('a spare thread waits for the next chat while the server runs', async t => 
   assert.equal(spawns(bridge), 1);
 });
 
-test('turns answer with Instant until the page picks another model and effort', async t => {
+test('a chat answers with Instant, or the last pick when it opened, until its page picks another model and effort', async t => {
   const bridge = fixture(t);
   const id = randomUUID();
   bridge.open(id, 'first');
@@ -190,6 +190,16 @@ test('turns answer with Instant until the page picks another model and effort', 
   bridge.open(next, 'third');
   await collect(bridge.request('GET', `/api/chats/${next}/stream`));
   assert.deepEqual(bridge.sent('turn/start').slice(1).map(({ params }) => [params.model, params.effort]), [['gpt-6.1-sol', 'high'], ['gpt-6.1-sol', 'high']]);
+  // A pick in one chat leaves the chats already open as they were.
+  await bridge.request('POST', `/api/chats/${next}/model`, { model: 'gpt-6-luna', effort: 'minimal' }).text();
+  const shown = async chat => [JSON.parse(await bridge.request('GET', `/api/chats/${chat}/model`).text())].map(({ model, effort }) => [model, effort])[0];
+  assert.deepEqual([await shown(id), await shown(next)], [['gpt-6.1-sol', 'high'], ['gpt-6-luna', 'minimal']]);
+  await collect(bridge.request('POST', `/api/chats/${id}/messages`, { text: 'fourth' }));
+  await collect(bridge.request('POST', `/api/chats/${next}/messages`, { text: 'fifth' }));
+  const last = randomUUID();
+  bridge.open(last, 'sixth');
+  await collect(bridge.request('GET', `/api/chats/${last}/stream`));
+  assert.deepEqual(bridge.sent('turn/start').slice(3).map(({ params }) => [params.model, params.effort]), [['gpt-6.1-sol', 'high'], ['gpt-6-luna', 'minimal'], ['gpt-6-luna', 'minimal']]);
   // The catalog is read once, all its pages.
   assert.equal(bridge.sent('model/list').length, 3);
   assert.equal((await bridge.request('PUT', `/api/chats/${id}/model`, {}).head).status, 405);

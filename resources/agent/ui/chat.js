@@ -266,7 +266,7 @@ modelSelect.addEventListener('change', () => {
 });
 effortRange.addEventListener('input', () => showEffort(modelOf(options.model).efforts[effortRange.valueAsNumber]));
 effortRange.addEventListener('change', () => pick(options.model, modelOf(options.model).efforts[effortRange.valueAsNumber]));
-// Another tab may have picked since: refresh as the picker opens.
+// Another page of this chat may have picked since: refresh as the picker opens.
 picker.addEventListener('beforetoggle', event => { if (event.newState === 'open') loadOptions(); });
 
 function resize() {

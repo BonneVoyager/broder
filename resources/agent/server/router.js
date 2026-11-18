@@ -4,7 +4,7 @@
 //   POST /api/chats/:id/messages    { text } → the same stream, for the turn it starts
 //   POST /api/chats/:id/interrupt   {} — asks the running turn to stop
 //   GET  /api/chats/:id/model       { models: [{ id, name, efforts, defaultEffort }], model, effort }
-//   POST /api/chats/:id/model       { model, effort } → the same, once picked for later turns
+//   POST /api/chats/:id/model       { model, effort } → the same, once picked for this chat's later turns and for new chats
 //
 // A chat id is an unguessable capability: the one the browser minted when it
 // opened the agent tab, or the id of the saved conversation behind it. Nothing
