@@ -150,7 +150,7 @@ pub const Footer = struct {
             };
         }
     };
-    pub const State = struct { action: Action = .open, has_address: bool = false, enabled: bool = false };
+    pub const State = struct { service: ?@import("omnibox/bang.zig").Service = null, action: Action = .open, has_address: bool = false, enabled: bool = false };
     root: ui.View,
     complete: ui.View,
     capsule: ui.View,
@@ -211,8 +211,8 @@ pub const Footer = struct {
     pub fn update(self: *Footer, state: State, width: f64) void {
         const changed = self.state == null or !std.meta.eql(self.state.?, state);
         if (!changed and self.width == width) return;
-        if (self.state == null or self.state.?.action != state.action) {
-            const title = state.action.title();
+        if (self.state == null or self.state.?.action != state.action or self.state.?.service != state.service) {
+            const title = if (state.service) |service| service.prompt() else state.action.title();
             self.primary_label.setText(title);
             self.primary.setAccessibilityLabel(title);
             const text_width = textWidth(self.primary_label);

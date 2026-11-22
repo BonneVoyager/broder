@@ -35,7 +35,8 @@ The shared client exports `settings.get()` and `settings.patch({...})`.
     "links.sites": {"https://example.com": {"magnet": {"app": "Transmission", "default": true}}},
     "adblock.enabled": false,
     "display.highRefreshRate": false,
-    "search.provider": "duckduckgo",
+    "search.engine": "duckduckgo",
+    "search.agent": null,
     "appearance.glass": "regular",
     "appearance.frost": 1,
     "appearance.tint": null,
@@ -54,6 +55,7 @@ The shared client exports `settings.get()` and `settings.patch({...})`.
     "defaultBrowser": {"isDefault": false, "pending": false, "error": ""},
     "passkeysAvailable": true,
     "adblock": {"installed": false, "updating": false, "status": "", "summary": ""},
+    "engines": [{"id": "duckduckgo", "name": "DuckDuckGo"}, {"id": "brave", "name": "Brave Search"}, {"id": "kagi", "name": "Kagi"}, {"id": "ecosia", "name": "Ecosia"}, {"id": "google", "name": "Google"}],
     "agents": [{"id": "codex", "name": "Codex", "available": true}]
   }
 }
@@ -82,7 +84,8 @@ await settings.patch({
 | `links.sites` | Object of origins to maps of URL schemes; a scheme's `null` stops that site opening those links without asking, an origin's `null` removes all its schemes. Any other value is rejected: sites are allowed only from the app prompt |
 | `adblock.enabled` | Boolean; `null` resets to false; enabling requires an installed filter |
 | `display.highRefreshRate` | Boolean; `null` resets to false; true lets pages render at the display's full refresh rate (e.g. 120 fps) instead of ~60 fps, for web views created afterwards |
-| `search.provider` | `"duckduckgo"` or an agent id from `status.agents`; `null` resets to `"duckduckgo"`. An agent that is not installed is accepted, and searches use the search engine until it is. See [agent search](agent-search.md) |
+| `search.engine` | An id from `status.engines`. Return uses this engine. `null` restores `"duckduckgo"`. |
+| `search.agent` | An id from `status.agents`, or `null` to disable agent results. The palette offers the selected agent after the engine in regular windows when it is installed. |
 | `appearance.glass` | `"regular"`, `"clear"` or `"none"` window glass; `null` resets to `"regular"` |
 | `appearance.frost`, `appearance.tintStrength`, `appearance.grain`, `appearance.frameShadow` | Number from 0 through 1, stored to two decimals; `null` resets (frost 1, tint strength 0.4, grain 0, shadow 0) |
 | `appearance.tint`, `appearance.tintSecondary` | `"#rrggbb"` color (stored lowercase) or `null` for no tint / a solid tint without gradient |
@@ -111,7 +114,7 @@ invalidation events occur only after commit. An empty patch succeeds without
 invalidating pages. Successful patches return `{}`. Forms retain focus and scroll.
 
 Profile values use the native caller's session. `adblock.enabled`,
-`display.highRefreshRate`, `search.provider` and every `appearance.*` key are application-wide;
+`display.highRefreshRate`, `search.engine`, `search.agent` and every `appearance.*` key are application-wide;
 appearance changes restyle all open windows immediately. In private browsing, a patch
 mixing these global keys with profile keys is rejected
 with `MixedScopes` before writes; send separate patches for the separate scopes.

@@ -224,8 +224,11 @@ test "on-disk persistence across connections version-one migration and newer-pro
         const db = try Database.open(z);
         defer db.deinit();
         try db.setSetting("example", "committed");
+        try db.setSetting("search.provider", "codex");
         const reader = try Database.open(z);
         defer reader.deinit();
+        try std.testing.expectEqualStrings("codex", o.text(try reader.setting("search.agent")));
+        try std.testing.expect(try reader.setting("search.provider") == null);
         try std.testing.expectEqualStrings("committed", o.text(try reader.setting("example")));
         try db.exec("ALTER TABLE tabs ADD COLUMN zoom REAL NOT NULL DEFAULT 1; INSERT INTO windows(id,position) VALUES ('w',0); INSERT INTO tabs(id,window_id,position,kind,title,url,zoom) VALUES ('t','w',0,'web','Old','https://legacy.test/a',1.4); PRAGMA user_version=1;");
     }

@@ -250,14 +250,7 @@ element('appearance-gradient-enabled').addEventListener('change', event => patch
 element('appearance-glass').addEventListener('change', event => patch(event.target, { 'appearance.glass': event.target.value }));
 element('appearance-frame-border').addEventListener('change', event => patch(event.target, { 'appearance.frameBorder': event.target.value }));
 element('appearance-reset').addEventListener('click', () => patch(element('appearance-reset'), Object.fromEntries(Object.keys(appearanceDefaults).map(key => [key, null]))));
-// Searches go to the search engine or to an installed agent. An agent that
-// was chosen and later removed stays listed so the choice remains visible.
-function renderSearch(values, status) {
-  const select = element('search-provider');
-  const current = values['search.provider'];
-  const choices = [['duckduckgo', 'DuckDuckGo'], ...status.agents
-    .filter(agent => agent.available || agent.id === current)
-    .map(agent => [agent.id, agent.available ? `${agent.name} (agent)` : `${agent.name} (not installed)`])];
+function searchOptions(select, choices, current) {
   const signature = JSON.stringify(choices);
   if (select.getAttribute('data-choices') !== signature) {
     select.replaceChildren(...choices.map(([id, label]) => {
@@ -269,13 +262,21 @@ function renderSearch(values, status) {
   }
   value(select, current);
   disabled(select);
+}
+
+function renderSearch(values, status) {
+  searchOptions(element('search-engine'), status.engines.map(engine => [engine.id, engine.name]), values['search.engine']);
+  const current = values['search.agent'];
+  const choices = status.agents.filter(agent => agent.available || agent.id === current)
+    .map(agent => [agent.id, agent.available ? agent.name : `${agent.name} (not installed)`]);
+  searchOptions(element('search-agent'), [['', 'None'], ...choices], current ?? '');
   const chosen = status.agents.find(agent => agent.id === current);
-  const installed = status.agents.filter(agent => agent.available);
-  const names = status.agents.map(agent => agent.name).join(' or ');
-  element('search-provider-status').textContent = chosen
-    ? chosen.available ? `Searches open a chat with ${chosen.name} instead of a results page.` : `${chosen.name} is not installed, so searches use DuckDuckGo.`
-    : installed.length ? `${installed.map(agent => agent.name).join(' and ')} can answer searches in a chat instead of a results page.`
-      : names ? `Install ${names} to answer searches with an agent.` : '';
+  const hint = element('search-agent-status');
+  hint.textContent = chosen
+    ? chosen.available ? `Choose the second search result to ask ${chosen.name}.` : `${chosen.name} is not installed.`
+    : choices.length ? 'An agent adds a second result for your query.'
+      : status.agents.length ? `Install ${status.agents.map(agent => agent.name).join(' or ')} to enable agent searches.` : '';
+  hint.hidden = !hint.textContent;
 }
 function createAppLinkRow(origin, { scheme }) {
   const root = node('div', undefined, 'row site');
@@ -371,7 +372,8 @@ for (const [id, [command, timeout]] of Object.entries(actions)) {
 }
 element('default-zoom').addEventListener('change', event => patch(event.target, { 'zoom.default': Number(event.target.value) }));
 element('high-refresh-rate').addEventListener('change', event => patch(event.target, { 'display.highRefreshRate': event.target.checked }));
-element('search-provider').addEventListener('change', event => patch(event.target, { 'search.provider': event.target.value }));
+element('search-engine').addEventListener('change', event => patch(event.target, { 'search.engine': event.target.value }));
+element('search-agent').addEventListener('change', event => patch(event.target, { 'search.agent': event.target.value || null }));
 element('adblock-enabled').addEventListener('change', event => patch(event.target, { 'adblock.enabled': event.target.checked }));
 element('retry').addEventListener('click', () => { element('error').textContent = ''; refresh(); });
 subscribe('settings', refresh);

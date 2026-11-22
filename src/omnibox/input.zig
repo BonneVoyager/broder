@@ -8,6 +8,7 @@ const o = @import("../objc.zig");
 const address = @import("../address.zig");
 const host = @import("host.zig");
 const Id = o.Id;
+pub const Engine = @import("engine.zig").Engine;
 
 pub const Kind = enum {
     navigation,
@@ -33,6 +34,10 @@ pub fn resolve(input: []const u8) Id {
 
 /// Keeps intent separate from the destination host; all returned values are borrowed.
 pub fn interpret(input: []const u8) ?Destination {
+    return interpretWithEngine(input, .duckduckgo);
+}
+
+pub fn interpretWithEngine(input: []const u8, engine: Engine) ?Destination {
     const whitespace = o.send(o.cls("NSCharacterSet"), "whitespaceAndNewlineCharacterSet", Id, .{});
     var trimmed = o.send(o.string(input), "stringByTrimmingCharactersInSet:", Id, .{whitespace});
     var text = o.text(trimmed);
@@ -45,17 +50,10 @@ pub fn interpret(input: []const u8) ?Destination {
         if (text.len == 0) return null;
     } else switch (classify(text, trimmed, whitespace)) {
         .navigation => |url| return .{ .url = address.loopback(url), .text = text, .kind = .navigation },
-        .ambiguous => |url| return .{ .url = search(trimmed), .text = text, .kind = .ambiguous, .alternate = address.loopback(url) },
+        .ambiguous => |url| return .{ .url = engine.target().url(trimmed), .text = text, .kind = .ambiguous, .alternate = address.loopback(url) },
         .search => {},
     }
-    return .{ .url = search(trimmed), .text = text, .kind = .search, .force_search = force_search };
-}
-
-fn search(query: Id) Id {
-    const components = o.send(o.cls("NSURLComponents"), "componentsWithString:", Id, .{o.string("https://duckduckgo.com/")});
-    const item = o.send(o.cls("NSURLQueryItem"), "queryItemWithName:value:", Id, .{ o.string("q"), query });
-    o.send(components, "setQueryItems:", void, .{o.send(o.cls("NSArray"), "arrayWithObject:", Id, .{item})});
-    return o.send(components, "URL", Id, .{});
+    return .{ .url = engine.target().url(trimmed), .text = text, .kind = .search, .force_search = force_search };
 }
 
 const Interpretation = union(enum) { search, navigation: Id, ambiguous: Id };

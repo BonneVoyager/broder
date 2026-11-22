@@ -27,6 +27,7 @@ const extensions_bridge = @import("extensions_bridge.zig");
 const j = @import("internal_json.zig");
 pub var icon_cache = favicons.Cache{ .changed = navigation.iconsChanged };
 const a = @import("address.zig");
+const bang = @import("omnibox/bang.zig");
 const omnibox = @import("omnibox/input.zig");
 const model = @import("store.zig");
 const activity = @import("activity.zig");
@@ -167,6 +168,7 @@ pub const Tab = struct {
     url: Id = null,
     title: Id = null,
     draft: Id = null,
+    draft_bang: bang.Input = .{},
     last_url: Id = null,
     visit: ?i64 = null,
     navigation: Id = null,
@@ -329,6 +331,7 @@ pub const Window = struct {
     footer: Id = null,
     palette_escape: Id = null,
     palette_embedded: bool = false,
+    bang_input: bang.Input = .{},
     find_panel: Id = null,
     find_input: Id = null,
     find_message: Id = null,
@@ -943,6 +946,7 @@ pub const Window = struct {
         self.overlay = null;
         self.surface = null;
         self.input = null;
+        self.bang_input = .{};
         self.results_view = null;
         self.results_scroll = null;
         self.footer = null;
@@ -967,6 +971,7 @@ pub const Window = struct {
             return;
         }
         // Escape clears a draft without removing the new tab's native contents.
+        self.bang_input = .{};
         ui.native.textField(self.input).setText("");
         self.search() catch |err| report(err);
         _ = send(self.native, "makeFirstResponder:", bool, .{self.input});
@@ -1003,9 +1008,12 @@ pub const Window = struct {
         const contents = self.paletteContents(surface);
         const search_icon = ui.image(v(contents), .{ .symbol = "magnifyingglass", .frame = o.rect(20, 22, 24, 24), .point_size = 20 });
         palette_chrome.secondaryImage(search_icon);
-        self.input = ui.native.id(self.ui_scope.textField(v(contents), .{ .placeholder = if (self.mode == .private) "Search private tabs, history and commands…" else if (self.palette_embedded) "Search or enter an address…" else "Search tabs, history and commands…", .frame = o.rect(56, 20, w - 130, 32), .on_change = ui.onChange(ui.TextField, self, textChanged), .on_command = ui.onCommand(self, textCommand), .bordered = false, .draws_background = false, .font_size = 20, .accessibility_label = "Command Palette Input" }));
+        self.input = ui.native.id(self.ui_scope.textField(v(contents), .{ .placeholder = self.palettePlaceholder(), .frame = o.rect(56, 20, w - 130, 32), .on_change = ui.onChange(ui.TextField, self, textChanged), .on_command = ui.onCommand(self, textCommand), .bordered = false, .draws_background = false, .font_size = 20, .accessibility_label = "Command Palette Input" }));
         if (self.palette_embedded) {
-            if (self.selected()) |tab| ui.native.textField(self.input).setText(o.text(tab.draft));
+            if (self.selected()) |tab| {
+                self.bang_input = tab.draft_bang;
+                ui.native.textField(self.input).setText(o.text(tab.draft));
+            }
         } else if (edit) {
             if (self.selected()) |tab| ui.native.textField(self.input).setText(o.text(tab.url));
         }
@@ -1028,6 +1036,9 @@ pub const Window = struct {
         try self.search();
         _ = send(self.native, "makeFirstResponder:", bool, .{self.input});
         ui.native.textField(self.input).selectAll();
+    }
+    fn palettePlaceholder(self: *Window) []const u8 {
+        return if (self.mode == .private) "Search private tabs, history and commands…" else if (self.palette_embedded) "Search or enter an address…" else "Search tabs, history and commands…";
     }
     fn paletteContents(self: *Window, surface: Id) Id {
         const b = native_ui.bounds(surface);
@@ -1074,8 +1085,6 @@ pub const Window = struct {
     }
     pub fn search(self: *Window) !void {
         try self.filterResults();
-        // Return would ask the agent: it gets ready while the rest of the question is typed.
-        if (self.results.items.len > 0 and eqText(self.results.items[0].action, "ask")) if (self.searchAgent()) |harness| agent.warm(harness);
         self.renderResults();
         (ui.Scroll{ .node = v(self.results_scroll) }).scrollTo(.{});
     }
@@ -1089,10 +1098,23 @@ pub const Window = struct {
                 const draft = o.retain(str(text));
                 o.release(tab.draft);
                 tab.draft = draft;
+                tab.draft_bang = self.bang_input;
             }
         }
-        const destination = omnibox.interpret(text);
-        if (destination) |d| if (d.kind == .navigation or d.force_search) try self.suggestion(d.text, d.url, d.kind == .search);
+        if (self.bang_input.match(text)) |m| {
+            if (m.query.len != 0) {
+                const target = m.service.target();
+                const url = target.url(str(m.query));
+                try self.webSuggestion(0, m.query, url, target.name);
+            }
+            return;
+        }
+        const engine = searchEngine();
+        const destination = omnibox.interpretWithEngine(text, engine);
+        if (destination) |d| {
+            if (d.kind == .navigation) try self.webSuggestion(0, d.text, d.url, null);
+            if (d.force_search) try self.searchSuggestions(0, d.text, d.url, engine);
+        }
         const rows = try self.store.searchWithTabMode(if (destination) |d| d.text else text, self.vertical_tabs);
         defer rows.deinit();
         // Typed queries return matching commands first; searching outranks
@@ -1105,28 +1127,27 @@ pub const Window = struct {
         }
         if (destination) |d| if (d.kind != .navigation and !d.force_search) {
             const at = search_at orelse self.results.items.len;
-            try self.suggestionAt(at, d.text, d.url, true);
-            // Text like "Io.Writer.Allocating" searches; its address stays one row below.
-            if (d.kind == .ambiguous) try self.suggestionAt(at + 1, d.text, d.alternate, false);
+            // Search choices precede the alternate address for an unknown TLD.
+            if (d.kind == .ambiguous) try self.webSuggestion(at, d.text, d.alternate, null);
+            try self.searchSuggestions(at, d.text, d.url, engine);
         };
     }
-    pub fn suggestion(self: *Window, text: []const u8, url: Id, search_: bool) !void {
-        try self.suggestionAt(self.results.items.len, text, url, search_);
+    fn searchSuggestions(self: *Window, index: usize, text: []const u8, url: Id, engine: omnibox.Engine) !void {
+        try self.webSuggestion(index, text, url, engine.target().name);
+        const harness = self.searchAgent() orelse return;
+        // The second search choice carries the question until the user activates it.
+        const title = try std.fmt.allocPrint(alloc, "Ask “{s}”", .{text});
+        defer alloc.free(title);
+        try self.results.insert(alloc, index + 1, .{ .title = o.retain(str(title)), .subtitle = o.retain(str(harness.title())), .symbol = o.retain(str("sparkles")), .action = o.retain(str("ask")), .address = o.retain(str(text)), .tab = null, .window = null });
     }
-    fn suggestionAt(self: *Window, index: usize, text: []const u8, url: Id, search_: bool) !void {
-        var buf: [8192]u8 = undefined;
-        if (search_) if (self.searchAgent()) |harness| {
-            // The chat starts when the row is activated; until then the row carries the question.
-            const title = try std.fmt.bufPrint(&buf, "Ask “{s}”", .{text});
-            try self.results.insert(alloc, index, .{ .title = o.retain(str(title)), .subtitle = o.retain(str(harness.title())), .symbol = o.retain(str("sparkles")), .action = o.retain(str("ask")), .address = o.retain(str(text)), .tab = null, .window = null });
-            return;
-        };
-        const title = try std.fmt.bufPrint(&buf, "{s}{s}{s}", .{ if (search_) "Search for “" else "Go to ", text, if (search_) "”" else "" });
-        try self.results.insert(alloc, index, .{ .title = o.retain(str(title)), .subtitle = o.retain(str(if (search_) "DuckDuckGo" else a.absolute(url))), .symbol = o.retain(str(if (search_) "magnifyingglass" else "arrow.right")), .action = o.retain(str("navigate")), .address = o.retain(str(a.absolute(url))), .tab = null, .window = null });
+    pub fn webSuggestion(self: *Window, index: usize, text: []const u8, url: Id, service: ?[]const u8) !void {
+        const search_ = service != null;
+        const title = if (search_) try std.fmt.allocPrint(alloc, "Search for “{s}”", .{text}) else try std.fmt.allocPrint(alloc, "Go to {s}", .{text});
+        defer alloc.free(title);
+        try self.results.insert(alloc, index, .{ .title = o.retain(str(title)), .subtitle = o.retain(str(service orelse a.absolute(url))), .symbol = o.retain(str(if (search_) "magnifyingglass" else "arrow.right")), .action = o.retain(str("navigate")), .address = o.retain(str(a.absolute(url))), .tab = null, .window = null });
     }
-    /// The agent that answers this window's searches, or null for the search
-    /// engine. Private windows always search: an agent answers under the
-    /// user's own account, which a private window must not reveal.
+    /// Regular windows may offer an agent below the web search. A chat uses
+    /// the user's account, so private windows omit the agent.
     fn searchAgent(self: *Window) ?agent.Harness {
         if (self.mode != .regular) return null;
         const harness = settings_service.searchAgent(database orelse return null) orelse return null;
@@ -1136,8 +1157,7 @@ pub const Window = struct {
     /// offered, the question is searched instead.
     fn askAgent(self: *Window, question: []const u8) Id {
         if (self.searchAgent()) |harness| if (agent.ask(harness, question)) |chat| return chat;
-        var buf: [8192]u8 = undefined;
-        return omnibox.resolve(std.fmt.bufPrint(&buf, "? {s}", .{question}) catch question);
+        return searchEngine().target().url(str(question));
     }
     pub fn renderResults(self: *Window) void {
         const rows = if (self.palette_rows) |*rows| rows else return;
@@ -1163,11 +1183,16 @@ pub const Window = struct {
         var state = palette_chrome.Footer.State{};
         if (self.selection < self.results.items.len) {
             const result = self.results.items[self.selection];
+            if (eqText(result.action, "ask")) if (self.searchAgent()) |harness| agent.warm(harness);
             state = .{
                 .enabled = true,
                 .has_address = result.address != null,
                 .action = if (eqText(result.action, "tab")) .switch_tab else if (eqText(result.action, "ask")) .ask_agent else if (result.address == null) .run_command else if (eqText(result.symbol, "magnifyingglass")) .search_web else .open,
             };
+        }
+        if (self.bang_input.match(ui.native.textField(self.input).text())) |m| state.service = m.service;
+        if (actions.state == null or actions.state.?.service != state.service) {
+            send(self.input, "setPlaceholderString:", void, .{str(if (state.service) |service| service.prompt() else self.palettePlaceholder())});
         }
         actions.update(state, native_ui.bounds(self.footer).size.width);
     }
@@ -1586,6 +1611,9 @@ pub fn notifyInternal(page: internal_pages.Page, db: ?sql.Database) void {
 pub fn highRefreshRate() bool {
     const db = database orelse return false;
     return std.mem.eql(u8, o.text(db.setting("display.highRefreshRate") catch null), "1");
+}
+pub fn searchEngine() omnibox.Engine {
+    return settings_service.searchEngine(database orelse return .duckduckgo);
 }
 /// The agent server costs a web process and a listening port, so it runs only
 /// once an agent is chosen to answer searches, and then until Broder quits.
@@ -2543,7 +2571,19 @@ fn findDone(context: ?*anyopaque, found: bool) callconv(.c) void {
 }
 fn textChanged(w: *Window, field: ui.TextField) void {
     const id = ui.native.id(field);
-    if (id == w.input) w.search() catch |e| report(e) else if (id == w.find_input) w.find(false);
+    if (id == w.input) {
+        const event = send(application, "currentEvent", Id, .{});
+        const editor = send(id, "currentEditor", Id, .{});
+        const selection = send(editor, "selectedRange", o.Range, .{});
+        const length = send(send(editor, "string", Id, .{}), "length", usize, .{});
+        const typed = editor != null and selection.length == 0 and
+            send(event, "type", usize, .{}) == 10 and
+            send(event, "modifierFlags", usize, .{}) & (control | command) == 0 and
+            !send(editor, "hasMarkedText", bool, .{});
+        const key = if (typed) o.text(send(event, "characters", Id, .{})) else "";
+        if (w.bang_input.edit(field.text(), key, length -| (selection.location +| selection.length))) field.complete("");
+        w.search() catch |e| report(e);
+    } else if (id == w.find_input) w.find(false);
 }
 pub fn textCommand(w: *Window, field: ui.TextField, key: ui.Command) bool {
     const id = ui.native.id(field);
@@ -2575,10 +2615,17 @@ pub fn textCommand(w: *Window, field: ui.TextField, key: ui.Command) bool {
         .complete => {
             if (w.selection < w.results.items.len) {
                 if (w.results.items[w.selection].address) |address| {
+                    w.bang_input = .{};
                     field.complete(o.text(address));
                     w.search() catch |e| report(e);
                 }
             }
+            return true;
+        },
+        .delete_backward => {
+            if (w.bang_input.selected == null or field.text().len != 0) return false;
+            w.bang_input = .{};
+            w.search() catch |e| report(e);
             return true;
         },
         .cancel => unreachable,
@@ -3136,9 +3183,9 @@ fn start() !void {
     for (1..send(arguments, "count", usize, .{})) |i| {
         const text = o.text(send(arguments, "objectAtIndex:", Id, .{i}));
         if (std.mem.startsWith(u8, text, "-")) continue;
-        if (omnibox.resolve(text)) |url| {
-            try pending_urls.append(alloc, url);
-            _ = o.retain(url);
+        if (omnibox.interpretWithEngine(text, searchEngine())) |destination| {
+            try pending_urls.append(alloc, destination.url);
+            _ = o.retain(destination.url);
         }
     }
     ready = true;

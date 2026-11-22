@@ -48,6 +48,7 @@ pub fn settingsSnapshot(w: *Window) !Id {
         .adblock_installed = if (app.blocker) |*b| try b.db.setting("adblock.identifier") != null else false,
         .adblock_enabled = if (app.blocker) |*b| b.enabled() else false,
         .high_refresh_rate = highRefreshRate(),
+        .search_engine = app.searchEngine(),
         .search_agent = if (app.database) |db| settings_service.searchAgent(db) else null,
         .agents = &agents,
         .look = app.look,
@@ -69,7 +70,12 @@ fn applySettingsChanges(db: sql.Database, changes: settings_service.Changes) voi
     }
     if (changes.adblock) blockerChanged();
     if (changes.appearance) appearanceChanged();
-    if (changes.search) startAgent();
+    if (changes.search) {
+        startAgent();
+        for (app.windows.items) |w| {
+            if (!w.closed and w.input != null) w.search() catch |err| report(err);
+        }
+    }
     if (changes.display or changes.appearance or changes.search) notifyInternal(.settings, null);
     if (changes.zoom or changes.camera or changes.microphone or changes.permissions or changes.location or changes.downloads or changes.links) notifyInternal(.settings, db);
 }

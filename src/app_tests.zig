@@ -24,7 +24,6 @@ const sql = @import("database.zig");
 const policies = @import("policies.zig");
 const adblock = @import("adblock.zig");
 const web_inspector = @import("web_inspector.zig");
-const palette = @import("palette.zig");
 const Id = o.Id;
 const send = o.send;
 const str = o.string;
@@ -544,6 +543,92 @@ fn testLongPaletteAddress(w: *Window) !void {
         w.dismissPalette();
     }
     try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "bang shortcuts require typing and scope the palette search" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    const field = ui.native.textField(w.input);
+    try testTypeText(w, "use !g here");
+    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
+    field.selectAll();
+    const editor = send(w.input, "currentEditor", Id, .{});
+    const pasteboard = send(o.cls("NSPasteboard"), "pasteboardWithUniqueName", Id, .{});
+    defer send(pasteboard, "releaseGlobally", void, .{});
+    try std.testing.expect(send(pasteboard, "setString:forType:", bool, .{ str("!g"), str("public.utf8-plain-text") }));
+    try std.testing.expect(send(editor, "readSelectionFromPasteboard:", bool, .{pasteboard}));
+    try testTypeText(w, " example");
+    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
+
+    field.selectAll();
+    try std.testing.expect(send(pasteboard, "setString:forType:", bool, .{ str("cats!gh"), str("public.utf8-plain-text") }));
+    try std.testing.expect(send(editor, "readSelectionFromPasteboard:", bool, .{pasteboard}));
+    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
+    field.selectAll();
+    try testTypeText(w, "cats!g");
+    try std.testing.expectEqualStrings("Search Google", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("https://www.google.com/search?q=cats", o.text(w.results.items[0].address));
+    send(editor, "setSelectedRange:", void, .{o.Range{ .location = 0, .length = 1 }});
+    try testTypeText(w, "h");
+    try std.testing.expectEqualStrings("https://www.google.com/search?q=hats", o.text(w.results.items[0].address));
+    send(editor, "setSelectedRange:", void, .{o.Range{ .location = field.text().len, .length = 0 }});
+    try testTypeText(w, "ood");
+    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
+    field.selectAll();
+    try testTypeText(w, "c++ & zig !g");
+    try std.testing.expectEqualStrings("Search Google", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("https://www.google.com/search?q=c%2B%2B%20%26%20zig", o.text(w.results.items[0].address));
+    try testTypeText(w, "h ");
+    try std.testing.expectEqualStrings("Search GitHub", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("https://github.com/search?q=c%2B%2B%20%26%20zig", o.text(w.results.items[0].address));
+    send(editor, "setSelectedRange:", void, .{o.Range{ .location = 0, .length = 1 }});
+    try testTypeText(w, "C");
+    try std.testing.expectEqualStrings("https://github.com/search?q=C%2B%2B%20%26%20zig", o.text(w.results.items[0].address));
+    send(editor, "setSelectedRange:", void, .{o.Range{ .location = field.text().len, .length = 0 }});
+    try testTypeText(w, "also");
+    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
+
+    field.selectAll();
+    try testTypeText(w, "!g");
+    try std.testing.expectEqualStrings("Search Google", w.palette_actions.?.primary_label.text());
+    try testTypeText(w, " ");
+    try std.testing.expectEqualStrings("", field.text());
+    try std.testing.expectEqualStrings("Search Google", o.text(send(w.input, "placeholderString", Id, .{})));
+    try std.testing.expectEqual(@as(usize, 0), w.results.items.len);
+    try testTypeText(w, "c++ & zig");
+    try std.testing.expectEqualStrings("https://www.google.com/search?q=c%2B%2B%20%26%20zig", o.text(w.results.items[0].address));
+    try std.testing.expectEqualStrings("Google", o.text(w.results.items[0].subtitle));
+    w.dismissPalette();
+    try w.presentPalette(false);
+    try std.testing.expectEqualStrings("Search Google", w.palette_actions.?.primary_label.text());
+
+    try std.testing.expect(broder_test_key(w.native, "\x1b", 0, 53));
+    try testTypeText(w, "!w ");
+    try std.testing.expectEqualStrings("Search Wikipedia", w.palette_actions.?.primary_label.text());
+    try std.testing.expect(broder_test_key(w.native, "\x7f", 0, 51));
+    try testTypeText(w, "example.com");
+    try std.testing.expectEqualStrings("Open", w.palette_actions.?.primary_label.text());
+    // A one-off shortcut and the saved engine send the same encoded query.
+    inline for (.{
+        .{ "brave", "!brave", "Brave Search", "https://search.brave.com/search" },
+        .{ "kagi", "!kagi", "Kagi", "https://kagi.com/search" },
+        .{ "ecosia", "!ecosia", "Ecosia", "https://www.ecosia.org/search" },
+        .{ "google", "!g", "Google", "https://www.google.com/search" },
+    }) |case| {
+        const input = ui.native.textField(w.input);
+        input.selectAll();
+        try testTypeText(w, "c++ " ++ case[1]);
+        try std.testing.expectEqualStrings("Search " ++ case[2], w.palette_actions.?.primary_label.text());
+        try std.testing.expectEqualStrings(case[3] ++ "?q=c%2B%2B", o.text(w.results.items[0].address));
+        try patchSettings(w, testSettingsPatch("search.engine", str(case[0])));
+        input.selectAll();
+        try testTypeText(w, "c++");
+        try std.testing.expectEqualStrings(case[2], o.text(w.results.items[0].subtitle));
+        try std.testing.expectEqualStrings(case[3] ++ "?q=c%2B%2B", o.text(w.results.items[0].address));
+    }
 }
 
 fn testTypeText(w: *Window, text: []const u8) !void {
@@ -4812,7 +4897,7 @@ test "popup tab actions are disabled without opening or retargeting another wind
         // Direct presentation and activation cannot bypass the popup policy.
         try popup.presentPalette(false);
         try popup.presentPalette(true);
-        try popup.suggestion("different address", a.url("https://example.test/popup-link"), false);
+        try popup.webSuggestion(0, "different address", a.url("https://example.test/popup-link"), null);
         try popup.activateResult(0);
         try popup.activateResult(command);
         broder_test_activity_reset();
@@ -5928,11 +6013,16 @@ test "an unknown TLD with a full page of history fits the palette" {
     // Both the search and the address suggestion join a full page of history matches.
     ui.native.textField(w.input).setText("effect.webdocs");
     try w.search();
-    try std.testing.expectEqual(@as(usize, palette.capacity), w.results.items.len);
+    try std.testing.expectEqual(@as(usize, model.Store.search_matches + 2), w.results.items.len);
     try std.testing.expectEqualStrings("Go to effect.webdocs", o.text(w.results.items[1].title));
 }
 extern "c" fn setenv([*:0]const u8, [*:0]const u8, c_int) c_int;
 extern "c" fn unsetenv([*:0]const u8) c_int;
+fn testSettingsPatch(key: []const u8, val: Id) Id {
+    const patch = j.object();
+    j.set(patch, key, val);
+    return patch;
+}
 test "agent search asks the chosen agent in a chat tab and streams its answer" {
     const pool = o.pool();
     defer o.release(pool);
@@ -5963,11 +6053,30 @@ test "agent search asks the chosen agent in a chat tab and streams its answer" {
     ui.native.textField(w.input).setText(question);
     try w.search();
     try std.testing.expectEqualStrings("Search for “why is the sky blue”", o.text(w.results.items[0].title));
-    try app.database.?.setSetting("search.provider", "codex");
+    try app.database.?.setSetting("search.agent", "codex");
     const private = try makeWindowMode(null, null, true, .private, null);
     ui.native.textField(private.input).setText(question);
     try private.search();
     try std.testing.expectEqualStrings("Search for “why is the sky blue”", o.text(private.results.items[0].title));
+    for (private.results.items) |result| try std.testing.expect(!eqText(result.action, "ask"));
+    try patchSettings(private, testSettingsPatch("search.engine", str("brave")));
+    try std.testing.expectEqualStrings("Brave Search", o.text(private.results.items[0].subtitle));
+    try std.testing.expectEqualStrings("https://search.brave.com/search?q=why%20is%20the%20sky%20blue", o.text(w.results.items[0].address));
+    try std.testing.expectEqualStrings("Codex", o.text(w.results.items[1].subtitle));
+    for ([_][]const u8{ "effect.webdocs", "? settings" }) |query| {
+        ui.native.textField(w.input).setText(query);
+        try w.search();
+        try std.testing.expectEqualStrings("Brave Search", o.text(w.results.items[0].subtitle));
+        try std.testing.expectEqualStrings("Codex", o.text(w.results.items[1].subtitle));
+        if (query[0] != '?') try std.testing.expectEqualStrings("Go to effect.webdocs", o.text(w.results.items[2].title));
+    }
+    try patchSettings(w, testSettingsPatch("search.engine", j.nullValue()));
+    // A typed service overrides the chosen agent even for URL-shaped queries.
+    ui.native.textField(w.input).selectAll();
+    try testTypeText(w, "!gh example.com");
+    try std.testing.expectEqualStrings("Search GitHub", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("https://github.com/search?q=example.com", o.text(w.results.items[0].address));
+    try std.testing.expect(broder_test_key(w.native, "\x1b", 0, 53));
     // A command that matches comes first, with the question below it: nothing is started for that.
     ui.native.textField(w.input).setText("settings");
     try w.search();
@@ -5979,11 +6088,16 @@ test "agent search asks the chosen agent in a chat tab and streams its answer" {
     try std.testing.expectEqual(@as(usize, 0), agent.processes());
     ui.native.textField(w.input).setText(question);
     try w.search();
-    try std.testing.expectEqualStrings("Ask “why is the sky blue”", o.text(w.results.items[0].title));
-    try std.testing.expectEqualStrings("Codex", o.text(w.results.items[0].subtitle));
+    try std.testing.expectEqualStrings("DuckDuckGo", o.text(w.results.items[0].subtitle));
+    try std.testing.expectEqualStrings("https://duckduckgo.com/?q=why%20is%20the%20sky%20blue", o.text(w.results.items[0].address));
+    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Ask “why is the sky blue”", o.text(w.results.items[1].title));
+    try std.testing.expectEqualStrings("Codex", o.text(w.results.items[1].subtitle));
+    try std.testing.expectEqual(@as(usize, 0), agent.processes());
+    try std.testing.expect(textCommand(w, ui.native.textField(w.input), .down));
     try std.testing.expectEqualStrings("Ask Agent", w.palette_actions.?.primary_label.text());
     try std.testing.expect(!send(ui.native.id(w.palette_actions.?.background), "isHidden", bool, .{}));
-    // With the question first, the agent starts while it is still being typed.
+    // Selecting the agent prepares it before Return opens the chat.
     const warm_deadline = model.now() + 10;
     while (agent.processes() == 0 and model.now() < warm_deadline) pump();
     try std.testing.expectEqual(@as(usize, 1), agent.processes());
@@ -5993,7 +6107,7 @@ test "agent search asks the chosen agent in a chat tab and streams its answer" {
     try std.testing.expectEqualStrings("Go to example.com", o.text(w.results.items[0].title));
     ui.native.textField(w.input).setText(question);
     try w.search();
-
+    try std.testing.expect(textCommand(w, ui.native.textField(w.input), .down));
     try w.activateResult(0);
     const tab = w.selected().?;
     try std.testing.expect(agent.owns(a.url(o.text(tab.url))));
@@ -6075,6 +6189,7 @@ test "agent search asks the chosen agent in a chat tab and streams its answer" {
     try perform(w, .palette);
     ui.native.textField(w.input).setText("another question");
     try w.search();
+    try std.testing.expect(textCommand(w, ui.native.textField(w.input), .down));
     try w.activateResult(command);
     try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
     const other = w.tabs.items[1];
@@ -6088,6 +6203,7 @@ test "agent search asks the chosen agent in a chat tab and streams its answer" {
     try perform(w, .palette);
     ui.native.textField(w.input).setText("a slow one, left unread");
     try w.search();
+    try std.testing.expect(textCommand(w, ui.native.textField(w.input), .down));
     try w.activateResult(command);
     try std.testing.expectEqual(@as(usize, 3), w.tabs.items.len);
     const unread = w.tabs.items[2];
@@ -6122,6 +6238,7 @@ test "agent search asks the chosen agent in a chat tab and streams its answer" {
         try perform(w, .palette);
         ui.native.textField(w.input).setText("how do I read a file in zig (showcase)");
         try w.search();
+        try std.testing.expect(textCommand(w, ui.native.textField(w.input), .down));
         try snapshot(w, try std.fmt.bufPrint(&buffer, "{s}.agent-palette.png", .{std.mem.span(path)}));
         try w.activateResult(0);
         try testWaitScript(tab.web, try std.fmt.bufPrint(&buffer, "{s} && document.querySelector('.assistant table') !== null", .{settled}));
@@ -6166,13 +6283,14 @@ test "agent search live asks the installed agent a real question" {
     agent.start(app.database.?, send(profile, "path", Id, .{}));
     defer agent.stop();
     try std.testing.expect(agent.ready(.codex));
-    try app.database.?.setSetting("search.provider", "codex");
+    try app.database.?.setSetting("search.agent", "codex");
     const w = try makeWindow(null, null);
     send(w.native, "setContentSize:", void, .{o.Size{ .width = 1180, .height = 800 }});
     w.layout();
     ui.native.textField(w.input).setText("What is the capital of France? Answer in one short sentence.");
     try w.search();
-    try std.testing.expectEqualStrings("Codex", o.text(w.results.items[0].subtitle));
+    try std.testing.expect(textCommand(w, ui.native.textField(w.input), .down));
+    try std.testing.expectEqualStrings("Codex", o.text(w.results.items[w.selection].subtitle));
     try w.activateResult(0);
     const tab = w.selected().?;
     const deadline = model.now() + 120;

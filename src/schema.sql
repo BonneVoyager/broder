@@ -1,4 +1,8 @@
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- Older profiles stored their optional agent in search.provider.
+INSERT OR IGNORE INTO settings(key,value)
+  SELECT 'search.agent',value FROM settings WHERE key='search.provider' AND value!='duckduckgo';
+DELETE FROM settings WHERE key='search.provider';
 CREATE TABLE IF NOT EXISTS windows (
   id TEXT PRIMARY KEY, position INTEGER NOT NULL, selected_tab_id TEXT, frame TEXT,
   popup INTEGER NOT NULL DEFAULT 0 CHECK(popup IN (0,1))

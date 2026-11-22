@@ -11,7 +11,7 @@ pub const Rect = o.Rect;
 pub const Alignment = enum(isize) { left = 0, center = 1, right = 2 };
 pub const TextColor = enum { primary, secondary, error_text };
 pub const FontWeight = enum { regular, medium };
-pub const Command = enum(usize) { cancel = 1, submit, up, down, complete };
+pub const Command = enum(usize) { cancel = 1, submit, up, down, complete, delete_backward };
 
 extern "c" fn broder_ui_scope_create() Id;
 extern "c" fn broder_ui_scope_cancel(Id) void;

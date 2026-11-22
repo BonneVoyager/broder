@@ -9,8 +9,7 @@ refused hosts, origins and methods) and one end-to-end run in hidden windows:
 the palette offers **Ask Agent** once Codex is chosen, a private window keeps
 searching, the chat tab streams a Markdown answer, takes a follow-up, stops a
 running answer, survives a reload without asking again and cannot reach other
-routes. The agent's process starts once the question is the palette's first
-candidate, and not while a command is. One agent process serves the chats, stops when left idle and is
+routes. The agent's process starts when the user selects the Codex result below the selected search engine. One agent process serves the chats, stops when left idle and is
 replaced by one that resumes the conversation; after the server restarts on the
 same port the tab reads its conversation back and continues it, and an address
 without a saved conversation reports that it has ended. Closing a tab mid-answer

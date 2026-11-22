@@ -4,9 +4,8 @@ const ui = @import("ui.zig");
 const o = @import("objc.zig");
 const n = @import("ui_native.zig");
 const chrome = @import("palette_chrome.zig");
-/// Rows the omnibox adds to the store's matches: the search (or agent
-/// question), and the address when the text has an unknown TLD.
-pub const suggestions = 2;
+/// A web search, the configured agent, and an address for ambiguous hosts.
+pub const suggestions = 3;
 pub const capacity = @import("store.zig").Store.search_matches + suggestions;
 pub const Section = enum { tabs, navigation, web, history, commands, agent };
 pub const Entry = struct { title: []const u8, subtitle: []const u8, symbol: []const u8, section: Section, tall: bool };

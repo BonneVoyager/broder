@@ -10,7 +10,8 @@ export function settingsFixture() {
       'links.sites': { 'https://example.com': { magnet: { app: 'Transmission', default: true }, zoommtg: { app: '', default: false } } },
       'adblock.enabled': true,
       'display.highRefreshRate': false,
-      'search.provider': 'duckduckgo',
+      'search.engine': 'duckduckgo',
+      'search.agent': null,
       'appearance.glass': 'regular',
       'appearance.frost': 1,
       'appearance.tint': null,
@@ -29,6 +30,10 @@ export function settingsFixture() {
       defaultBrowser: { isDefault: false, pending: false, error: '' },
       passkeysAvailable: true,
       adblock: { installed: true, updating: false, status: '', summary: 'EasyList installed · 72,419 rules' },
+      engines: [
+        { id: 'duckduckgo', name: 'DuckDuckGo' }, { id: 'brave', name: 'Brave Search' },
+        { id: 'kagi', name: 'Kagi' }, { id: 'ecosia', name: 'Ecosia' }, { id: 'google', name: 'Google' },
+      ],
       agents: [{ id: 'codex', name: 'Codex', available: true }],
     },
   };

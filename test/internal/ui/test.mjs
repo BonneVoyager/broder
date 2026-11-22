@@ -292,38 +292,32 @@ test('settings list sites allowed to open apps and remove one scheme at a time',
   assert.equal(env.get('app-links-empty').hidden, false);
 });
 
-test('settings offers installed agents for searches and keeps a missing choice visible', async () => {
-  const messages = [];
-  let data = settingsFixture();
+test('settings selects the search engine and any installed agent independently', async () => {
+  const patches = [];
+  const data = settingsFixture();
+  data.status.agents.push({ id: 'fixture', name: 'Fixture Agent', available: true });
   const env = await environment('settings', message => {
-    messages.push(message);
+    if (message.method === 'settings.patch') {
+      patches.push(JSON.parse(JSON.stringify(message.params)));
+      Object.assign(data.values, message.params);
+    }
     return reply(message, message.method === 'settings.get' ? data : {});
   });
-  const select = env.get('search-provider');
-  assert.deepEqual(select.options.map(option => [option.value, option.textContent]), [['duckduckgo', 'DuckDuckGo'], ['codex', 'Codex (agent)']]);
-  assert.equal(select.value, 'duckduckgo');
-  assert.match(env.get('search-provider-status').textContent, /Codex can answer searches/);
-  data = settingsFixture();
-  data.values['search.provider'] = 'codex';
-  select.value = 'codex'; select.dispatchEvent(new Event('change')); await tick();
-  const patches = messages.filter(message => message.method === 'settings.patch').map(message => JSON.parse(JSON.stringify(message.params)));
-  assert.deepEqual(patches, [{ 'search.provider': 'codex' }]);
-  assert.equal(env.get('search-provider'), select);
-  assert.match(env.get('search-provider-status').textContent, /open a chat with Codex/);
-  // Uninstalled later: the choice stays listed and explains the fallback.
-  data = settingsFixture();
-  data.values['search.provider'] = 'codex';
-  data.status.agents = [{ id: 'codex', name: 'Codex', available: false }];
+  const engine = env.get('search-engine'), agent = env.get('search-agent');
+  assert.deepEqual(engine.options.map(o => o.textContent), ['DuckDuckGo', 'Brave Search', 'Kagi', 'Ecosia', 'Google']);
+  assert.deepEqual(agent.options.map(o => o.textContent), ['None', 'Codex', 'Fixture Agent']);
+  assert.equal(agent.value, '');
+  engine.value = 'brave'; engine.dispatchEvent(new Event('change')); await tick();
+  agent.value = 'fixture'; agent.dispatchEvent(new Event('change')); await tick();
+  assert.match(env.get('search-agent-status').textContent, /ask Fixture Agent/);
+  data.status.agents[1].available = false;
   env.context.__broderChanged({ kind: 'settings' }); await tick();
-  assert.deepEqual(select.options.map(option => option.textContent), ['DuckDuckGo', 'Codex (not installed)']);
-  assert.equal(select.value, 'codex');
-  assert.match(env.get('search-provider-status').textContent, /not installed, so searches use DuckDuckGo/);
-  // Never installed and not chosen: no agent option, only how to get one.
-  data = settingsFixture();
-  data.status.agents = [{ id: 'codex', name: 'Codex', available: false }];
-  env.context.__broderChanged({ kind: 'settings' }); await tick();
-  assert.deepEqual(select.options.map(option => option.value), ['duckduckgo']);
-  assert.match(env.get('search-provider-status').textContent, /Install Codex/);
+  assert.equal(agent.value, 'fixture');
+  assert.equal(agent.options[2].textContent, 'Fixture Agent (not installed)');
+  agent.value = ''; agent.dispatchEvent(new Event('change')); await tick();
+  assert.equal(engine.value, 'brave');
+  assert.deepEqual(agent.options.map(o => o.textContent), ['None', 'Codex']);
+  assert.deepEqual(patches, [{ 'search.engine': 'brave' }, { 'search.agent': 'fixture' }, { 'search.agent': null }]);
 });
 
 test('settings native actions use the command enum independently of writable settings', async () => {

@@ -115,14 +115,19 @@ text; no frontend framework or remote assets are required.
 
 ## Agent search
 
-Broder can answer searches with a local agent instead of a search engine. When
-the [Codex CLI](https://developers.openai.com/codex/) is installed, **Settings →
-Search → Answer searches with** offers **Codex (agent)**. With it chosen, text
-that would have been searched — ambiguous input, or anything after `? ` — shows
-an **Ask Agent** row in the palette, and Enter opens a chat tab that streams
-the agent's answer. `⌘↵` opens the chat in a background tab. Addresses still
-navigate, and private windows keep the search engine, because an agent answers
-under your own account.
+In **Settings → Search**, choose **DuckDuckGo** (the default), **Brave Search**, **Kagi**,
+**Ecosia**, or **Google** as the search engine. Return searches the selected engine. The separate **Agent**
+setting offers installed providers. Choose **Codex** to add a second result, or
+**None** for web search alone. Existing profiles that selected Codex keep it.
+Press ↓ then Return to ask the agent, or ↓ then ⌘↵ to open its chat in a
+background tab. Private windows use the selected search engine.
+
+Type a shortcut at either end of a palette query, such as `!g red pandas`,
+`red pandas!g`, or `red pandas !g`, then press Return to search that service. Supported shortcuts include Brave Search
+(`!brave`), Kagi (`!kagi`), Ecosia (`!ecosia`), Google (`!g`), Wikipedia
+(`!w`), YouTube (`!yt`), GitHub (`!gh`), Reddit (`!r`), Amazon (`!a`) and Stack
+Overflow (`!so`). Pasted shortcuts and shortcuts inside a sentence stay literal
+in the palette. Backspace in an empty service search restores normal input.
 
 The chat tab renders Markdown answers as they arrive, shows the agent's web
 searches and reasoning summaries, takes follow-up questions, and can stop a
@@ -143,8 +148,8 @@ relays requests through WebKit message handlers; the realm talks to
 `codex app-server` through the same bridge. Codex runs read-only, with
 approvals off, in an empty directory inside the profile. The server starts only
 once an agent is chosen. Codex itself is one `codex app-server` process shared
-by every chat: it starts while you type a question, once **Ask** is the first
-candidate in the palette, or when a chat tab opens, and stops after half an
+by every chat: it starts when you select **Ask Agent**
+in the palette or open a chat tab, and stops after half an
 hour without use. See [agent search](docs/agent-search.md) for the
 architecture, the bridge protocol, what the port exposes and how to add another
 agent. Set `BRODER_CODEX_PATH` to use a specific `codex` executable.

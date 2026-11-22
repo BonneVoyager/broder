@@ -43,7 +43,7 @@ extern "c" fn broder_agent_process_count() c_ulong;
 pub const Harness = enum {
     codex,
 
-    pub const all = [_]Harness{.codex};
+    pub const all = std.meta.tags(Harness);
     pub fn title(self: Harness) []const u8 {
         return switch (self) {
             .codex => "Codex",

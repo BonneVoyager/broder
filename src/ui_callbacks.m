@@ -70,6 +70,7 @@
     else if (selector == @selector(moveUp:)) event = 3;
     else if (selector == @selector(moveDown:)) event = 4;
     else if (selector == @selector(insertTab:)) event = 5;
+    else if (selector == @selector(deleteBackward:)) event = 6;
     else return NO;
     return [self.command dispatch:control event:event];
 }

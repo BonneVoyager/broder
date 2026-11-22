@@ -99,7 +99,7 @@ export function createBridge({ executables, verbose = false, idle, grace, worksp
     logs,
     /** What the browser does when the tab showing a chat closes, or goes elsewhere: to the chat `next`, if it is one. */
     close(id, next) { server.dispatch({ type: 'chat.close', id, next }); },
-    /** What the palette does while a question is the first candidate. */
+    /** What the palette does when the user selects the agent result. */
     warm(harness = 'codex') { server.dispatch({ type: 'warm', harness }); },
     /** The JSON-RPC requests written to harness processes so far, optionally of one method. */
     sent(method) {
