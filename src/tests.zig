@@ -16,6 +16,7 @@ test {
     _ = @import("settings_commands.zig");
     _ = @import("extensions_bridge.zig");
     _ = @import("history_service.zig");
+    _ = @import("bookmarks_service.zig");
     _ = @import("objc.zig");
     _ = @import("ui_tests.zig");
     _ = @import("tab_hover_tests.zig");

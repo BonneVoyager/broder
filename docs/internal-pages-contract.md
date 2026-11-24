@@ -1,7 +1,7 @@
 # Internal pages protocol v1
 
-Settings, History and Extensions use `broder://settings/`, `broder://history/`
-and `broder://extensions/`.
+Settings, History, Bookmarks and Extensions use `broder://settings/`,
+`broder://history/`, `broder://bookmarks/` and `broder://extensions/`.
 Assets are fixed bundled files, never arbitrary filesystem paths. Each page has
 `index.html`, `page.js`; shared files appear under `/shared/client.js` and
 `/shared/style.css` on either host. Production has no mock fallback.
@@ -14,7 +14,7 @@ registered view, live main document and page-specific methods before dispatch.
 The client unwraps result, throws structured errors, times out, and limits
 outstanding requests. Native cancellation settles pending replies once.
 
-`window.__broderChanged({kind:"settings"|"history"|"extensions"})` invalidates a snapshot.
+`window.__broderChanged({kind:"settings"|"history"|"bookmarks"|"extensions"})` invalidates a snapshot.
 Native code passes data using structured JavaScript arguments. Clients also
 refresh on visibility/pageshow to recover missed changes.
 
@@ -153,6 +153,32 @@ Shift-click applies the clicked checkbox's new state to the inclusive range from
 the previous checkbox click, in displayed order, including loaded pages. Search
 changes clear selection; refresh retains selection only for surviving rows.
 Delete is enabled with a nonempty selection and disabled while deletion is pending.
+
+## Bookmarks
+
+The `bookmarks` table holds rows of `type` `link` or `group`. A link may belong
+to one group through `parent_id`; groups are top level and deleting one deletes
+its links. A URL is bookmarked at most once. Links are created only natively:
+**Bookmark This Page** (⌘D) adds the selected HTTP, HTTPS or file page as an
+ungrouped link, or removes its bookmark; the menu item and palette command read
+**Remove Bookmark** when the page is bookmarked. **Show Bookmarks** is ⌥⌘B.
+Typed palette queries list matching links after leading commands and the web
+search suggestion, above tabs and history, titled `Group > Link` (a link without
+a title shows its URL). A bookmarked page that is open offers its tab instead,
+and a listed bookmark hides its history row.
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `bookmarks.get` | `{}` | `{items:[{id,type,title,url,parentId}],private}`; groups first, then links, each by title |
+| `bookmarks.open` | `{id}` | Opens the link in a new tab; `{}` |
+| `bookmarks.createGroup` | `{title}` | `{id}`; the trimmed title must not be empty |
+| `bookmarks.update` | `{id,title?,parentId?}` | Renames a link or group, or moves a link into a group (`parentId` a group ID) or out of one (`null`); `{}` |
+| `bookmarks.delete` | `{ids:string[]}` | Atomically deletes links and groups; missing IDs are ignored; `{}` |
+
+IDs are canonical decimal i64 strings and titles at most 1024 UTF-8 bytes.
+Each request is validated before its first write. Bookmarks belong to the
+caller's session, so a private window's bookmarks are temporary. Committed
+changes notify `kind:"bookmarks"`.
 
 ## Extensions
 

@@ -18,6 +18,8 @@ export class Element extends EventTarget {
   }
   replaceChildren(...children) { this.children = []; this._text = ''; this.append(...children); }
   remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this); }
+  replaceWith(other) { const parent = this.parentElement; if (!parent) return; other.parentElement = parent; parent.children = parent.children.map(child => child === this ? other : child); }
+  select() {}
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   getAttribute(name) { return this.attributes.get(name); }
   removeAttribute(name) { this.attributes.delete(name); }

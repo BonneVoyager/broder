@@ -156,7 +156,12 @@ pub fn resolve(db: Database, value: o.Id) !?Resolved {
     const row = try db.query("SELECT url FROM visits WHERE id=?", &.{.{ .integer = id }});
     defer row.deinit();
     if (!try row.next()) return null;
-    const raw = row.text(0);
+    return .{ .url = try destination(row.text(0)), .id = id };
+}
+
+/// An autoreleased NSURL for a canonical HTTP, HTTPS or file address; anything
+/// else, including privileged internal pages, is an invalid destination.
+pub fn destination(raw: []const u8) !o.Id {
     if (raw.len == 0 or !std.unicode.utf8ValidateSlice(raw)) return error.InvalidDestination;
     for (raw) |c| if (std.ascii.isControl(c) or c == ' ' or c == '\\') return error.InvalidDestination;
     const url = address.url(raw) orelse return error.InvalidDestination;
@@ -167,7 +172,7 @@ pub fn resolve(db: Database, value: o.Id) !?Resolved {
     } else if (std.mem.eql(u8, scheme, "file")) {
         if (!std.mem.startsWith(u8, o.text(o.send(url, "path", o.Id, .{})), "/")) return error.InvalidDestination;
     } else return error.InvalidDestination;
-    return .{ .url = url, .id = id };
+    return url;
 }
 
 fn request(search: []const u8, cursor: o.Id) o.Id {

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Bookmarks — Broder</title>
+  <link rel="stylesheet" href="/shared/style.css">
+  <script type="module" src="/page.js"></script>
+</head>
+<body class="bookmarks-page">
+<main>
+  <header><h1>Bookmarks</h1><p id="scope" class="scope">Press ⌘D on a page to bookmark it.</p></header>
+  <label class="search" for="search">Search bookmarks<input id="search" type="search" placeholder="Search titles, addresses and groups" autocomplete="off" spellcheck="false"></label>
+  <div class="new-group">
+    <input id="group-name" type="text" placeholder="New group name" aria-label="New group name" autocomplete="off" maxlength="200">
+    <button id="add-group" type="button" disabled>Add Group</button>
+  </div>
+  <p id="error" class="error notice" role="alert"></p>
+  <p id="status" class="secondary" role="status" aria-live="polite">Loading bookmarks…</p>
+  <button id="retry" type="button" hidden>Try Again</button>
+  <div id="bookmarks"></div>
+</main>
+</body>
+</html>

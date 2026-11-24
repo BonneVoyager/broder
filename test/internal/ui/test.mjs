@@ -756,3 +756,60 @@ test('history deletion sends exact selected IDs, prevents duplicates, keeps fail
   assert.equal(remove.disabled, true);
   assert.equal(env.get('selection-status').textContent, '');
 });
+
+const plain = value => JSON.parse(JSON.stringify(value));
+function bookmarksFixture() {
+  return { private: false, items: [
+    { id: '1', type: 'group', title: 'Work', url: null, parentId: null },
+    { id: '3', type: 'link', title: '', url: 'https://plain.test/<b>', parentId: null },
+    { id: '2', type: 'link', title: 'Tracker', url: 'https://tracker.test/', parentId: '1' },
+  ] };
+}
+test('bookmarks list groups, open and move links by ID and treat titles as text', async () => {
+  const messages = [];
+  const env = await environment('bookmarks', message => { messages.push(message); return reply(message, message.method === 'bookmarks.get' ? bookmarksFixture() : {}); });
+  const [ungrouped, work] = env.get('bookmarks').children;
+  assert.equal(env.get('bookmarks').children.length, 2);
+  assert.equal(ungrouped.children[0].textContent, 'No Group');
+  assert.equal(work.children[0].children[0].textContent, 'Work');
+  const [info, actions] = ungrouped.children[1].children[0].children;
+  assert.equal(info.children[0].textContent, 'https://plain.test/<b>');
+  assert.equal(info.children[0].children.length, 0);
+  assert.equal(env.get('status').textContent, '2 bookmarks');
+  info.children[0].click(); await tick();
+  assert.deepEqual(plain([messages.at(-1).method, messages.at(-1).params]), ['bookmarks.open', { id: '3' }]);
+  const group = actions.children[0];
+  assert.deepEqual(plain(group.options.map(option => option.textContent)), ['No Group', 'Work']);
+  group.value = '1';
+  group.dispatchEvent(new Event('change')); await tick();
+  assert.deepEqual(plain(messages.at(-2).params), { id: '3', parentId: '1' });
+  assert.equal(messages.at(-1).method, 'bookmarks.get');
+  env.get('search').value = 'WORK';
+  env.get('search').dispatchEvent(new Event('input'));
+  assert.equal(env.get('bookmarks').children.length, 1);
+  assert.equal(env.get('status').textContent, '1 of 2 bookmarks');
+});
+test('bookmarks confirm deleting a group with links, rename on Return and add groups', async () => {
+  const messages = [];
+  const env = await environment('bookmarks', message => { messages.push(message); return reply(message, message.method === 'bookmarks.get' ? bookmarksFixture() : message.method === 'bookmarks.createGroup' ? { id: '9' } : {}); });
+  const work = env.get('bookmarks').children[1];
+  const [rename, remove] = work.children[0].children[1].children;
+  remove.click(); await tick();
+  assert.equal(messages.length, 1);
+  assert.match(remove.textContent, /Delete 1 Bookmark Too/);
+  remove.click(); await tick();
+  assert.deepEqual(plain([messages[1].method, messages[1].params]), ['bookmarks.delete', { ids: ['1'] }]);
+  rename.click();
+  const input = work.children[0].children[0];
+  assert.equal(input.tagName, 'INPUT');
+  input.value = 'Projects';
+  const enter = new Event('keydown'); enter.key = 'Enter'; enter.preventDefault = () => {};
+  input.dispatchEvent(enter); await tick();
+  assert.deepEqual(plain(messages.find(message => message.method === 'bookmarks.update').params), { id: '1', title: 'Projects' });
+  env.get('group-name').value = '  Reading  ';
+  env.get('group-name').dispatchEvent(new Event('input'));
+  assert.equal(env.get('add-group').disabled, false);
+  env.get('add-group').click(); await tick();
+  assert.deepEqual(plain(messages.find(message => message.method === 'bookmarks.createGroup').params), { title: 'Reading' });
+  assert.equal(env.get('group-name').value, '');
+});

@@ -67,7 +67,7 @@ export function subscribe(kind, listener) {
 }
 
 globalThis.__broderChanged = event => {
-  if (!event || (event.kind !== 'settings' && event.kind !== 'history' && event.kind !== 'extensions')) return;
+  if (!event || !['settings', 'history', 'extensions', 'bookmarks'].includes(event.kind)) return;
   for (const entry of listeners) if (entry.kind === event.kind) entry.listener();
 };
 

@@ -6,3 +6,5 @@ pub const client_js = @embedFile("shared/client.js");
 pub const style_css = @embedFile("shared/style.css");
 pub const extensions_html = @embedFile("extensions/index.html");
 pub const extensions_js = @embedFile("extensions/page.js");
+pub const bookmarks_html = @embedFile("bookmarks/index.html");
+pub const bookmarks_js = @embedFile("bookmarks/page.js");

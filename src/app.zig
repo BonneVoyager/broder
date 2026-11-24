@@ -23,6 +23,7 @@ const chrome_look = @import("appearance.zig");
 const app_links = @import("app_links.zig");
 const settings_commands = @import("settings_commands.zig");
 const history_service = @import("history_service.zig");
+const bookmarks_service = @import("bookmarks_service.zig");
 const extensions_bridge = @import("extensions_bridge.zig");
 const j = @import("internal_json.zig");
 pub var icon_cache = favicons.Cache{ .changed = navigation.iconsChanged };
@@ -133,7 +134,7 @@ pub fn appearanceChanged() void {
 fn contentFrame(size: o.Size) o.Rect {
     return o.rect(content_inset, content_top, @max(0, size.width - content_inset * 2), @max(0, size.height - content_top - content_inset));
 }
-pub const Action = enum(isize) { new_tab, new_window, new_private_window, address, palette, close_tab, close_window, close_others, reopen, reopen_tab, reopen_window, back, forward, reload, reload_origin, stop, history, downloads, settings, extensions, find, find_selection, find_next, find_previous, zoom_in, zoom_out, zoom_reset, next_tab, previous_tab, inspector, profile, open_file, save_page, print_page, fullscreen, minimize, quit, toggle_tab_orientation };
+pub const Action = enum(isize) { new_tab, new_window, new_private_window, address, palette, close_tab, close_window, close_others, reopen, reopen_tab, reopen_window, back, forward, reload, reload_origin, stop, history, downloads, settings, extensions, find, find_selection, find_next, find_previous, zoom_in, zoom_out, zoom_reset, next_tab, previous_tab, inspector, profile, open_file, save_page, print_page, fullscreen, minimize, quit, toggle_tab_orientation, bookmarks, bookmark_page };
 fn privateColor(lightness: f64) Id {
     return send(o.cls("NSColor"), "colorWithSRGBRed:green:blue:alpha:", Id, .{ lightness * 1.15, lightness * 0.72, lightness * 1.65, @as(f64, 1) });
 }
@@ -359,7 +360,7 @@ pub const Window = struct {
     pub fn supportsAction(self: *Window, action: Action) bool {
         if (!self.popup) return true;
         return switch (action) {
-            .address, .palette, .new_tab, .reopen, .reopen_tab, .open_file, .history, .downloads, .settings, .extensions, .toggle_tab_orientation, .next_tab, .previous_tab, .close_others => false,
+            .address, .palette, .new_tab, .reopen, .reopen_tab, .open_file, .history, .downloads, .settings, .extensions, .bookmarks, .toggle_tab_orientation, .next_tab, .previous_tab, .close_others => false,
             else => true,
         };
     }
@@ -415,6 +416,12 @@ pub const Window = struct {
         if (self.popup) return false;
         const tab = self.selected() orelse return false;
         return tab.kind == .web and tab.web == null and o.text(tab.url).len == 0;
+    }
+    /// The selected website tab when its address can be bookmarked.
+    pub fn bookmarkableTab(self: *Window) ?*Tab {
+        const tab = self.selected() orelse return null;
+        if (tab.kind != .web) return null;
+        return if (bookmarks_service.state(self.store.db, o.text(tab.url)) == .unavailable) null else tab;
     }
     pub fn web(self: *Window) Id {
         return if (self.selected()) |tab| tab.web else null;
@@ -1122,7 +1129,10 @@ pub const Window = struct {
         var search_at: ?usize = null;
         while (try rows.next()) {
             if (search_at == null and !std.mem.startsWith(u8, rows.text(0), "command-")) search_at = self.results.items.len;
-            if (commandAction(rows.text(4))) |action| if (!self.supportsAction(action)) continue;
+            if (commandAction(rows.text(4))) |action| {
+                if (!self.supportsAction(action)) continue;
+                if (action == .bookmark_page and self.bookmarkableTab() == null) continue;
+            }
             try self.results.append(alloc, .{ .title = o.retain(str(rows.text(1))), .subtitle = o.retain(str(rows.text(2))), .symbol = o.retain(str(rows.text(3))), .action = o.retain(str(rows.text(4))), .address = if (rows.isNull(5)) null else o.retain(str(rows.text(5))), .tab = if (rows.isNull(6)) null else o.retain(str(rows.text(6))), .window = if (rows.isNull(7)) null else o.retain(str(rows.text(7))), .source_visit = if (std.mem.startsWith(u8, rows.text(0), "history-")) std.fmt.parseInt(i64, rows.text(0)[8..], 10) catch null else null });
         }
         if (destination) |d| if (d.kind != .navigation and !d.force_search) {
@@ -1168,7 +1178,7 @@ pub const Window = struct {
                 .title = o.text(r.title),
                 .subtitle = o.text(r.subtitle),
                 .symbol = o.text(r.symbol),
-                .section = if (eqText(r.action, "tab")) .tabs else if (eqText(r.action, "ask")) .agent else if (eqText(r.action, "navigate")) (if (eqText(r.symbol, "magnifyingglass")) .web else .navigation) else if (r.address == null) .commands else .history,
+                .section = if (eqText(r.action, "tab")) .tabs else if (eqText(r.action, "bookmark")) .bookmarks else if (eqText(r.action, "ask")) .agent else if (eqText(r.action, "navigate")) (if (eqText(r.symbol, "magnifyingglass")) .web else .navigation) else if (r.address == null) .commands else .history,
                 .tall = r.address != null or r.tab != null,
             };
         }
@@ -1216,6 +1226,7 @@ pub const Window = struct {
                     .settings => .settings,
                     .history => .history,
                     .extensions => .extensions,
+                    .bookmarks => .bookmarks,
                 });
                 return;
             }
@@ -1596,6 +1607,7 @@ pub fn pageForKind(kind: model.Kind) ?internal_pages.Page {
         .settings => .settings,
         .history => .history,
         .extensions => .extensions,
+        .bookmarks => .bookmarks,
         else => null,
     };
 }
@@ -1906,7 +1918,7 @@ pub fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: W
     return w;
 }
 fn commandAction(name: []const u8) ?Action {
-    inline for (.{ .{ "newTab", Action.new_tab }, .{ "newWindow", Action.new_window }, .{ "newPrivateWindow", Action.new_private_window }, .{ "history", Action.history }, .{ "downloads", Action.downloads }, .{ "settings", Action.settings }, .{ "extensions", Action.extensions }, .{ "toggleTabOrientation", Action.toggle_tab_orientation }, .{ "reload", Action.reload }, .{ "back", Action.back }, .{ "forward", Action.forward }, .{ "reopen", Action.reopen }, .{ "reopenTab", Action.reopen_tab }, .{ "reopenWindow", Action.reopen_window }, .{ "find", Action.find }, .{ "openFile", Action.open_file }, .{ "savePage", Action.save_page }, .{ "print", Action.print_page }, .{ "fullscreen", Action.fullscreen }, .{ "minimize", Action.minimize }, .{ "inspector", Action.inspector }, .{ "quit", Action.quit } }) |entry| {
+    inline for (.{ .{ "newTab", Action.new_tab }, .{ "newWindow", Action.new_window }, .{ "newPrivateWindow", Action.new_private_window }, .{ "history", Action.history }, .{ "downloads", Action.downloads }, .{ "settings", Action.settings }, .{ "extensions", Action.extensions }, .{ "bookmarks", Action.bookmarks }, .{ "bookmarkPage", Action.bookmark_page }, .{ "toggleTabOrientation", Action.toggle_tab_orientation }, .{ "reload", Action.reload }, .{ "back", Action.back }, .{ "forward", Action.forward }, .{ "reopen", Action.reopen }, .{ "reopenTab", Action.reopen_tab }, .{ "reopenWindow", Action.reopen_window }, .{ "find", Action.find }, .{ "openFile", Action.open_file }, .{ "savePage", Action.save_page }, .{ "print", Action.print_page }, .{ "fullscreen", Action.fullscreen }, .{ "minimize", Action.minimize }, .{ "inspector", Action.inspector }, .{ "quit", Action.quit } }) |entry| {
         if (std.mem.eql(u8, name, entry[0])) return entry[1];
     }
     return null;
@@ -1967,15 +1979,21 @@ pub fn perform(w: *Window, action: Action) !void {
             }
         },
         .stop => send(w.web(), "stopLoading", void, .{}),
-        .history, .downloads, .settings, .extensions => {
+        .history, .downloads, .settings, .extensions, .bookmarks => {
             _ = try w.store.native(switch (action) {
                 .history => .history,
                 .downloads => .downloads,
                 .extensions => .extensions,
+                .bookmarks => .bookmarks,
                 else => .settings,
             });
             w.dismissPalette();
             try w.sync();
+        },
+        .bookmark_page => {
+            const tab = w.bookmarkableTab() orelse return;
+            _ = try bookmarks_service.toggle(w.store.db, o.text(tab.url), o.text(tab.title));
+            notifyInternal(.bookmarks, w.store.db);
         },
         .find => w.showFind(),
         .find_selection => {

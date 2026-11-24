@@ -11,6 +11,7 @@ pub const Kind = enum {
     downloads,
     settings,
     extensions,
+    bookmarks,
     pub fn title(self: Kind) []const u8 {
         return switch (self) {
             .web => "New Tab",
@@ -18,6 +19,7 @@ pub const Kind = enum {
             .downloads => "Downloads",
             .settings => "Settings",
             .extensions => "Extensions",
+            .bookmarks => "Bookmarks",
         };
     }
     pub fn symbol(self: Kind) []const u8 {
@@ -27,6 +29,7 @@ pub const Kind = enum {
             .downloads => "arrow.down.circle",
             .settings => "gearshape",
             .extensions => "puzzlepiece.extension",
+            .bookmarks => "bookmark",
         };
     }
 };
@@ -319,7 +322,7 @@ pub const Store = struct {
         try self.db.execute("UPDATE tabs SET url=? WHERE id=?", &.{ t(a.absolute(url)), obj(selected_id) });
         return selected_id;
     }
-    /// The most tabs, history and commands one search returns.
+    /// The most bookmarks, tabs, history and commands one search returns.
     pub const search_matches = 14;
     pub fn search(self: Store, query: []const u8) !sql.Query {
         return self.searchWithTabMode(query, false);
@@ -328,7 +331,7 @@ pub const Store = struct {
         return self.db.query(@embedFile("search.sql"), &.{ obj(self.window), t(query), obj(try self.selected()), .{ .integer = @intFromBool(vertical) }, .{ .integer = search_matches } });
     }
     pub fn attached(self: Store, at: f64) !sql.Query {
-        return self.db.query("SELECT tabs.id,CASE WHEN tabs.id=windows.selected_tab_id THEN NULL ELSE tab_focus.last_active_at+60 END FROM tabs JOIN windows ON tabs.window_id=windows.id LEFT JOIN tab_focus ON tab_focus.tab_id=tabs.id WHERE tabs.window_id=? AND tabs.kind IN ('web','settings','history','extensions') AND (tabs.id=windows.selected_tab_id OR tab_focus.last_active_at+60>?) ORDER BY (tabs.id=windows.selected_tab_id) DESC,tab_focus.sequence DESC LIMIT 10", &.{ obj(self.window), .{ .real = at } });
+        return self.db.query("SELECT tabs.id,CASE WHEN tabs.id=windows.selected_tab_id THEN NULL ELSE tab_focus.last_active_at+60 END FROM tabs JOIN windows ON tabs.window_id=windows.id LEFT JOIN tab_focus ON tab_focus.tab_id=tabs.id WHERE tabs.window_id=? AND tabs.kind IN ('web','settings','history','extensions','bookmarks') AND (tabs.id=windows.selected_tab_id OR tab_focus.last_active_at+60>?) ORDER BY (tabs.id=windows.selected_tab_id) DESC,tab_focus.sequence DESC LIMIT 10", &.{ obj(self.window), .{ .real = at } });
     }
 };
 pub fn record(db: Database, url: o.Id, title: []const u8, at: f64, aliases: []const o.Id) !?i64 {
@@ -806,6 +809,59 @@ test "palette lists typed commands first, hides the current tab and demotes the 
     try std.testing.expect(saw_left);
     // With nothing typed, commands stay below tabs.
     try std.testing.expect(!std.mem.eql(u8, last_action[0..last_len], "tab"));
+}
+
+test "palette favours typed bookmarks named by group and drops their duplicate rows" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var store = try Store.init(db, null);
+    defer store.deinit();
+    try db.exec(
+        \\INSERT INTO bookmarks(id,type,title,created_at) VALUES(1,'group','Work',0);
+        \\INSERT INTO bookmarks(id,type,parent_id,title,url,created_at) VALUES(2,'link',1,'Tracker','https://tracker.test/',1),(3,'link',NULL,'','https://plain.test/needle',2),(4,'link',NULL,'Needle open','https://open.test/',3);
+        \\INSERT INTO visits(id,url,title,visited_at) VALUES(1,'https://plain.test/needle','Needle visit',10),(2,'https://history.test/','Needle history',5);
+    );
+    _ = try store.add(.web, a.url("https://open.test/"), true);
+    _ = try store.add(.web, a.url("https://current.test/"), true);
+    try db.exec("UPDATE tabs SET title='Needle tab' WHERE url='https://open.test/'");
+    const typed = try store.search("needle");
+    defer typed.deinit();
+    // An untitled link shows its address; the open tab replaces its bookmark,
+    // and the bookmark replaces its history.
+    try std.testing.expect(try typed.next());
+    try std.testing.expectEqualStrings("bookmark-3", typed.text(0));
+    try std.testing.expectEqualStrings("https://plain.test/needle", typed.text(1));
+    try std.testing.expectEqualStrings("https://plain.test/needle", typed.text(5));
+    try std.testing.expect(try typed.next());
+    try std.testing.expectEqualStrings("tab", typed.text(4));
+    try std.testing.expect(try typed.next());
+    try std.testing.expectEqualStrings("history-2", typed.text(0));
+    try std.testing.expect(!try typed.next());
+    const group = try store.search("work");
+    defer group.deinit();
+    try std.testing.expect(try group.next());
+    try std.testing.expectEqualStrings("Work > Tracker", group.text(1));
+    try std.testing.expectEqualStrings("bookmark", group.text(4));
+    try std.testing.expect(!try group.next());
+    const empty = try store.search("");
+    defer empty.deinit();
+    while (try empty.next()) try std.testing.expect(!std.mem.eql(u8, empty.text(4), "bookmark"));
+    // The bookmark command names what it will do to the selected page.
+    try db.exec("UPDATE tabs SET url='https://tracker.test/' WHERE url='https://current.test/'");
+    const command = try store.search("bookmark");
+    defer command.deinit();
+    var titles: [2][]const u8 = undefined;
+    var count: usize = 0;
+    while (try command.next()) if (std.mem.startsWith(u8, command.text(0), "command-")) {
+        titles[count] = try std.testing.allocator.dupe(u8, command.text(1));
+        count += 1;
+    };
+    defer for (titles[0..count]) |title| std.testing.allocator.free(title);
+    try std.testing.expectEqual(@as(usize, 2), count);
+    try std.testing.expectEqualStrings("Show Bookmarks", titles[0]);
+    try std.testing.expectEqualStrings("Remove Bookmark", titles[1]);
 }
 
 test "palette history is latest per URL suppresses open tabs and is bounded in recency order" {

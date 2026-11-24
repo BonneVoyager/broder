@@ -1,5 +1,5 @@
-//! The handlers behind the native bridge of the Settings, History and Extensions
-//! pages.
+//! The handlers behind the native bridge of the Settings, History, Bookmarks
+//! and Extensions pages.
 const app = @import("app.zig");
 const std = @import("std");
 const o = @import("objc.zig");
@@ -8,6 +8,7 @@ const agent = @import("agent.zig");
 const settings_service = @import("settings_service.zig");
 const settings_commands = @import("settings_commands.zig");
 const history_service = @import("history_service.zig");
+const bookmarks_service = @import("bookmarks_service.zig");
 const extensions_bridge = @import("extensions_bridge.zig");
 const j = @import("internal_json.zig");
 const a = @import("address.zig");
@@ -89,11 +90,12 @@ pub fn patchSettings(w: *Window, params: Id) !void {
 pub fn internalDispatch(web: Id, method: Id, params: Id, token: Id) callconv(.c) void {
     dispatchInternal(web, o.text(method), params, token) catch |err| {
         internal_bridge.reject(token, @errorName(err), switch (err) {
-            error.InvalidParameters, error.InvalidParams, error.InvalidCursor, error.InvalidVisitID => "The request is invalid.",
+            error.InvalidParameters, error.InvalidParams, error.InvalidCursor, error.InvalidVisitID, error.InvalidBookmarkID => "The request is invalid.",
             error.NotAvailable => "This action is unavailable in this browsing session.",
             error.MixedScopes => "Patch application-wide and private-session settings separately.",
             error.UnknownCommand => "This command is not supported.",
             error.MissingVisit => "This history entry no longer exists.",
+            error.MissingBookmark => "This bookmark or group no longer exists.",
             else => "The action could not be completed.",
         });
         report(err);
@@ -149,6 +151,32 @@ fn dispatchInternal(web: Id, method: []const u8, params: Id, token: Id) !void {
             return;
         }
         return error.UnknownMethod;
+    }
+    if (page == .bookmarks) {
+        if (std.mem.eql(u8, method, "bookmarks.get")) {
+            internal_bridge.reply(token, try bookmarks_service.snapshot(w.store.db, params, w.mode == .private));
+            return;
+        }
+        if (std.mem.eql(u8, method, "bookmarks.open")) {
+            try j.keys(params, &.{"id"});
+            const url = try bookmarks_service.resolve(w.store.db, j.get(params, "id")) orelse return error.MissingBookmark;
+            _ = try w.addLinkTabFrom(found.tab.id, url, true, null);
+            try w.sync();
+            internal_bridge.reply(token, j.object());
+            return;
+        }
+        const result = if (std.mem.eql(u8, method, "bookmarks.createGroup"))
+            try bookmarks_service.createGroup(w.store.db, params)
+        else if (std.mem.eql(u8, method, "bookmarks.update")) result: {
+            try bookmarks_service.update(w.store.db, params);
+            break :result j.object();
+        } else if (std.mem.eql(u8, method, "bookmarks.delete")) result: {
+            try bookmarks_service.delete(w.store.db, params);
+            break :result j.object();
+        } else return error.UnknownMethod;
+        internal_bridge.reply(token, result);
+        notifyInternal(.bookmarks, w.store.db);
+        return;
     }
     if (std.mem.eql(u8, method, "settings.get")) {
         try j.keys(params, &.{});

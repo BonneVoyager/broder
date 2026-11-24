@@ -16,7 +16,7 @@ PACKAGER = Path(sys.argv.pop(1)).resolve()
 INTERNAL_ASSETS = (
     'settings/index.html', 'settings/page.js', 'history/index.html',
     'history/page.js', 'extensions/index.html', 'extensions/page.js',
-    'shared/client.js', 'shared/style.css',
+    'bookmarks/index.html', 'bookmarks/page.js', 'shared/client.js', 'shared/style.css',
 )
 
 

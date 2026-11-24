@@ -90,3 +90,20 @@ time { font-size: 12px; color: var(--secondary); white-space: nowrap; padding-to
 .extension-review .actions { margin-top: 16px; flex-wrap: wrap; }
 .extension-logs { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 14px; }
 .extension-log-path { overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
+.bookmarks-page #status { display: block; min-height: 1.5em; }
+.new-group { display: flex; gap: 8px; margin: 0 0 18px; }
+.new-group input, .rename { min-width: 0; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); padding: 5px 10px; min-height: 32px; }
+.new-group input { flex: 1; }
+.rename { width: 100%; }
+.group-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.group-heading h2 { margin: 0; overflow-wrap: anywhere; }
+.group-heading .rename { font-weight: 650; }
+.bookmark-list { list-style: none; padding: 0; margin: 10px 0 0; }
+.bookmark-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; padding: 10px 0; border-top: 1px solid var(--border); }
+.bookmark-info { min-width: 0; }
+.bookmark-open { display: block; border: 0; padding: 0; border-radius: 3px; min-height: 0; text-align: left; background: transparent; color: var(--accent); max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bookmark-url { margin-top: 3px; font-size: 12px; color: var(--secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bookmark-item select { min-width: 0; max-width: 160px; }
+@media (max-width: 520px) {
+  .bookmark-item { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+}

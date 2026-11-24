@@ -44,6 +44,7 @@ fn asset(key: o.Id) callconv(.c) o.Id {
         .{ "settings/index.html", assets.settings_html },     .{ "settings/page.js", assets.settings_js },
         .{ "history/index.html", assets.history_html },       .{ "history/page.js", assets.history_js },
         .{ "extensions/index.html", assets.extensions_html }, .{ "extensions/page.js", assets.extensions_js },
+        .{ "bookmarks/index.html", assets.bookmarks_html },   .{ "bookmarks/page.js", assets.bookmarks_js },
         .{ "shared/client.js", assets.client_js },            .{ "shared/style.css", assets.style_css },
     };
     inline for (entries) |entry| {

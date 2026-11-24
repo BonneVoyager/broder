@@ -110,7 +110,7 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&checks.step);
     }
     const lanes = .{
-        .{ "test-services", "Run internal page service and route tests", &.{ "internal history", "settings mutations", "internal routes", "extension requests" } },
+        .{ "test-services", "Run internal page service and route tests", &.{ "internal history", "bookmark", "settings mutations", "internal routes", "extension requests" } },
         .{ "test-internal", "Run actual WebKit internal page integration tests", &.{ "internal host", "internal pages" } },
         .{ "test-agent", "Run agent server, HTTP bridge and chat tab tests", &.{"agent"} },
     };
@@ -244,7 +244,7 @@ fn addBundle(b: *std.Build, app: *std.Build.Step.Compile) Bundle {
     _ = files.addCopyFile(b.path("resources/Info.plist"), "Contents/Info.plist");
     _ = files.addCopyFile(b.path("resources/AppIcon.icns"), "Contents/Resources/AppIcon.icns");
     _ = files.addCopyFile(b.path("src/unicode/LICENSE.txt"), "Contents/Resources/Unicode-LICENSE.txt");
-    for ([_][]const u8{ "settings/index.html", "settings/page.js", "history/index.html", "history/page.js", "extensions/index.html", "extensions/page.js", "shared/client.js", "shared/style.css" }) |asset| {
+    for ([_][]const u8{ "settings/index.html", "settings/page.js", "history/index.html", "history/page.js", "extensions/index.html", "extensions/page.js", "bookmarks/index.html", "bookmarks/page.js", "shared/client.js", "shared/style.css" }) |asset| {
         _ = files.addCopyFile(b.path(b.fmt("resources/internal/{s}", .{asset})), b.fmt("Contents/Resources/internal/{s}", .{asset}));
     }
     for ([_][]const u8{ "server/index.html", "server/main.js", "server/server.js", "server/http.js", "server/router.js", "server/chats.js", "server/processes.js", "server/jsonrpc.js", "server/harness/index.js", "server/harness/codex.js", "ui/index.html", "ui/chat.css", "ui/chat.js", "ui/api.js", "ui/markdown.js", "ui/icon.svg" }) |asset| {

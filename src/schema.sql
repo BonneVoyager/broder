@@ -58,6 +58,18 @@ CREATE TABLE IF NOT EXISTS visit_links (
   visit_id INTEGER NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
   url TEXT NOT NULL, PRIMARY KEY(visit_id, url)
 );
+-- A link optionally belongs to a group; groups are top level and hold links.
+-- Deleting a group deletes its links. A URL is bookmarked at most once.
+CREATE TABLE IF NOT EXISTS bookmarks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  type TEXT NOT NULL CHECK(type IN ('link','group')),
+  parent_id INTEGER REFERENCES bookmarks(id) ON DELETE CASCADE,
+  title TEXT NOT NULL, url TEXT, created_at REAL NOT NULL,
+  CHECK((type='link')=(url IS NOT NULL)),
+  CHECK(type='link' OR parent_id IS NULL)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS bookmarks_by_url ON bookmarks(url);
+CREATE INDEX IF NOT EXISTS bookmarks_by_parent ON bookmarks(parent_id);
 CREATE TABLE IF NOT EXISTS commands (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, shortcut TEXT NOT NULL, symbol TEXT NOT NULL
 );

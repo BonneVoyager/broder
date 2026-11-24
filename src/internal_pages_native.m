@@ -9,12 +9,12 @@ static char hostKey;
 static NSString *const policy = @"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 static BOOL documentURL(NSURL *url) {
-    return [@[@"broder://settings/", @"broder://history/", @"broder://extensions/"] containsObject:url.absoluteString];
+    return [@[@"broder://settings/", @"broder://history/", @"broder://extensions/", @"broder://bookmarks/"] containsObject:url.absoluteString];
 }
 static NSString *assetKey(NSURL *url) {
     // Compare exact serialization, not decoded filesystem paths. Encodings, ports,
     // credentials, queries and fragments are deliberately outside the allowlist.
-    for (NSString *host in @[@"settings", @"history", @"extensions"]) {
+    for (NSString *host in @[@"settings", @"history", @"extensions", @"bookmarks"]) {
         NSString *base = [NSString stringWithFormat:@"broder://%@/", host];
         if ([url.absoluteString isEqual:base]) return [host stringByAppendingString:@"/index.html"];
         for (NSString *path in @[@"page.js", @"shared/client.js", @"shared/style.css"]) {
@@ -182,7 +182,8 @@ static NSString *assetKey(NSURL *url) {
         reject(@"invalid_request", @"Malformed or oversized request."); return;
     }
     NSArray *allowed = [self.route isEqual:@"broder://settings/"] ? @[@"settings.get", @"settings.patch", @"commands.execute"] :
-        [self.route isEqual:@"broder://extensions/"] ? @[@"extensions.get", @"extensions.install", @"extensions.cancel", @"extensions.setEnabled", @"extensions.remove", @"extensions.options", @"extensions.openStore", @"extensions.revealLog"] : @[@"history.query", @"history.open", @"history.delete"];
+        [self.route isEqual:@"broder://extensions/"] ? @[@"extensions.get", @"extensions.install", @"extensions.cancel", @"extensions.setEnabled", @"extensions.remove", @"extensions.options", @"extensions.openStore", @"extensions.revealLog"] :
+        [self.route isEqual:@"broder://bookmarks/"] ? @[@"bookmarks.get", @"bookmarks.open", @"bookmarks.createGroup", @"bookmarks.update", @"bookmarks.delete"] : @[@"history.query", @"history.open", @"history.delete"];
     if (![allowed containsObject:method]) { reject(@"unknown_method", @"This method is not available on this page."); return; }
     for (BroderInternalReply *pending in self.pending) {
         if ([pending.identifier isEqual:identifier]) { reject(@"duplicate_id", @"Request ID is already pending."); return; }

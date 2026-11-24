@@ -3,6 +3,8 @@ INSERT INTO commands(id, title, shortcut, symbol) VALUES
   ('newPrivateWindow', 'New Private Window', '⇧⌘N', 'lock.shield'),
   ('newWindow', 'New Window', '⌘N', 'macwindow.badge.plus'),
   ('history', 'Show History', '⌘Y', 'clock'),
+  ('bookmarks', 'Show Bookmarks', '⌥⌘B', 'bookmark'),
+  ('bookmarkPage', 'Bookmark This Page', '⌘D', 'bookmark.fill'),
   ('downloads', 'Show Downloads', '⌥⌘L', 'arrow.down.circle'),
   ('settings', 'Settings', '⌘,', 'gearshape'),
   ('extensions', 'Extensions', '', 'puzzlepiece.extension'),
