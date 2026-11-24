@@ -66,6 +66,27 @@ user chose it, and a failed launch is reported. The tests replace NSWorkspace
 lookups, launches and default changes with TextEdit/Preview fixtures, so no app
 launches and the Mac's registrations are untouched.
 
+`zig build test -Doptimize=debug -Dtest-filter='loses in a process swap'` covers
+a WebKit fault that saved a page as a download instead of opening it, first seen
+when typing youtube.com right after launch. It takes three things together: the
+address reaches the site through a redirect that a page's own fetch left in
+WebKit's cache (YouTube's pages fetch youtube.com on every visit), the site's
+service worker is registered but not running, and the page sets
+Cross-Origin-Opener-Policy. WebKit then streams the page to the old process,
+which shows it without its response headers, swaps to a new process and asks
+Broder about a response it no longer has. Broder used to answer "download".
+Only a response can ask for that now: without one Broder loads the page again,
+once, in place. The test builds that state against the loopback server and
+checks that the page opens under its own response headers, nothing is
+downloaded, and the two loads are one visit and one back-forward entry. A second
+page sends its content a second after its headers, so the response is lost
+before WebKit has shown anything and the tab still shows the page it is leaving.
+The fault needs a tab that has not swapped processes for the redirect: a new
+tab, or one leaving a page of the same site. WebKit only loses responses to GET
+requests, so `-Dtest-filter='lost response to a form'` hands the delegate a
+stand-in for a lost POST response and checks that it is cancelled without
+loading again.
+
 `zig build test -Doptimize=debug -Dtest-filter='GPU process'` covers recycling
 WebKit's GPU process. On macOS 27 the GPU process can keep a closed page's
 connection, and all of its IOSurfaces, after the web process exits. Closing

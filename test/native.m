@@ -857,6 +857,28 @@ void *broder_test_resume_web(void *download) {
     return (__bridge_retained void *)web;
 }
 
+// A navigation response WebKit no longer has, as the navigation delegate sees
+// it, for a request no page can be made to lose: WebKit loses only GET ones.
+@interface BroderLostResponseFixture : NSObject
+@property(strong) NSURLRequest *request;
+@end
+@implementation BroderLostResponseFixture
+- (NSURLResponse *)response { return nil; }
+- (BOOL)isForMainFrame { return YES; }
+- (BOOL)canShowMIMEType { return NO; }
+- (NSURLRequest *)_request { return self.request; }
+@end
+void *broder_test_lost_response(const char *method) {
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://form.broder.test/submit"]];
+    request.HTTPMethod = @(method);
+    BroderLostResponseFixture *response = [BroderLostResponseFixture new];
+    response.request = request;
+    return (__bridge_retained void *)response;
+}
+void *broder_test_response_policy(long *policy) {
+    return (__bridge_retained void *)[^(WKNavigationResponsePolicy decided) { *policy = decided; } copy];
+}
+
 // This proxy trusts only the ephemeral loopback TLS fixture. It forwards every
 // navigation callback to the real browser delegate without changing system trust.
 @interface BroderTestTLSDelegate : NSObject <WKNavigationDelegate>

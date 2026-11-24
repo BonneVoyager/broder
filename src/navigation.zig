@@ -52,26 +52,67 @@ pub fn didStart(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
         found.tab.app_link_dismissed = false;
         found.tab.clearPendingAppLink();
         if (found.tab.cell) |*cell| cell.setLoading(send(web, "isLoading", bool, .{}));
-        found.tab.navigation_source = model.takeVisitSource(found.window.store.db, found.tab.id, found.tab.visit) catch |e| blk: {
-            report(e);
-            break :blk found.tab.visit;
-        };
+        // A load that recovers a lost response continues the visit it interrupted.
+        if (navigation != found.tab.recovery) {
+            o.release(found.tab.recovery);
+            found.tab.recovery = null;
+            found.tab.navigation_source = model.takeVisitSource(found.window.store.db, found.tab.id, found.tab.visit) catch |e| blk: {
+                report(e);
+                break :blk found.tab.visit;
+            };
+            found.tab.navigation_recorded = false;
+        }
         o.release(found.tab.navigation);
         found.tab.navigation = o.retain(navigation);
-        found.tab.navigation_pending = true;
-        found.tab.navigation_recorded = false;
+        found.tab.navigation_pending = !found.tab.navigation_recorded;
         found.tab.icon_generation += 1;
         o.release(found.tab.icon_candidates);
         found.tab.icon_candidates = null;
     }
 }
+/// WebKit can ask about a navigation response it no longer has. It moves a page
+/// that isolates itself from its opener (Cross-Origin-Opener-Policy) to a new
+/// process once the response arrives. If the request came through a redirect
+/// that a page's own fetch left in the cache, into a site whose service worker
+/// was not running, WebKit is already streaming the response to the old
+/// process, which shows the page without its headers, and has nothing left for
+/// the new one. Load the page again, once: in place when the old process has
+/// shown it, so that it stays one history entry.
+fn recoverLostResponse(web: Id, response: Id) void {
+    const found = forWeb(web) orelse return;
+    const tab = found.tab;
+    const url = send(web, "URL", Id, .{});
+    if (tab.kind != .web or url == null or (tab.recovery != null and tab.navigation == tab.recovery)) return;
+    // Loading again would submit a form twice, or turn it into a plain visit.
+    if (send(response, "respondsToSelector:", bool, .{o.sel("_request")})) {
+        const method = send(send(response, "_request", Id, .{}), "HTTPMethod", Id, .{});
+        if (method != null and !std.ascii.eqlIgnoreCase(o.text(method), "GET")) return;
+    }
+    const item = send(send(web, "backForwardList", Id, .{}), "currentItem", Id, .{});
+    const shown = send(item, "URL", Id, .{});
+    const recovery = if (shown != null and send(shown, "isEqual:", bool, .{url}))
+        send(web, "goToBackForwardListItem:", Id, .{item})
+    else
+        send(web, "loadRequest:", Id, .{send(o.cls("NSURLRequest"), "requestWithURL:", Id, .{url})});
+    o.release(tab.recovery);
+    tab.recovery = o.retain(recovery);
+}
 pub fn responsePolicy(_: Id, _: o.Sel, web: Id, response: Id, handler: Id) callconv(.c) void {
+    const resource = send(response, "response", Id, .{});
+    const main = send(response, "isForMainFrame", bool, .{});
+    if (resource == null) {
+        // Only a response can ask to be downloaded. Without one, a download
+        // would fetch the page itself into a file.
+        broder_policy(handler, 0);
+        if (main) recoverLostResponse(web, response);
+        return;
+    }
     const can_show = send(response, "canShowMIMEType", bool, .{});
-    const url = send(send(response, "response", Id, .{}), "URL", Id, .{});
+    const url = send(resource, "URL", Id, .{});
     if (!can_show and send(url, "isFileURL", bool, .{})) {
         // A dropped local document must not turn into a second downloaded copy.
         broder_policy(handler, 0);
-        if (send(response, "isForMainFrame", bool, .{})) {
+        if (main) {
             _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(
                 "<!doctype html><meta name=viewport content='width=device-width'><title>Cannot preview this file</title>" ++
                     "<style>:root{color-scheme:light dark}body{font:16px system-ui;max-width:38em;margin:12vh auto;padding:24px}" ++
@@ -81,7 +122,6 @@ pub fn responsePolicy(_: Id, _: o.Sel, web: Id, response: Id, handler: Id) callc
         }
         return;
     }
-    const resource = send(response, "response", Id, .{});
     const disposition = if (send(resource, "respondsToSelector:", bool, .{o.sel("valueForHTTPHeaderField:")})) o.text(send(resource, "valueForHTTPHeaderField:", Id, .{str("Content-Disposition")})) else "";
     var parts = std.mem.splitScalar(u8, disposition, ';');
     const attachment = std.ascii.eqlIgnoreCase(std.mem.trim(u8, parts.first(), " \t"), "attachment");
@@ -107,6 +147,8 @@ pub fn didCommit(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
 pub fn didFailNavigation(_: Id, _: o.Sel, web: Id, navigation: Id, failure: Id) callconv(.c) void {
     const found = forWeb(web) orelse return;
     if (navigation != found.tab.navigation) return;
+    // A navigation whose response was lost ends here; its recovery carries on.
+    if (found.tab.recovery != null and navigation != found.tab.recovery) return;
     if (found.tab.kind == .web and web_host.showFailure(web, failure)) return;
     found.tab.navigation_pending = false;
     found.tab.navigation_source = null;

@@ -6859,3 +6859,98 @@ test "bookmark dialog names groups edits and removes the selected page" {
     try std.testing.expect(w.dialog == null);
     try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM bookmarks WHERE type='link'", &.{}));
 }
+
+test "a response WebKit loses in a process swap reloads the page instead of downloading it" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    app.download_manager = .{ .db = app.database.?, .delegate = app.delegate, .changed = downloadsChanged, .progress_changed = downloadsProgressChanged };
+    defer {
+        app.download_manager.?.deinit();
+        app.download_manager = null;
+    }
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const directory = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(files, "removeItemAtURL:error:", bool, .{ directory, @as(Id, null) });
+    // The redirect is cached on disk, which a private window does not have.
+    const w = try makeWindow(null, a.url("about:blank"));
+    defer closeWindow(w);
+    try w.store.db.setSetting("downloads.directory", a.absolute(directory));
+    var buffer: [128]u8 = undefined;
+    try load(w, w.selected().?, a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/worker", .{port})));
+    const site = w.web();
+    try testWaitScript(site, "window.workerActive === true");
+    // The regular profile's registrations outlive the test process.
+    defer {
+        o.release(testJavaScript(site, "navigator.serviceWorker.getRegistrations().then(all => Promise.all(all.map(r => r.unregister()))).then(() => window.workerActive = false); true") catch null);
+        testWaitScript(site, "window.workerActive === false") catch {};
+    }
+    // As youtube.com redirects to www.youtube.com: another origin redirects to
+    // the worker's site, and WebKit caches that from a request other than a
+    // navigation.
+    _ = try w.store.add(.web, a.url(try std.fmt.bufPrint(&buffer, "http://localhost:{d}/one", .{port})), true);
+    try w.sync();
+    try testWaitScript(w.web(), "document.title === 'One'");
+    const fetcher = w.selected().?;
+    o.release(try testJavaScript(fetcher.web, "Promise.allSettled(['/redirect-isolated', '/redirect-isolated-late'].map(path => fetch(path, {mode: 'no-cors'}))).then(() => window.cached = true); true"));
+    try testWaitScript(fetcher.web, "window.cached === true");
+    // As after a launch: the site's worker is registered but not running.
+    send(send(send(site, "configuration", Id, .{}), "processPool", Id, .{}), "_terminateServiceWorkers", void, .{});
+    _ = try w.store.add(.web, a.url(try std.fmt.bufPrint(&buffer, "http://localhost:{d}/redirect-isolated", .{port})), true);
+    try w.sync();
+    const tab = w.selected().?;
+    // The page is shown under its own response: its policy forbids the script
+    // that runs when WebKit commits the page without one.
+    try testWaitScript(tab.web, "document.title === 'Isolated' && window.unprotected !== true");
+    try std.testing.expect(w.selected() == tab);
+    try std.testing.expectEqualStrings("/isolated", o.text(send(send(tab.web, "URL", Id, .{}), "path", Id, .{})));
+    try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM downloads", &.{}));
+    // The copy WebKit showed first and its replacement are one visit and one history entry.
+    try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT count(*) FROM visits WHERE tab_id=?", &.{value(tab.id)}));
+    try std.testing.expectEqual(@as(usize, 0), send(send(send(tab.web, "backForwardList", Id, .{}), "backList", Id, .{}), "count", usize, .{}));
+    // A page whose content arrives late is lost before WebKit has shown any of
+    // it, while the tab still shows the page it is leaving.
+    _ = try w.store.add(.web, a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/two", .{port})), true);
+    try w.sync();
+    const leaving = w.selected().?;
+    try testWaitScript(leaving.web, "document.title === 'Two'");
+    const left = leaving.visit.?;
+    send(send(send(site, "configuration", Id, .{}), "processPool", Id, .{}), "_terminateServiceWorkers", void, .{});
+    try load(w, leaving, a.url(try std.fmt.bufPrint(&buffer, "http://localhost:{d}/redirect-isolated-late", .{port})));
+    try testWaitScript(leaving.web, "document.title === 'Isolated' && window.unprotected !== true");
+    try std.testing.expectEqualStrings("/isolated-late", o.text(send(send(leaving.web, "URL", Id, .{}), "path", Id, .{})));
+    try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM downloads", &.{}));
+    try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT count(*) FROM visits WHERE tab_id=? AND source_visit_id=? AND url LIKE '%/isolated-late'", &.{ value(leaving.id), .{ .integer = left } }));
+    try std.testing.expectEqual(@as(i64, 2), try w.store.db.scalar("SELECT count(*) FROM visits WHERE tab_id=?", &.{value(leaving.id)}));
+    try std.testing.expectEqual(@as(usize, 1), send(send(send(leaving.web, "backForwardList", Id, .{}), "backList", Id, .{}), "count", usize, .{}));
+}
+
+extern "c" fn broder_test_lost_response([*:0]const u8) Id;
+extern "c" fn broder_test_response_policy(*isize) Id;
+test "a lost response to a form submission is cancelled without submitting the form again" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, a.url("about:blank"));
+    defer closeWindow(w);
+    const tab = w.selected().?;
+    try testWaitScript(tab.web, "document.readyState === 'complete'");
+    for ([_][*:0]const u8{ "POST", "GET" }) |method| {
+        var policy: isize = -1;
+        const response = broder_test_lost_response(method);
+        defer o.release(response);
+        const handler = broder_test_response_policy(&policy);
+        defer o.release(handler);
+        navigation.responsePolicy(null, o.sel("webView:decidePolicyForNavigationResponse:decisionHandler:"), tab.web, response, handler);
+        // Neither is downloaded; only the request that is safe to repeat loads again.
+        try std.testing.expectEqual(@as(isize, 0), policy);
+        try std.testing.expectEqual(std.mem.eql(u8, std.mem.span(method), "GET"), tab.recovery != null);
+    }
+}

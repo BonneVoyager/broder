@@ -205,6 +205,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(b"x" * 1048576)
             except (BrokenPipeError, ConnectionResetError):
                 pass
+        elif self.path in ("/redirect-isolated", "/redirect-isolated-late"):
+            self.send_response(301)
+            self.send_header("Location", f"http://127.0.0.1:{self.server.server_address[1]}/{self.path.removeprefix('/redirect-')}")
+            self.send_header("Cache-Control", "private, max-age=31536000")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         elif self.path == "/redirect":
             self.send_response(302)
             self.send_header("Location", "/target")
@@ -338,6 +344,27 @@ class Handler(BaseHTTPRequestHandler):
                     time.sleep(0.01)
             except (BrokenPipeError, ConnectionResetError):
                 pass
+        elif self.path in ("/worker", "/worker.js", "/isolated", "/isolated-late"):
+            # A site like YouTube: its service worker leaves navigations to the
+            # network, and its pages isolate themselves from their opener.
+            payload, content_type = {
+                "/worker": (b"<!doctype html><title>Worker</title><script>navigator.serviceWorker.register('/worker.js');"
+                            b"navigator.serviceWorker.ready.then(() => window.workerActive = true);</script>", "text/html"),
+                "/worker.js": (b"addEventListener('fetch', () => {});", "application/javascript"),
+                "/isolated": (b"<!doctype html><title>Isolated</title><script>window.unprotected = true;</script>", "text/html"),
+            }[self.path.removesuffix("-late")]
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(payload)))
+            if self.path.startswith("/isolated"):
+                self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+                self.send_header("Content-Security-Policy", "script-src 'none'")
+            self.end_headers()
+            if self.path == "/isolated-late":
+                # The headers arrive well before any of the page does.
+                self.wfile.flush()
+                time.sleep(1)
+            self.wfile.write(payload)
         elif self.path == "/broder-test-ad.js":
             payload = b"window.adLoaded = true;"
             self.send_response(200)

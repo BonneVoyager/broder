@@ -189,6 +189,8 @@ pub const Tab = struct {
     /// tab-modal prompt, it is shown when the user selects the tab, unless the
     /// tab navigates first.
     pending_app_link: ?PendingAppLink = null,
+    /// The load that replaces a navigation whose response WebKit lost.
+    recovery: Id = null,
     pub fn clearBlockedPopup(self: *Tab) void {
         if (self.blocked_popup) |popup| popup.deinit();
         self.blocked_popup = null;
@@ -206,6 +208,7 @@ pub const Tab = struct {
         if (self.cell) |*cell| cell.remove();
         o.release(self.favicon);
         o.release(self.icon_candidates);
+        o.release(self.recovery);
         if (self.web != null) {
             if (pageForKind(self.kind) != null) internal_bridge.dispose(self.web) else passkeys.unregister(self.web);
             web_inspector.close(self.web);
