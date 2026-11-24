@@ -861,7 +861,7 @@ test "palette favours typed bookmarks named by group and drops their duplicate r
     defer for (titles[0..count]) |title| std.testing.allocator.free(title);
     try std.testing.expectEqual(@as(usize, 2), count);
     try std.testing.expectEqualStrings("Show Bookmarks", titles[0]);
-    try std.testing.expectEqualStrings("Remove Bookmark", titles[1]);
+    try std.testing.expectEqualStrings("Edit Bookmark", titles[1]);
 }
 
 test "palette history is latest per URL suppresses open tabs and is bounded in recency order" {

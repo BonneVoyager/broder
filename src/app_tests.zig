@@ -6809,3 +6809,53 @@ test "browser menus route redo and selected text into page find" {
     broder_test_activity_reset();
     try std.testing.expect(broder_test_desktop_isolated());
 }
+
+fn dialogButton(view: Id, title: []const u8) Id {
+    const children = send(view, "subviews", Id, .{});
+    for (0..send(children, "count", usize, .{})) |i| {
+        const child = send(children, "objectAtIndex:", Id, .{i});
+        if (send(child, "isKindOfClass:", bool, .{o.cls("NSButton")}) and eqText(send(child, "title", Id, .{}), title)) return child;
+        if (dialogButton(child, title)) |found| return found;
+    }
+    return null;
+}
+fn bookmarkGroup(w: *app.Window) Id {
+    return w.dialog.?.bookmark.?.group;
+}
+test "bookmark dialog names groups edits and removes the selected page" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    const url = "file:///tmp/broder-bookmark-dialog.html";
+    const id = try w.store.add(.web, a.url(url), true);
+    try w.store.db.execute("UPDATE tabs SET title='Saved page' WHERE id=?", &.{value(id)});
+    try w.sync();
+    try perform(w, .bookmark_page);
+    try std.testing.expect(w.dialog != null and w.dialog.?.kind == .bookmark);
+    try std.testing.expectEqualStrings("Saved page", ui.native.textField(w.dialog_input).text());
+    try std.testing.expect(dialogButton(w.surface, "Remove") == null);
+    if (getenv("BRODER_SNAPSHOT")) |path| try snapshotRegion(w.surface, native_ui.bounds(w.surface), std.mem.span(path));
+    ui.native.textField(w.dialog_input).setText("My page");
+    send(bookmarkGroup(w), "setStringValue:", void, .{str("Reading")});
+    send(dialogButton(w.surface, "Add"), "performClick:", void, .{@as(Id, null)});
+    try std.testing.expect(w.dialog == null);
+    try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT count(*) FROM bookmarks AS b JOIN bookmarks AS g ON g.id=b.parent_id WHERE b.url=? AND b.title='My page' AND g.title='Reading'", &.{.{ .text = url }}));
+    // Editing shows the saved values; Cancel keeps them.
+    try perform(w, .bookmark_page);
+    try std.testing.expectEqualStrings("My page", ui.native.textField(w.dialog_input).text());
+    try std.testing.expectEqualStrings("Reading", o.text(send(bookmarkGroup(w), "stringValue", Id, .{})));
+    try std.testing.expectEqual(@as(isize, 1), send(bookmarkGroup(w), "numberOfItems", isize, .{}));
+    if (getenv("BRODER_SNAPSHOT")) |path| {
+        var edit_path: [4096]u8 = undefined;
+        try snapshotRegion(w.surface, native_ui.bounds(w.surface), try std.fmt.bufPrint(&edit_path, "{s}.edit.png", .{std.mem.span(path)}));
+    }
+    ui.native.textField(w.dialog_input).setText("Discarded");
+    send(dialogButton(w.surface, "Cancel"), "performClick:", void, .{@as(Id, null)});
+    try std.testing.expectEqualStrings("My page", o.text(try w.store.db.string("SELECT title FROM bookmarks WHERE url=?", &.{.{ .text = url }})));
+    try perform(w, .bookmark_page);
+    send(dialogButton(w.surface, "Remove"), "performClick:", void, .{@as(Id, null)});
+    try std.testing.expect(w.dialog == null);
+    try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM bookmarks WHERE type='link'", &.{}));
+}

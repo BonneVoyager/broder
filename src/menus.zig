@@ -314,7 +314,7 @@ pub fn validateMenuItem(_: Id, _: o.Sel, item: Id) callconv(.c) bool {
                 const owner = w orelse return false;
                 const tab = owner.bookmarkableTab() orelse return false;
                 const present = bookmarks_service.state(owner.store.db, o.text(tab.url)) == .present;
-                send(item, "setTitle:", void, .{str(if (present) "Remove Bookmark" else "Bookmark This Page")});
+                send(item, "setTitle:", void, .{str(if (present) "Edit Bookmark…" else "Bookmark This Page…")});
                 return true;
             },
             .inspector => {
@@ -346,7 +346,7 @@ pub fn installMenu() void {
         .{ "File", .{ .{ "New Tab", "t", command, Action.new_tab }, .{ "New Window", "n", command, Action.new_window }, .{ "New Private Window", "n", command | shift, Action.new_private_window }, .{ "Close Tab", "w", command, Action.close_tab }, .{ "Close Window", "w", command | shift, Action.close_window }, .{ "Close Other Tabs", "w", command | option, Action.close_others }, .{ "Reopen Last Closed", "t", command | shift, Action.reopen }, .{ "Reopen Closed Tab", "", @as(usize, 0), Action.reopen_tab }, .{ "Reopen Closed Window", "", @as(usize, 0), Action.reopen_window }, .{ "Open File…", "o", command, Action.open_file }, .{ "Save Page As…", "s", command, Action.save_page }, .{ "Print…", "p", command, Action.print_page } } },
         .{ "View", .{ .{ "Command Palette", "k", command, Action.palette }, .{ "Open Location…", "l", command, Action.address }, .{ "Reload", "r", command, Action.reload }, .{ "Reload from Origin", "r", command | option, Action.reload_origin }, .{ "Stop Loading", ".", command, Action.stop }, .{ "Actual Size", "0", command, Action.zoom_reset }, .{ "Zoom In", "+", command, Action.zoom_in }, .{ "Zoom Out", "-", command, Action.zoom_out } } },
         .{ "History", .{ .{ "Back", "[", command, Action.back }, .{ "Forward", "]", command, Action.forward }, .{ "History", "y", command, Action.history }, .{ "Downloads", "l", command | option, Action.downloads } } },
-        .{ "Bookmarks", .{ .{ "Bookmark This Page", "d", command, Action.bookmark_page }, .{ "Show Bookmarks", "b", command | option, Action.bookmarks } } },
+        .{ "Bookmarks", .{ .{ "Bookmark This Page…", "d", command, Action.bookmark_page }, .{ "Show Bookmarks", "b", command | option, Action.bookmarks } } },
         .{ "Develop", .{ .{ "Show Web Inspector", "i", command | option, Action.inspector }, .{ "Show Profile Folder", "", @as(usize, 0), Action.profile } } },
         .{ "Tabs", .{ .{ "Next Tab", "]", command | shift, Action.next_tab }, .{ "Previous Tab", "[", command | shift, Action.previous_tab } } },
     };

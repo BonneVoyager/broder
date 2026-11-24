@@ -174,7 +174,7 @@ async function load() {
     items = result.items;
     element('scope').textContent = result.private
       ? 'Private session · Bookmarks made here are temporary.'
-      : 'Press ⌘D on a page to bookmark it, or again to remove it.';
+      : 'Press ⌘D on a page to bookmark it or edit its bookmark.';
     if (!editing) render();
   } catch (error) {
     if (current !== generation || error.code === 'cancelled') return;

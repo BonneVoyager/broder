@@ -159,9 +159,11 @@ Delete is enabled with a nonempty selection and disabled while deletion is pendi
 The `bookmarks` table holds rows of `type` `link` or `group`. A link may belong
 to one group through `parent_id`; groups are top level and deleting one deletes
 its links. A URL is bookmarked at most once. Links are created only natively:
-**Bookmark This Page** (⌘D) adds the selected HTTP, HTTPS or file page as an
-ungrouped link, or removes its bookmark; the menu item and palette command read
-**Remove Bookmark** when the page is bookmarked. **Show Bookmarks** is ⌥⌘B.
+**Bookmark This Page…** (⌘D) opens a dialog for the selected HTTP, HTTPS or file
+page with its name (initially the page title) and an editable group box: pick a
+group, type a new name to create one, or leave it empty. For a bookmarked page
+the menu item and palette command read **Edit Bookmark** and the dialog also
+offers Remove; Cancel changes nothing. **Show Bookmarks** is ⌥⌘B.
 Typed palette queries list matching links after leading commands and the web
 search suggestion, above tabs and history, titled `Group > Link` (a link without
 a title shows its URL). A bookmarked page that is open offers its tab instead,

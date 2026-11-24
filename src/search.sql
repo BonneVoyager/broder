@@ -70,7 +70,7 @@ WITH previous_tab AS (
 ), command_labels AS (
   SELECT id, CASE WHEN id='toggleTabOrientation' AND ?4 THEN 'Switch to Horizontal Tabs'
     WHEN id='bookmarkPage' AND EXISTS (SELECT 1 FROM bookmarks
-      WHERE url=(SELECT url FROM tabs WHERE tabs.id=?3)) THEN 'Remove Bookmark'
+      WHERE url=(SELECT url FROM tabs WHERE tabs.id=?3)) THEN 'Edit Bookmark'
     ELSE title END AS title,
     shortcut, symbol, rowid AS position
   FROM commands

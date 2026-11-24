@@ -36,21 +36,58 @@ pub fn state(db: Database, url: []const u8) State {
     return if (found > 0) .present else .absent;
 }
 
-/// Bookmarks the page as an ungrouped link, or removes its bookmark. Returns
-/// whether the page is bookmarked afterwards.
-pub fn toggle(db: Database, url: []const u8, title: []const u8) !bool {
+fn clip(text: []const u8) []const u8 {
+    const trimmed = std.mem.trim(u8, text, " \t\r\n");
+    if (trimmed.len <= max_title_bytes) return trimmed;
+    // Cut on a UTF-8 boundary.
+    var end: usize = max_title_bytes;
+    while (end > 0 and trimmed[end] & 0xc0 == 0x80) end -= 1;
+    return trimmed[0..end];
+}
+
+/// The saved name and group of the page's bookmark, as autoreleased strings
+/// (`group` is empty for an ungrouped link), or null when it is not bookmarked.
+pub const Saved = struct { title: o.Id, group: o.Id };
+pub fn find(db: Database, url: []const u8) !?Saved {
+    const row = try db.query("SELECT b.title,COALESCE(g.title,'') FROM bookmarks AS b LEFT JOIN bookmarks AS g ON g.id=b.parent_id WHERE b.url=?", &.{.{ .text = url }});
+    defer row.deinit();
+    if (!try row.next()) return null;
+    return .{ .title = o.string(row.text(0)), .group = o.string(row.text(1)) };
+}
+
+/// Autoreleased NSArray of every group's title, sorted.
+pub fn groupTitles(db: Database) !o.Id {
+    const rows = try db.query("SELECT title FROM bookmarks WHERE type='group' ORDER BY title COLLATE NOCASE,id", &.{});
+    defer rows.deinit();
+    const titles = j.array();
+    while (try rows.next()) if (o.string(rows.text(0))) |title| j.add(titles, title);
+    return titles;
+}
+
+/// Bookmarks the page, or renames and regroups its bookmark. An empty `group`
+/// leaves it ungrouped; a group name that does not exist yet is created.
+pub fn save(db: Database, url: []const u8, title: []const u8, group: []const u8) !void {
     _ = try history.destination(url);
+    const group_name = clip(group);
     try db.exec("BEGIN IMMEDIATE");
     errdefer db.exec("ROLLBACK") catch {};
-    const existing = try db.scalar("SELECT count(*) FROM bookmarks WHERE url=?", &.{.{ .text = url }});
-    if (existing > 0) {
-        try db.execute("DELETE FROM bookmarks WHERE url=?", &.{.{ .text = url }});
-    } else {
-        const name = std.mem.trim(u8, title, " \t\r\n");
-        try db.execute("INSERT INTO bookmarks(type,title,url,created_at) VALUES ('link',?,?,unixepoch('subsec'))", &.{ .{ .text = name[0..@min(name.len, max_title_bytes)] }, .{ .text = url } });
+    var parent: sql.Value = .null;
+    if (group_name.len != 0) {
+        const existing = try db.scalar("SELECT id FROM bookmarks WHERE type='group' AND title=? COLLATE NOCASE ORDER BY id LIMIT 1", &.{.{ .text = group_name }});
+        if (existing != 0) parent = .{ .integer = existing } else {
+            try db.execute("INSERT INTO bookmarks(type,title,created_at) VALUES ('group',?,unixepoch('subsec'))", &.{.{ .text = group_name }});
+            parent = .{ .integer = db.lastID() };
+        }
     }
+    try db.execute(
+        \\INSERT INTO bookmarks(type,title,url,parent_id,created_at) VALUES ('link',?,?,?,unixepoch('subsec'))
+        \\ON CONFLICT(url) DO UPDATE SET title=excluded.title,parent_id=excluded.parent_id
+    , &.{ .{ .text = clip(title) }, .{ .text = url }, parent });
     try db.exec("COMMIT");
-    return existing == 0;
+}
+
+pub fn remove(db: Database, url: []const u8) !void {
+    try db.execute("DELETE FROM bookmarks WHERE url=?", &.{.{ .text = url }});
 }
 
 /// `bookmarks.get {}`: every group and link; groups first, each sorted by title.
@@ -159,20 +196,37 @@ fn itemCount(result: o.Id) usize {
     return o.send(j.get(result, "items"), "count", usize, .{});
 }
 
-test "bookmark toggle adds once removes and refuses privileged pages" {
+test "bookmark save names regroups and removes the page and refuses privileged pages" {
     const pool = o.pool();
     defer o.release(pool);
     const db = try Database.openEphemeral();
     defer db.deinit();
     try std.testing.expectEqual(State.absent, state(db, "https://example.test/"));
-    try std.testing.expect(try toggle(db, "https://example.test/", "  Example  "));
+    try std.testing.expect(try find(db, "https://example.test/") == null);
+    try save(db, "https://example.test/", "  Example  ", "");
     try std.testing.expectEqual(State.present, state(db, "https://example.test/"));
-    try std.testing.expectEqualStrings("Example", o.text(try db.string("SELECT title FROM bookmarks", &.{})));
-    try std.testing.expect(!try toggle(db, "https://example.test/", "Example"));
-    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM bookmarks", &.{}));
+    var saved = (try find(db, "https://example.test/")).?;
+    try std.testing.expectEqualStrings("Example", o.text(saved.title));
+    try std.testing.expectEqualStrings("", o.text(saved.group));
+    // A typed group is created once and matched case-insensitively afterwards.
+    try save(db, "https://example.test/", "Renamed", " Reading ");
+    try save(db, "https://other.test/", "Other", "reading");
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM bookmarks WHERE type='group'", &.{}));
+    try std.testing.expectEqual(@as(i64, 2), try db.scalar("SELECT count(*) FROM bookmarks WHERE type='link' AND parent_id IS NOT NULL", &.{}));
+    saved = (try find(db, "https://example.test/")).?;
+    try std.testing.expectEqualStrings("Renamed", o.text(saved.title));
+    try std.testing.expectEqualStrings("Reading", o.text(saved.group));
+    try std.testing.expectEqual(@as(usize, 1), o.send(try groupTitles(db), "count", usize, .{}));
+    try save(db, "https://example.test/", "Renamed", "");
+    try std.testing.expectEqualStrings("", o.text((try find(db, "https://example.test/")).?.group));
+    try remove(db, "https://example.test/");
+    try std.testing.expectEqual(State.absent, state(db, "https://example.test/"));
+    const long: [max_title_bytes + 10]u8 = @splat('a');
+    try save(db, "https://long.test/", &long, "");
+    try std.testing.expectEqual(@as(usize, max_title_bytes), o.text((try find(db, "https://long.test/")).?.title).len);
     for ([_][]const u8{ "", "about:blank", "broder://history/", "javascript:alert(1)", "https://example.test/a b" }) |url| {
         try std.testing.expectEqual(State.unavailable, state(db, url));
-        try std.testing.expectError(error.InvalidDestination, toggle(db, url, "Invalid"));
+        try std.testing.expectError(error.InvalidDestination, save(db, url, "Invalid", ""));
     }
     try std.testing.expectError(error.SQLite, db.exec("INSERT INTO bookmarks(type,title,url,created_at) VALUES ('group','Group','https://example.test/',0)"));
 }
@@ -182,8 +236,8 @@ test "bookmark groups rename move and delete with their links" {
     defer o.release(pool);
     const db = try Database.openEphemeral();
     defer db.deinit();
-    _ = try toggle(db, "https://one.test/", "One");
-    _ = try toggle(db, "https://two.test/", "");
+    try save(db, "https://one.test/", "One", "");
+    try save(db, "https://two.test/", "", "");
     const created = j.object();
     j.set(created, "title", o.string(" Work "));
     const group = j.get(try createGroup(db, created), "id");
@@ -235,7 +289,7 @@ test "bookmark requests reject malformed parameters before writing" {
     defer o.release(pool);
     const db = try Database.openEphemeral();
     defer db.deinit();
-    _ = try toggle(db, "https://one.test/", "One");
+    try save(db, "https://one.test/", "One", "");
     try std.testing.expectError(error.InvalidParameters, snapshot(db, null, false));
     const spoofed = j.object();
     j.set(spoofed, "profile", o.string("regular"));

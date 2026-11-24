@@ -270,7 +270,15 @@ const AppLink = struct {
         o.release(self.apps);
     }
 };
-pub const Dialog = struct { tab: *Tab, block: Id, kind: enum { alert, confirm, prompt, permission, app_link, notice }, origin: Id = null, permission_kinds: []const policies.Kind = &.{}, app_link: ?AppLink = null };
+const BookmarkPrompt = struct {
+    url: Id,
+    /// An editable combo box: pick a group, type a new one, or leave it empty.
+    group: Id,
+    fn deinit(self: BookmarkPrompt) void {
+        o.release(self.url);
+    }
+};
+pub const Dialog = struct { tab: *Tab, block: Id, kind: enum { alert, confirm, prompt, permission, app_link, notice, bookmark }, origin: Id = null, permission_kinds: []const policies.Kind = &.{}, app_link: ?AppLink = null, bookmark: ?BookmarkPrompt = null };
 const FilePanel = struct { tab: *Tab, session: Id };
 const WindowAction = struct { window: *Window, action: Action };
 fn commandClicked(context: WindowAction, _: ui.Button) void {
@@ -1404,6 +1412,41 @@ pub const Window = struct {
         const accept = ui.native.id(self.ui_scope.button(v(surface.panel), .{ .title = "OK", .frame = o.rect(w - 112, 170 - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, dialogAccept), .key = "\r" }));
         _ = send(self.native, "makeFirstResponder:", bool, .{accept});
     }
+    /// Names the selected page's bookmark and picks or types its group. An
+    /// existing bookmark is edited and can be removed; Cancel changes nothing.
+    pub fn showBookmark(self: *Window, tab: *Tab) !void {
+        const url = o.text(tab.url);
+        const saved = try bookmarks_service.find(self.store.db, url);
+        const titles = try bookmarks_service.groupTitles(self.store.db);
+        const h: f64 = 222;
+        const surface = self.presentDialog(.{ .tab = tab, .block = null, .kind = .bookmark }, h);
+        const panel = surface.panel;
+        const w = surface.width;
+        _ = ui.label(v(panel), .{ .text = if (saved != null) "Edit Bookmark" else "Bookmark This Page", .frame = o.rect(24, 24, w - 48, 26), .font_size = 20, .color = .primary });
+        const link = ui.label(v(panel), .{ .text = url, .frame = o.rect(24, 54, w - 48, 16), .font_size = 11, .monospaced = true, .color = .secondary });
+        send(ui.native.id(link), "setLineBreakMode:", void, .{@as(usize, 4)});
+        send(ui.native.id(link), "setToolTip:", void, .{str(url)});
+        _ = ui.label(v(panel), .{ .text = "Name", .frame = o.rect(24, 89, 60, 18), .font_size = 13, .color = .primary });
+        const name = self.ui_scope.textField(v(panel), .{ .placeholder = url, .accessibility_label = "Name", .frame = o.rect(84, 84, w - 108, 28), .on_command = ui.onCommand(self, textCommand) });
+        name.setText(o.text(if (saved) |s| s.title else tab.title));
+        _ = ui.label(v(panel), .{ .text = "Group", .frame = o.rect(24, 129, 60, 18), .font_size = 13, .color = .primary });
+        const group = native_ui.view("NSComboBox", o.rect(84, 124, w - 108, 28));
+        send(group, "addItemsWithObjectValues:", void, .{titles});
+        send(group, "setCompletes:", void, .{true});
+        send(group, "setPlaceholderString:", void, .{str(if (send(titles, "count", usize, .{}) == 0) "No group · type a name to create one" else "No group")});
+        send(group, "setAccessibilityLabel:", void, .{str("Group")});
+        send(group, "setNumberOfVisibleItems:", void, .{@as(isize, 8)});
+        if (saved) |s| send(group, "setStringValue:", void, .{s.group});
+        native_ui.add(panel, group);
+        o.release(group);
+        if (saved != null) _ = self.ui_scope.button(v(panel), .{ .title = "Remove", .frame = o.rect(24, h - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, bookmarkRemove) });
+        _ = self.ui_scope.button(v(panel), .{ .title = "Cancel", .frame = o.rect(w - 210, h - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, dialogCancel) });
+        _ = self.ui_scope.button(v(panel), .{ .title = if (saved != null) "Save" else "Add", .frame = o.rect(w - 112, h - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, dialogAccept), .key = "\r" });
+        self.dialog.?.bookmark = .{ .url = o.retain(str(url)), .group = group };
+        self.dialog_input = ui.native.id(name);
+        _ = send(self.native, "makeFirstResponder:", bool, .{self.dialog_input});
+        ui.native.textField(self.dialog_input).selectAll();
+    }
     /// Chrome-style confirmation before a page opens another app. The user can
     /// pick among the apps that open the link, make that app the default, and
     /// let the requesting site open these links without asking again.
@@ -1475,6 +1518,10 @@ pub const Window = struct {
             d.tab.app_link_dismissed = !accepted;
             if (accepted) acceptAppLink(self, d.tab, link, d.origin);
         }
+        if (d.bookmark) |editor| if (accepted) {
+            bookmarks_service.save(self.store.db, o.text(editor.url), o.text(text), o.text(send(editor.group, "stringValue", Id, .{}))) catch |err| report(err);
+            notifyInternal(.bookmarks, self.store.db);
+        };
         // Release the old UI before completing WebKit's block, which may
         // immediately ask for another permission or navigate this tab.
         self.dialog = null;
@@ -1487,9 +1534,10 @@ pub const Window = struct {
             .permission => {
                 broder_permission(d.block, if (accepted) 1 else 2);
             },
-            .app_link, .notice => {},
+            .app_link, .notice, .bookmark => {},
         }
         if (d.app_link) |link| link.deinit();
+        if (d.bookmark) |editor| editor.deinit();
         o.release(d.origin);
         broder_block_release(d.block);
     }
@@ -1990,11 +2038,7 @@ pub fn perform(w: *Window, action: Action) !void {
             w.dismissPalette();
             try w.sync();
         },
-        .bookmark_page => {
-            const tab = w.bookmarkableTab() orelse return;
-            _ = try bookmarks_service.toggle(w.store.db, o.text(tab.url), o.text(tab.title));
-            notifyInternal(.bookmarks, w.store.db);
-        },
+        .bookmark_page => try w.showBookmark(w.bookmarkableTab() orelse return),
         .find => w.showFind(),
         .find_selection => {
             const selector = o.sel("writeSelectionToPasteboard:types:");
@@ -2580,6 +2624,12 @@ fn dialogAccept(w: *Window, _: ui.Button) void {
     w.finishDialog(true);
 }
 fn dialogCancel(w: *Window, _: ui.Button) void {
+    w.finishDialog(false);
+}
+fn bookmarkRemove(w: *Window, _: ui.Button) void {
+    const editor = (w.dialog orelse return).bookmark orelse return;
+    bookmarks_service.remove(w.store.db, o.text(editor.url)) catch |err| report(err);
+    notifyInternal(.bookmarks, w.store.db);
     w.finishDialog(false);
 }
 fn findDone(context: ?*anyopaque, found: bool) callconv(.c) void {
