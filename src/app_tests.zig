@@ -2718,7 +2718,7 @@ test "OAuth app callback routing preserves frame and popup boundaries" {
         const lookups = broder_test_external_lookup_count();
         try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, callback, false, false));
         try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, callback, true, true));
-        for ([_][]const u8{ "broder://settings/", "BRODER://history/", "webkit-extension://fixture/page.html", "WEBKIT-EXTENSION://fixture/page.html" }) |blocked| {
+        for ([_][]const u8{ "broder://settings/", "BRODER://history/", "webkit-extension://fixture/page.html", "WEBKIT-EXTENSION://fixture/page.html", "chrome-extension://fixture/page.html", "CHROME-EXTENSION://fixture/page.html" }) |blocked| {
             try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, a.url(blocked), true, false));
         }
         try std.testing.expectEqual(lookups, broder_test_external_lookup_count());
@@ -3462,6 +3462,13 @@ const Evaluation = struct { done: bool = false, failed: bool = false, result: Id
 fn evaluated(context: ?*anyopaque, result: Id, error_: Id) callconv(.c) void {
     const e: *Evaluation = @ptrCast(@alignCast(context.?));
     e.* = .{ .done = true, .failed = error_ != null, .result = o.retain(result) };
+}
+fn openWindowCount() usize {
+    var count: usize = 0;
+    for (app.windows.items) |w| {
+        if (!w.closed) count += 1;
+    }
+    return count;
 }
 fn pump() void {
     const runloop = send(o.cls("NSRunLoop"), "currentRunLoop", Id, .{});
@@ -5873,6 +5880,19 @@ test "internal pages extensions runtime stays outside private sessions and privi
     try perform(regular, .extensions);
     const management = regular.web();
     try std.testing.expect(send(send(management, "configuration", Id, .{}), "webExtensionController", Id, .{}) == null);
+    // WebKit drops every tab of a window whose selected tab it was not told
+    // about, so the Extensions page is reported: as a tab with nothing to read.
+    const reported = send(app.extensionSnapshot(), "firstObject", Id, .{});
+    const reported_tabs = j.get(reported, "tabs");
+    try std.testing.expectEqual(@as(usize, 2), send(reported_tabs, "count", usize, .{}));
+    try std.testing.expect(eq(j.get(reported, "selected"), regular.selected().?.id));
+    for (0..2) |index| {
+        const entry = send(reported_tabs, "objectAtIndex:", Id, .{index});
+        const internal = eq(j.get(entry, "id"), regular.selected().?.id);
+        try std.testing.expectEqual(internal, j.get(entry, "url") == null);
+        try std.testing.expectEqual(internal, j.get(entry, "web") == null);
+        try std.testing.expect(!internal or j.get(entry, "title") == null);
+    }
     const extension_snapshot = try testInternalRequest(management, "extensions.get", "{}");
     defer o.release(extension_snapshot);
     try std.testing.expect(!try j.boolValue(j.get(extension_snapshot, "private")));
@@ -5901,10 +5921,62 @@ test "internal pages extensions runtime stays outside private sessions and privi
     const FramePolicy = struct {
         extern "c" fn broder_test_frame_policy(Id, Id, bool) isize;
     };
-    const extension_resource = a.url("webkit-extension://abcdefghijklmnopabcdefghijklmnop/popup.html");
-    try std.testing.expectEqual(@as(isize, 0), FramePolicy.broder_test_frame_policy(background, extension_resource, true));
-    try std.testing.expectEqual(@as(isize, 0), FramePolicy.broder_test_frame_policy(background, extension_resource, false));
+    for ([_][]const u8{ "webkit-extension", "chrome-extension" }) |scheme| {
+        const address = try std.fmt.allocPrint(std.testing.allocator, "{s}://abcdefghijklmnopabcdefghijklmnop/popup.html", .{scheme});
+        defer std.testing.allocator.free(address);
+        const extension_resource = a.url(address);
+        try std.testing.expectEqual(@as(isize, 0), FramePolicy.broder_test_frame_policy(background, extension_resource, true));
+        try std.testing.expectEqual(@as(isize, 0), FramePolicy.broder_test_frame_policy(background, extension_resource, false));
+    }
     try std.testing.expect(try performExtensionNavigation(3, regular.native, blank_id, null) != null);
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "internal pages extension sign-in window ends at its redirect address" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    const files = try TestFiles.init();
+    defer files.deinit();
+    defer finishTestApplication();
+    const SignIn = struct {
+        extern "c" fn broder_test_extension_sign_in(Id, Id) bool;
+        extern "c" fn broder_test_extension_sign_in_result() Id;
+    };
+    app.extension_manager = broder_extensions_create(files.directory, send(o.cls("WKWebsiteDataStore"), "nonPersistentDataStore", Id, .{}), extensionsChanged, extensionNavigate);
+    try std.testing.expect(app.extension_manager != null);
+    const regular = try makeWindow(null, a.url("about:blank"));
+    const redirect = a.url("https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/oauth2?code=fixture");
+    // Nothing is waiting for a sign-in yet, so the address is an ordinary one.
+    try std.testing.expect(broder_test_navigation_policy(regular.web(), redirect, true, false) != 0);
+    const open_windows = openWindowCount();
+    try std.testing.expect(SignIn.broder_test_extension_sign_in(app.extension_manager, a.url("http://127.0.0.1:9/authorize")));
+    try std.testing.expectEqual(open_windows + 1, openWindowCount());
+    const sign_in = app.windows.items[app.windows.items.len - 1];
+    const page = sign_in.web();
+    try std.testing.expect(page != null and page != regular.web());
+    // A pop-up of its own: no tab joins the window the sign-in was asked from.
+    try std.testing.expect(sign_in.popup and !regular.popup);
+    try std.testing.expectEqual(@as(usize, 1), regular.tabs.items.len);
+    try std.testing.expectEqual(@as(usize, 1), sign_in.tabs.items.len);
+    // The page's own navigations go ahead; another tab reaching the address,
+    // or a frame inside the page, does not end the sign-in.
+    try std.testing.expect(broder_test_navigation_policy(page, a.url("https://accounts.example.test/consent"), true, false) != 0);
+    try std.testing.expect(broder_test_navigation_policy(regular.web(), redirect, true, false) != 0);
+    try std.testing.expect(broder_test_navigation_policy(page, redirect, false, false) != 0);
+    try std.testing.expect(SignIn.broder_test_extension_sign_in_result() == null);
+    try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(page, redirect, true, false));
+    try std.testing.expectEqualStrings("https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/oauth2?code=fixture", o.text(SignIn.broder_test_extension_sign_in_result()));
+    // The window was opened for the sign-in alone and closes with it.
+    var turns: usize = 0;
+    while (openWindowCount() != open_windows and turns < 200) : (turns += 1) pump();
+    try std.testing.expectEqual(open_windows, openWindowCount());
+    // Closing the window instead is how the user declines.
+    try std.testing.expect(SignIn.broder_test_extension_sign_in(app.extension_manager, a.url("http://127.0.0.1:9/authorize")));
+    const declined = app.windows.items[app.windows.items.len - 1];
+    try std.testing.expect(declined != regular and !declined.closed);
+    closeWindow(declined);
+    try std.testing.expectEqualStrings("error: The user did not approve access.", o.text(SignIn.broder_test_extension_sign_in_result()));
     try std.testing.expect(broder_test_desktop_isolated());
 }
 

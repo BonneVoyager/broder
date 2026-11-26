@@ -1571,6 +1571,10 @@ pub fn extensionVisible(tab: *Tab) bool {
 }
 pub fn syncExtensions() void {
     if (extension_manager == null) return;
+    broder_extensions_sync(extension_manager, extensionSnapshot());
+}
+/// The regular windows and their tabs, as the extension runtime is told of them.
+pub fn extensionSnapshot() Id {
     const window_snapshot = j.array();
     const key = send(application, "keyWindow", Id, .{});
     for (windows.items) |w| {
@@ -1580,21 +1584,25 @@ pub fn syncExtensions() void {
         j.set(item, "native", w.native);
         j.set(item, "popup", j.boolean(w.popup));
         j.set(item, "focused", j.boolean(w.native == key));
-        j.set(item, "selected", if (w.selected()) |tab| if (extensionVisible(tab)) tab.id else null else null);
+        j.set(item, "selected", if (w.selected()) |tab| tab.id else null);
         const tabs = j.array();
         for (w.tabs.items) |tab| {
-            if (!extensionVisible(tab)) continue;
             const entry = j.object();
             j.set(entry, "id", tab.id);
-            j.set(entry, "web", tab.web);
-            j.set(entry, "url", tab.url);
-            j.set(entry, "title", tab.title);
+            // WebKit drops every tab of a window whose selected tab it was not
+            // told about, so an internal page still counts as a tab: one with
+            // no page, address or title for an extension to read.
+            if (extensionVisible(tab)) {
+                j.set(entry, "web", tab.web);
+                j.set(entry, "url", tab.url);
+                j.set(entry, "title", tab.title);
+            }
             j.add(tabs, entry);
         }
         j.set(item, "tabs", tabs);
         j.add(window_snapshot, item);
     }
-    broder_extensions_sync(extension_manager, window_snapshot);
+    return window_snapshot;
 }
 pub fn extensionNavigate(op: c_int, native: Id, tab_id: Id, url: Id) callconv(.c) Id {
     return performExtensionNavigation(op, native, tab_id, url) catch |err| {
@@ -1611,15 +1619,17 @@ pub fn performExtensionNavigation(op: c_int, native: Id, tab_id: Id, url: Id) !I
         try perform(w, .extensions);
         return w.web();
     }
-    if (op == 0 or op == 1 or op == 4 or op == 6) {
+    if (op == 0 or op == 1 or op == 4 or op == 6 or op == 7) {
         // Never confer internal-page, filesystem or external-application access.
         const scheme = o.text(send(url, "scheme", Id, .{}));
         const absolute = a.absolute(url);
         const blank = std.mem.eql(u8, absolute, "about:blank") or std.mem.startsWith(u8, absolute, "about:blank#");
         if (!std.ascii.eqlIgnoreCase(scheme, "https") and !std.ascii.eqlIgnoreCase(scheme, "http") and !blank) return error.InvalidParameters;
     }
-    if (op == 4) {
-        const w = try makeWindow(null, url);
+    if (op == 4 or op == 7) {
+        // A sign-in page gets what a website's own sign-in pop-up gets: a small
+        // window over the one it was asked from, showing only the page's address.
+        const w = if (op == 7) try makeWindowConfigured(null, url, true, .regular, owner, .{ .popup = true }) else try makeWindow(null, url);
         syncExtensions();
         return w.native;
     }

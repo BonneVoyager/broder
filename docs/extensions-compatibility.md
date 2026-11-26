@@ -26,7 +26,9 @@ website context menus. Optional grants remain denied. The regular-profile runtim
 persists its registry and extension data.
 Internal pages, extension content and websites use separate WebKit configurations.
 Only regular HTTP(S) pages are grantable; private sessions, internal pages and
-local files are excluded from extension access. Broad requested origins such as
+local files are excluded from extension access. An internal page in a regular
+window is still reported to extensions as a tab, with no page, address or
+title; [the reason](#chromium-apis-webkit-lacks-and-fireflies) is below. Broad requested origins such as
 `<all_urls>` are restricted to HTTP(S). Optional permission requests are denied.
 Closing one management page does not cancel another page's shared pending review;
 explicit cancellation and expiry belong to the native manager.
@@ -36,6 +38,95 @@ Unsupported required capabilities can prevent installation; warnings do not
 constitute a compatibility guarantee. The host implements selected tabs/windows
 operations, not the complete Chromium API. Bookmarks, history/download APIs, tab
 capture, duplication and grouping remain unsupported.
+
+### Chromium APIs WebKit lacks, and Fireflies
+
+Fireflies **7.0.1** (`meimoidfecamngeoanhnpdjjdcefoldn`) logged two kinds of
+error the moment it was installed. They had separate causes.
+
+**"Invalid call to runtime.sendMessage(). Tab not found."** On the tested
+engine, WebKit takes no tabs at all from a window whose active tab is missing
+from its tab list; it logs `Array returned by tabsForWebExtensionContext: does
+not contain the active tab`. Broder left internal pages out of that list, and
+an installation always happens with `broder://extensions/` selected. A context
+loaded then learned of none of the window's tabs, so content scripts in every
+one of them failed `runtime.sendMessage` and `runtime.connect` until Broder
+restarted. The same happened at startup when a window's selected tab was an
+internal page. Broder now reports such a tab without a page, address or title:
+extensions can count it and see it selected, and can neither read, load,
+activate nor close it. Private windows are still not reported.
+
+**"undefined is not an object (evaluating
+'chrome.runtime.OnInstalledReason.CHROME_UPDATE')".** The tested engine has no
+`runtime.OnInstalledReason`, `identity`, `offscreen`, `idle` or
+`system.display`, and offers `notifications` only in its own test mode.
+[`src/extension_compat.js`](../src/extension_compat.js) defines what is missing
+and leaves alone anything WebKit already provides. It reaches an extension two
+ways:
+
+- **Pages** (popup, options, offscreen document, an extension's own windows)
+  get it as a user script on the configuration WebKit uses for extension pages
+  only. Website, internal and private views never use that configuration.
+- **The service worker** has no such hook. When an extension loads, Broder
+  turns the worker file into a two-line loader that imports the script and then
+  the extension's own script, which moves beside it as
+  `<name>.broder-original.js` so that its relative paths still resolve. The
+  script is stored in the package's `_broder` folder, a name Chrome reserves, so
+  no store package contains one. The manifest is not changed. WebKit picks up
+  the rewritten worker of an already-installed extension on the next launch.
+
+The script asks Broder itself over `runtime.sendNativeMessage`, under the host
+name `org.libred.broder.extensions`. WebKit hides that function without the
+`nativeMessaging` permission, so Broder grants it to every loaded extension;
+an extension that requests it in its manifest still cannot be installed, and
+every other host name is answered "Specified native messaging host not found."
+Each request is checked against the permissions the user reviewed, not against
+what the script defined.
+
+| API | What Broder does | Not done |
+| --- | --- | --- |
+| `runtime.OnInstalledReason` and related constants, `runtime.onUpdateAvailable`, `runtime.onRestartRequired` | Chromium's values; the two events accept listeners | The events never fire: Broder does not update extensions |
+| `identity.launchWebAuthFlow`, `identity.getRedirectURL` | Opens the page in a pop-up window over the current one, the kind a website's own sign-in pop-up gets: no tab strip, the page's address in its header. When the page heads for `https://<id>.chromiumapp.org/…`, the load is cancelled, the address goes to the extension and the window closes. Closing the window first reports "The user did not approve access." The worker is kept awake meanwhile, because WebKit stops an idle worker after 30 seconds | `interactive: false` is refused; `getAuthToken` and the `oauth2` manifest key are not implemented |
+| `offscreen.createDocument`, `closeDocument`, `hasDocument`; `runtime.getContexts` | One hidden extension page per extension, answered once it has loaded | `getContexts` reports only the offscreen document, never popups or tabs. The page is not in a window, so it reports `visibilityState` "hidden" |
+| `idle.queryState` | The system's idle time and screen lock | `onStateChanged` never fires |
+| `system.display.getInfo` | The connected displays, measured from the top left of the primary one | `onDisplayChanged` never fires |
+| `notifications.create`, `update`, `clear`, `getAll`, `getPermissionLevel` | Accepted, tracked, and written to the extension's diagnostic log | Nothing is shown on screen, and no click or close event is reported |
+| `tabs.create` with the extension's own page | Opens the page in a window of its own, as an options page does; the call resolves with `null` because the page is not a tab | Such a page cannot be a regular tab |
+
+`tabCapture` and `desktopCapture` are not available; the review says so.
+
+Store extensions build `chrome-extension://<id>/` addresses themselves, and
+bundlers such as Parcel find an extension's own files by searching a stack trace
+for that scheme. Fireflies' bundle does: under WebKit's scheme the search finds
+nothing and its offscreen page and injected scripts resolve to
+`/../../<file>`, a path WebKit's resource lookup rejects as leaving the
+package. This is read from both sources; the failed injection itself was not
+observed. An extension installed now is therefore served from
+`chrome-extension://<id>/`. One installed earlier keeps
+`webkit-extension://<id>/`, because its pages' stored data belongs to that
+address; removing and adding it again moves it.
+
+Evidence, macOS **27.0.1 (26A434)**, WebKit **22625.1.29.11.28**, 2026-11-26:
+
+```sh
+python3 test/extensions/run-runtime.py              # 158 checks, original fixture
+python3 test/extensions/run-runtime.py --fireflies  # opt-in, downloads the store package
+```
+
+The live run installed Fireflies 7.0.1 (CRX SHA-256
+`eb3378d00b9b180dc71aa13bb3f2f26258c6b83ddded7b41d80fde1780f0dde5`) into a
+disposable profile with hidden views, behind a selected internal tab. Its
+welcome page and offscreen document opened, a content script's message reached
+the worker, the popup's **Continue with Google** opened a sign-in window at
+`user-service-rest.fireflies.ai` whose `redirect_uri` was the extension's
+`chromiumapp.org` address, closing that window ended the sign-in, and the
+extension recorded no errors. **Signing in, the Meet panels and capturing a
+meeting were not tested**: they need an account and a call. Capture depends on
+scripts Fireflies injects into the Meet page and on its offscreen document
+running hidden; neither has been observed working in WebKit.
+
+The Dark Reader **4.9.135** and Are.na **2.14.4** live smokes passed again with
+the script and the new address scheme.
 
 ### Cookies and mymind
 
@@ -189,13 +280,14 @@ python3 test/extensions/package_tests.py
 python3 test/extensions/run-runtime.py
 python3 test/extensions/run-runtime.py --store  # opt-in live Dark Reader smoke
 python3 test/extensions/run-runtime.py --arena  # opt-in live Are.na shell smoke
+python3 test/extensions/run-runtime.py --fireflies  # opt-in live Fireflies start and sign-in window
 python3 test/extensions/run.py                # original exploratory fixture
 python3 test/extensions/run.py --strict       # includes unresolved CSS probe
 ```
 
 The aggregate `zig build test` includes package checks and the original-fixture
 production runtime checks. `test-extensions` adds the exploratory runner. Neither
-command enables the network-dependent `--store` or `--arena` checks. All runners use temporary
+command enables the network-dependent `--store`, `--arena` or `--fireflies` checks. All runners use temporary
 files/profiles and hidden views, without installing into the user's profile.
 Package checks generate original signed fixtures; the live-store modes download
 and execute third-party extensions.
@@ -392,6 +484,7 @@ original package version/hash before testing, and use synthetic data where possi
 | --- | --- | --- |
 | [Dark Reader](https://github.com/darkreader/darkreader) | Appearance/content changes | 4.9.133 signed install, synthetic-page styles and popup smoke passed as scoped above |
 | Are.na | Website capture | 2.14.3 hidden overlay-shell smoke and one visible authenticated Example Domain save passed as scoped above |
+| Fireflies | Meeting notes; needs sign-in, an offscreen document and injected Meet scripts | 7.0.1 hidden installation, welcome page, offscreen document, messaging and sign-in window passed as scoped above; signing in and capture untested |
 | [uBlock Origin Lite](https://github.com/uBlockOrigin/uBOL-home) | MV3 request filtering | Untested; small static DNR fixture is insufficient |
 | [Bitwarden](https://github.com/bitwarden/clients) | Popup/autofill/password workflow | Untested; synthetic credentials required; native messaging is unavailable |
 

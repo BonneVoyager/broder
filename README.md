@@ -178,6 +178,22 @@ private windows, internal pages and local files are excluded. Extensions run thr
 public `WKWebExtension` APIs, so Chrome compatibility is partial. Automatic
 updates, native messaging and optional permission grants are not supported.
 
+WebKit lacks several APIs that Chrome Web Store extensions call. Broder runs a
+small compatibility script ahead of each extension's own code to supply them:
+Chromium's install and update constants, sign-in windows
+(`identity.launchWebAuthFlow`), an offscreen document, the idle state, display
+information and notifications. A sign-in opens in a pop-up window that shows
+the page's address, and its result returns to the extension when the page
+redirects to the extension's `chromiumapp.org` address. Notifications are kept in the
+extension's log and are not shown yet. An extension's own pages, such as a
+welcome page, open in a window of their own, not in a tab. Tab and desktop
+capture, `identity.getAuthToken` and native applications remain unavailable.
+
+An extension you install now is served from a `chrome-extension://` address,
+as in Chrome, because store extensions build such addresses themselves. One
+installed earlier keeps its `webkit-extension://` address and its saved data;
+remove it and add it again to move it.
+
 Re-enabling an installed extension takes effect after restarting Broder. The
 checkbox stays on with an **Enabled after restart** label; turn it off to cancel.
 Options stay unavailable while activation is pending. Deferring activation avoids
@@ -195,8 +211,10 @@ with Web Inspector for deeper debugging.
 
 Dark Reader **4.9.133** passed an isolated installation, content-style and popup
 smoke test. Are.na **2.14.3** passed a visible authenticated save of Example Domain
-through its embedded overlay. These results do not promise every feature or
-website works. `sidePanel`/`sidebarAction` is unavailable in the tested macOS 27.0.1
+through its embedded overlay. Fireflies **7.0.1** installed without errors in a
+hidden run, opened its welcome page and offscreen document, and its sign-in
+window returned to the extension; signing in and capturing a meeting were not
+tested. These results do not promise every feature or website works. `sidePanel`/`sidebarAction` is unavailable in the tested macOS 27.0.1
 WebKit build; Are.na's overlay does not use either API. The
 [compatibility report](docs/extensions-compatibility.md) records the exact package,
 measured behavior and unresolved probes. See the

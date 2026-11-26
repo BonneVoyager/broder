@@ -417,6 +417,22 @@ NSInteger broder_test_navigation_policy(void *webValue, void *url, BOOL mainFram
     [web.navigationDelegate webView:web decidePolicyForNavigationAction:(id)action decisionHandler:^(WKNavigationActionPolicy policy) { result = policy; calls++; }];
     return calls == 1 ? result : -1;
 }
+// Starts the sign-in an extension asks for through identity.launchWebAuthFlow,
+// without installing one: the flow only needs the extension's identifier.
+@interface NSObject (BroderTestSignIn)
+- (void)launchAuthFlow:(NSDictionary *)parameters entry:(id)entry reply:(void (^)(id, NSError *))reply;
+@end
+static NSString *BroderTestSignInResult;
+bool broder_test_extension_sign_in(void *manager, void *url) {
+    BroderTestSignInResult = nil;
+    id entry = [NSClassFromString(@"BREEntry") new];
+    [entry setValue:@"abcdefghijklmnopabcdefghijklmnop" forKey:@"identifier"];
+    [(__bridge id)manager launchAuthFlow:@{@"url": ((__bridge NSURL *)url).absoluteString, @"interactive": @YES} entry:entry reply:^(id reply, NSError *error) {
+        BroderTestSignInResult = error ? [@"error: " stringByAppendingString:error.localizedDescription] : reply[@"url"];
+    }];
+    return [[(__bridge id)manager valueForKey:@"authFlows"] count] == 1;
+}
+void *broder_test_extension_sign_in_result(void) { return (__bridge void *)BroderTestSignInResult; }
 NSInteger broder_test_frame_policy(void *webValue, void *url, BOOL mainFrame) {
     return broder_test_navigation_policy(webValue, url, mainFrame, NO);
 }

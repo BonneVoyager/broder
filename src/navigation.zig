@@ -38,6 +38,7 @@ const reconcileActivity = app.reconcileActivity;
 const closeWindow = app.closeWindow;
 
 extern "c" fn broder_extensions_allows_subframe(Id, Id, Id) bool;
+extern "c" fn broder_extensions_claims_navigation(Id, Id, Id) bool;
 extern "c" fn broder_policy(Id, isize) void;
 pub fn didStart(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
     passkeys.cancel(web);
@@ -324,7 +325,7 @@ fn userInitiated(action: Id) bool {
 fn openExternalNavigation(w: *Window, tab: *Tab, action: Id, url: Id) void {
     const scheme_name = send(send(url, "scheme", Id, .{}), "lowercaseString", Id, .{});
     const scheme = o.text(scheme_name);
-    if (tab.kind != .web or scheme.len == 0 or std.mem.eql(u8, scheme, "broder") or std.mem.eql(u8, scheme, "webkit-extension")) return;
+    if (tab.kind != .web or scheme.len == 0 or std.mem.eql(u8, scheme, "broder") or extensionScheme(scheme)) return;
     const frame = send(action, "targetFrame", Id, .{});
     const gesture = userInitiated(action);
     // Download buttons often launch handlers such as magnet: through a hidden
@@ -361,6 +362,10 @@ fn openExternalNavigation(w: *Window, tab: *Tab, action: Id, url: Id) void {
 pub fn appLinkPicked(w: *Window, _: ui.Picker) void {
     w.updateAppLink();
 }
+/// Extensions installed before Broder adopted Chromium's scheme keep WebKit's.
+fn extensionScheme(scheme: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(scheme, "webkit-extension") or std.ascii.eqlIgnoreCase(scheme, "chrome-extension");
+}
 pub fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
         broder_policy(handler, 0);
@@ -372,12 +377,21 @@ pub fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(
         broder_policy(handler, 0);
         return;
     }
-    if (std.ascii.eqlIgnoreCase(scheme, "webkit-extension")) {
+    if (extensionScheme(scheme)) {
         const frame = send(action, "targetFrame", Id, .{});
         const allowed = found.window.mode == .regular and app.extension_manager != null and frame != null and
             !send(frame, "isMainFrame", bool, .{}) and broder_extensions_allows_subframe(app.extension_manager, web, url);
         broder_policy(handler, if (allowed) 3 else 0);
         return;
+    }
+    // A sign-in window an extension opened ends at a redirect address that
+    // names no real site. The extension gets the address; nothing loads it.
+    if (found.window.mode == .regular and app.extension_manager != null) {
+        const frame = send(action, "targetFrame", Id, .{});
+        if (frame != null and send(frame, "isMainFrame", bool, .{}) and broder_extensions_claims_navigation(app.extension_manager, web, url)) {
+            broder_policy(handler, 0);
+            return;
+        }
     }
     if (!websiteURL(url)) {
         // Resolve app callbacks for links, script navigation and HTTP redirects

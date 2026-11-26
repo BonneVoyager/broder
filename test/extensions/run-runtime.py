@@ -11,7 +11,7 @@ import threading
 import sys
 import uuid
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-store_mode = '--store' in sys.argv or '--arena' in sys.argv
+store_mode = '--store' in sys.argv or '--arena' in sys.argv or '--fireflies' in sys.argv
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         body = b'<!doctype html><html><head><title>Fixture</title></head><body>Original local fixture</body></html>'
@@ -34,11 +34,12 @@ with tempfile.TemporaryDirectory(prefix='broder-runtime-') as directory:
     manifest['permissions'].append('sidePanel')
     manifest['side_panel'] = {'default_path': 'popup.html'}
     manifest['web_accessible_resources'] = [{'resources': ['popup.html', 'popup.js'], 'matches': ['http://127.0.0.1/*']}]
+    manifest['permissions'] += ['identity', 'offscreen', 'idle', 'system.display', 'notifications']
     (fixture / 'manifest.json').write_text(json.dumps(manifest))
     background = (fixture / 'background.js').read_text().replace(
         'browser.runtime.onMessage.addListener(async (message) => {',
-        'browser.runtime.onMessage.addListener(async (message) => {\n  if (typeof message === "string" && message.startsWith("regression-")) return runtimeRegressionMessage(message);')
-    (fixture / 'background.js').write_text(background + '\n' + (ROOT / 'test/extensions/fixture/runtime-regressions.js').read_text() + '\n' + (ROOT / 'test/extensions/fixture/cookie-regressions.js').read_text())
+        'browser.runtime.onMessage.addListener(async (message) => {\n  if (typeof message === "string" && message.startsWith("regression-")) return (await compatRegressionMessage(message)) ?? runtimeRegressionMessage(message);')
+    (fixture / 'background.js').write_text(background + '\n' + '\n'.join((ROOT / 'test/extensions/fixture' / name).read_text() for name in ['runtime-regressions.js', 'cookie-regressions.js', 'compat-regressions.js']))
     with (fixture / 'popup.js').open('a') as popup:
         popup.write('\n' + (ROOT / 'test/extensions/fixture/runtime-popup-regressions.js').read_text())
     binary = root / 'runtime'
@@ -52,6 +53,8 @@ with tempfile.TemporaryDirectory(prefix='broder-runtime-') as directory:
         args.append(f'http://127.0.0.1:{server.server_port}/')
         if '--arena' in sys.argv:
             args.append('arena')
+        if '--fireflies' in sys.argv:
+            args.append('fireflies')
         environment = os.environ.copy()
         environment.pop('BRODER_TEST_STORAGE_QUOTA', None)
         environment.pop('BRODER_TEST_COOKIE_EVENTS', None)

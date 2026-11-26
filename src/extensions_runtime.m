@@ -4,6 +4,7 @@
 #import "extension_diagnostics.h"
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <sys/stat.h>
 
 static NSError *BRError(NSString *message) { return [NSError errorWithDomain:@"BroderExtensions" code:1 userInfo:@{NSLocalizedDescriptionKey:message}]; }
@@ -11,9 +12,14 @@ static id BRValue(id value) { return value == NSNull.null ? nil : value; }
 static BOOL BRWebsite(NSURL *url) { return [@[@"http", @"https"] containsObject:url.scheme.lowercaseString] || [[url.absoluteString componentsSeparatedByString:@"#"].firstObject isEqual:@"about:blank"]; }
 static NSSet<NSString *> *BRSupportedPermissions(void) {
     static NSSet *permissions; static dispatch_once_t once;
-    dispatch_once(&once, ^{ permissions=[NSSet setWithArray:@[@"activeTab",@"tabs",@"scripting",@"storage",WKWebExtensionPermissionCookies,@"contextMenus",@"menus",@"sidePanel",@"alarms",@"webNavigation",@"webRequest",@"declarativeNetRequest",@"declarativeNetRequestWithHostAccess",@"declarativeNetRequestFeedback",@"clipboardRead",@"clipboardWrite",@"unlimitedStorage"]]; });
+    dispatch_once(&once, ^{ permissions=[NSSet setWithArray:@[@"activeTab",@"tabs",@"scripting",@"storage",WKWebExtensionPermissionCookies,@"contextMenus",@"menus",@"sidePanel",@"alarms",@"webNavigation",@"webRequest",@"declarativeNetRequest",@"declarativeNetRequestWithHostAccess",@"declarativeNetRequestFeedback",@"clipboardRead",@"clipboardWrite",@"unlimitedStorage",@"identity",@"offscreen",@"idle",@"system.display",@"notifications"]]; });
     return permissions;
 }
+// An extension installed before Broder used Chromium's scheme keeps WebKit's,
+// because its pages' stored data belongs to the address it was installed under.
+// New installs get Chromium's: store extensions build chrome-extension:// addresses
+// themselves, and bundlers find an extension's own files by looking for that scheme.
+static NSArray<NSString *> *BRExtensionSchemes(void) { return @[@"webkit-extension",@"chrome-extension"]; }
 static BOOL BRKeys(NSDictionary *params, NSArray *keys) { return [params isKindOfClass:NSDictionary.class] && params.count == keys.count && [[NSSet setWithArray:params.allKeys] isEqual:[NSSet setWithArray:keys]]; }
 static NSString *BRIcon(NSImage *image) {
     NSData *tiff = image.TIFFRepresentation;
@@ -26,6 +32,64 @@ static BOOL BRDirectory(NSURL *url, NSError **error) {
     struct stat info;
     if (lstat(url.fileSystemRepresentation, &info) == 0 && (!S_ISDIR(info.st_mode) || S_ISLNK(info.st_mode))) { if (error) *error = BRError(@"Extension storage is not a regular directory."); return NO; }
     return [NSFileManager.defaultManager createDirectoryAtURL:url withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:error];
+}
+// Chromium APIs the system WebKit lacks. extension_compat.js defines them in an
+// extension's worker and pages, and asks Broder over the native-message channel,
+// which WebKit only opens to an extension holding the nativeMessaging permission.
+static NSString * const BRCompatHost=@"org.libred.broder.extensions";
+static NSString * const BRCompatLoaderMark=@"// Broder loads its extension compatibility script ahead of this worker's own script.\n";
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wc23-extensions"
+static const char BRCompatScript[]={
+#embed "extension_compat.js"
+,0};
+#pragma clang diagnostic pop
+static BOOL BRWriteFile(NSURL *url, NSData *data, NSError **error) {
+    if ([[NSData dataWithContentsOfURL:url] isEqualToData:data]) return YES;
+    return [data writeToURL:url options:NSDataWritingAtomic error:error] && [NSFileManager.defaultManager setAttributes:@{NSFilePosixPermissions:@0600} ofItemAtPath:url.path error:error];
+}
+// WebKit has no hook that runs before a service worker's own script. The
+// worker file therefore becomes a loader for the compatibility script and for
+// the extension's script, which moves beside it so that its relative paths hold.
+// Chrome reserves names starting with "_", so no store package has a _broder folder.
+static BOOL BRInstallCompat(NSURL *package, NSError **error) {
+    NSData *manifestData=[NSData dataWithContentsOfURL:[package URLByAppendingPathComponent:@"manifest.json"] options:0 error:error];
+    NSDictionary *manifest=manifestData ? [NSJSONSerialization JSONObjectWithData:manifestData options:0 error:error] : nil;
+    if (![manifest isKindOfClass:NSDictionary.class]) return NO;
+    NSData *script=[NSData dataWithBytes:BRCompatScript length:sizeof BRCompatScript-1];
+    uint8_t digest[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(script.bytes,(CC_LONG)script.length,digest);
+    // The name carries the script's hash, so the loader changes whenever the script
+    // does and a worker can never keep an older copy that was cached with it.
+    NSString *name=[NSString stringWithFormat:@"compat-%02x%02x%02x%02x%02x%02x%02x%02x.js",digest[0],digest[1],digest[2],digest[3],digest[4],digest[5],digest[6],digest[7]];
+    NSURL *folder=[package URLByAppendingPathComponent:@"_broder" isDirectory:YES];
+    if (!BRDirectory(folder,error) || !BRWriteFile([folder URLByAppendingPathComponent:name],script,error)) return NO;
+    for (NSURL *stale in [NSFileManager.defaultManager contentsOfDirectoryAtURL:folder includingPropertiesForKeys:nil options:0 error:nil]) if (![stale.lastPathComponent isEqual:name]) [NSFileManager.defaultManager removeItemAtURL:stale error:nil];
+    NSDictionary *background=[manifest[@"background"] isKindOfClass:NSDictionary.class] ? manifest[@"background"] : nil;
+    NSString *path=[background[@"service_worker"] isKindOfClass:NSString.class] ? background[@"service_worker"] : nil;
+    if (!path.length) return YES;
+    NSArray<NSString *> *parts=[path componentsSeparatedByString:@"/"];
+    if ([path hasPrefix:@"/"] || [parts containsObject:@".."] || [parts containsObject:@""]) { if (error) *error=BRError(@"The extension's service worker path is not a package file."); return NO; }
+    NSURL *worker=[package URLByAppendingPathComponent:path];
+    NSString *extension=path.pathExtension, *movedPath=[[path stringByDeletingPathExtension] stringByAppendingFormat:@".broder-original%@%@",extension.length ? @"." : @"",extension];
+    NSURL *moved=[package URLByAppendingPathComponent:movedPath];
+    struct stat info;
+    BOOL workerExists=lstat(worker.fileSystemRepresentation,&info)==0;
+    if (workerExists && !S_ISREG(info.st_mode)) { if (error) *error=BRError(@"The extension's service worker is not a regular file."); return NO; }
+    NSData *current=workerExists ? [NSData dataWithContentsOfURL:worker] : nil;
+    NSData *mark=[BRCompatLoaderMark dataUsingEncoding:NSUTF8StringEncoding];
+    BOOL loader=current.length>=mark.length && [[current subdataWithRange:NSMakeRange(0,mark.length)] isEqualToData:mark];
+    if (workerExists && !loader) {
+        // The extension's own script: move it aside, replacing a copy left by an interrupted run.
+        [NSFileManager.defaultManager removeItemAtURL:moved error:nil];
+        if (![NSFileManager.defaultManager moveItemAtURL:worker toURL:moved error:error]) return NO;
+    } else if (lstat(moved.fileSystemRepresentation,&info)!=0 || !S_ISREG(info.st_mode)) { if (error) *error=BRError(@"The extension's service worker is missing."); return NO; }
+    NSString *(^quoted)(NSString *)=^NSString *(NSString *resource) {
+        NSString *encoded=[@"/" stringByAppendingString:[resource stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet] ?: @""];
+        return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:encoded options:NSJSONWritingFragmentsAllowed|NSJSONWritingWithoutEscapingSlashes error:nil] encoding:NSUTF8StringEncoding];
+    };
+    NSString *compat=quoted([@"_broder/" stringByAppendingString:name]), *original=quoted(movedPath);
+    NSString *body=[background[@"type"] isEqual:@"module"] ? [NSString stringWithFormat:@"import %@;\nimport %@;\n",compat,original] : [NSString stringWithFormat:@"importScripts(%@, %@);\n",compat,original];
+    return BRWriteFile(worker,[[BRCompatLoaderMark stringByAppendingString:body] dataUsingEncoding:NSUTF8StringEncoding],error);
 }
 // Runtime-checked WebKit sidebar SPI. macOS 27 ships the older willOpenSidebar
 // selector; newer WebKit adds the explicitly scoped user-interaction variant.
@@ -92,6 +156,22 @@ static BOOL BRSidebarAvailable(void) {
 @property(copy) NSString *failure;
 @end
 @implementation BREEntry @end
+// The pop-up window behind identity.launchWebAuthFlow. It ends when its page
+// heads for the extension's redirect address, or when the window closes first.
+@interface BREAuthFlow : NSObject
+@property(copy) NSString *extension;
+@property(copy) NSString *tab;
+@property(copy) NSString *host;
+@property(copy) void (^reply)(id,NSError *);
+@end
+@implementation BREAuthFlow @end
+// The hidden page behind chrome.offscreen: at most one per extension, as in Chromium.
+@interface BREOffscreen : NSObject
+@property(strong) WKWebView *web;
+@property(copy) NSString *identifier;
+@property(copy) void (^loaded)(id,NSError *);
+@end
+@implementation BREOffscreen @end
 @interface BREReply : NSObject
 @property void *token;
 @property BroderExtensionsReply callback;
@@ -132,6 +212,13 @@ static BOOL BRSidebarAvailable(void) {
 @property(strong) NSMutableDictionary<NSString *, NSWindow *> *options;
 @property(strong) NSMutableDictionary<NSString *, BREPanel *> *sidebars;
 @property(strong) BRExtensionDiagnostics *diagnostics;
+@property(strong) NSMutableArray<BREAuthFlow *> *authFlows;
+@property(strong) NSTimer *authKeepAlive;
+@property(strong) NSMutableDictionary<NSString *, BREOffscreen *> *offscreen;
+@property(strong) NSMutableArray<NSWindow *> *pages;
+@property(strong) NSMutableDictionary<NSString *, NSMutableOrderedSet<NSString *> *> *notifications;
+- (void)finishAuthFlow:(BREAuthFlow *)flow url:(NSURL *)url failure:(NSString *)failure;
+- (void)closeOffscreen:(NSString *)identifier failure:(NSString *)failure;
 - (NSDictionary *)snapshot;
 - (BOOL)save:(NSError **)error;
 - (void)publish;
@@ -320,7 +407,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         button.accessibilityLabel = action.label.length ? action.label : entry.extension.displayName;
         button.toolTip = action.badgeText.length ? [NSString stringWithFormat:@"%@ (%@)",button.accessibilityLabel, action.badgeText] : button.accessibilityLabel;
         if (entry.failure.length || entry.context.errors.count) { button.toolTip=entry.failure.length ? entry.failure : entry.context.errors.firstObject.localizedDescription; button.accessibilityHelp=button.toolTip; } else button.accessibilityHelp=nil;
-        button.enabled = action.enabled && window.active != nil; button.hidden = NO;
+        button.enabled = action.enabled && [self.manager liveTab:window.active]; button.hidden = NO;
         [self placeButton:button x:index*(BRToolbarButtonWidth+BRToolbarGap) width:BRToolbarButtonWidth];
     }
     for (NSString *key in self.buttons) if (![shown containsObject:key]) self.buttons[key].hidden = YES;
@@ -359,7 +446,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
 - (void)moreClicked:(NSButton *)sender {
     NSMenu *menu = [NSMenu new];
     if (self.canInstall && self.add.hidden) { NSMenuItem *install=[[NSMenuItem alloc] initWithTitle:@"Add to Broder" action:@selector(addClicked:) keyEquivalent:@""]; install.target=self; install.enabled=!self.manager.busy; [menu addItem:install]; }
-    for (BREEntry *entry in [self actions]) { NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:entry.extension.displayName ?: entry.identifier action:@selector(menuAction:) keyEquivalent:@""]; item.target = self; item.representedObject = entry.identifier; item.enabled = [self.manager windowForNative:self.native].active != nil; NSMenu *extra=[self menuForExtension:entry.identifier]; if (extra) { NSMenuItem *open=item.copy; open.title=@"Open"; [extra insertItem:NSMenuItem.separatorItem atIndex:0]; [extra insertItem:open atIndex:0]; item.submenu=extra; } [menu addItem:item]; }
+    for (BREEntry *entry in [self actions]) { NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:entry.extension.displayName ?: entry.identifier action:@selector(menuAction:) keyEquivalent:@""]; item.target = self; item.representedObject = entry.identifier; item.enabled = [self.manager liveTab:[self.manager windowForNative:self.native].active]; NSMenu *extra=[self menuForExtension:entry.identifier]; if (extra) { NSMenuItem *open=item.copy; open.title=@"Open"; [extra insertItem:NSMenuItem.separatorItem atIndex:0]; [extra insertItem:open atIndex:0]; item.submenu=extra; } [menu addItem:item]; }
     if (menu.numberOfItems) [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *manage = [[NSMenuItem alloc] initWithTitle:@"Manage Extensions…" action:@selector(manage:) keyEquivalent:@""]; manage.target=self; [menu addItem:manage];
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,NSMaxY(sender.bounds)) inView:sender];
@@ -371,6 +458,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     if ((self = [super init])) {
         _entries=[NSMutableDictionary new]; _windows=[NSMutableDictionary new]; _tabs=[NSMutableDictionary new]; _orderedWindows=@[];
         _sidebars=[NSMutableDictionary new]; _toolbars=[NSMapTable weakToStrongObjectsMapTable]; _replies=[NSMutableSet new]; _options=[NSMutableDictionary new]; _installError=@"";
+        _authFlows=[NSMutableArray new]; _offscreen=[NSMutableDictionary new]; _notifications=[NSMutableDictionary new]; _pages=[NSMutableArray new];
     } return self;
 }
 - (BREWindow *)windowForNative:(NSWindow *)native { for (BREWindow *window in self.orderedWindows) if (window.native==native) return window; return nil; }
@@ -422,7 +510,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     if (denied.count) [warnings addObject:[@"Requested permissions unavailable in Broder: " stringByAppendingString:[denied componentsJoinedByString:@", "]]];
     if ([package[@"optionalPermissions"] count] || [package[@"optionalHostPermissions"] count]) [warnings addObject:@"Optional permissions are not granted. Runtime permission requests are currently denied."];
     [warnings addObject:@"New tabs are appended to the tab strip. Tab positioning, opener relationships and multiple selection are unsupported."];
-    NSMutableDictionary *item=[@{@"id":identifier,@"name":extension.displayName ?: package[@"name"] ?: identifier,@"version":extension.version ?: package[@"version"] ?: @"",@"description":extension.displayDescription ?: package[@"description"] ?: @"",@"enabled":@NO,@"icon":BRIcon([extension iconForSize:CGSizeMake(48,48)]) ?: (id)NSNull.null,@"permissions":permissions,@"origins":origins,@"warnings":warnings,@"error":@""} mutableCopy];
+    NSMutableDictionary *item=[@{@"scheme":BRExtensionSchemes()[1],@"id":identifier,@"name":extension.displayName ?: package[@"name"] ?: identifier,@"version":extension.version ?: package[@"version"] ?: @"",@"description":extension.displayDescription ?: package[@"description"] ?: @"",@"enabled":@NO,@"icon":BRIcon([extension iconForSize:CGSizeMake(48,48)]) ?: (id)NSNull.null,@"permissions":permissions,@"origins":origins,@"warnings":warnings,@"error":@""} mutableCopy];
     NSArray *unsupported=@[@"nativeMessaging",@"debugger",@"proxy",@"management",@"webRequestBlocking"];
     NSMutableArray *required=[NSMutableArray new]; for (NSString *permission in permissions) if ([unsupported containsObject:permission]) [required addObject:permission];
     if (required.count) item[@"error"]=[@"Requires unsupported permissions: " stringByAppendingString:[required componentsJoinedByString:@", "]];
@@ -483,8 +571,14 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
 }
 - (void)loadEntry:(BREEntry *)entry startupResume:(BOOL)startupResume completion:(void (^)(NSError *))completion {
     if (self.disposed) { completion(BRError(@"Extension runtime closed.")); return; }
-    entry.loading=YES;
     NSURL *directory=[self.packages URLByAppendingPathComponent:entry.identifier isDirectory:YES];
+    NSError *compatError=nil;
+    if (!BRInstallCompat(directory,&compatError)) {
+        entry.failure=compatError.localizedDescription ?: @"Broder could not prepare this extension's compatibility script.";
+        [self.diagnostics recordExtension:entry.identifier event:@"load-error" message:entry.failure];
+        completion(compatError ?: BRError(entry.failure)); return;
+    }
+    entry.loading=YES;
     __weak BREManager *weakSelf=self;
     [WKWebExtension extensionWithResourceBaseURL:directory completionHandler:^(WKWebExtension *extension,NSError *error) {
         BREManager *manager=weakSelf; entry.loading=NO;
@@ -500,14 +594,19 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         entry.metadata[@"origins"]=[grants valueForKey:@"string"];
         WKWebExtensionContext *context=[WKWebExtensionContext contextForExtension:extension];
         context.uniqueIdentifier=entry.identifier;
-        context.baseURL=[NSURL URLWithString:[NSString stringWithFormat:@"webkit-extension://%@/",entry.identifier]];
+        NSString *scheme=[entry.metadata[@"scheme"] isEqual:BRExtensionSchemes()[1]] ? BRExtensionSchemes()[1] : BRExtensionSchemes()[0];
+        context.baseURL=[NSURL URLWithString:[NSString stringWithFormat:@"%@://%@/",scheme,entry.identifier]];
         context.hasAccessToPrivateData=NO; context.inspectable=YES;
         [manager.diagnostics observeContext:context];
-        context.unsupportedAPIs=[NSSet setWithArray:@[@"storage.sync",@"runtime.sendNativeMessage",@"runtime.connectNative",@"bookmarks",@"history",@"downloads",@"sessions",@"management",@"tabs.move",@"tabs.captureVisibleTab",@"tabs.duplicate",@"tabs.group",@"tabs.ungroup",@"windows.update",@"windows.remove"]];
+        context.unsupportedAPIs=[NSSet setWithArray:@[@"storage.sync",@"runtime.connectNative",@"bookmarks",@"history",@"downloads",@"sessions",@"management",@"tabs.move",@"tabs.captureVisibleTab",@"tabs.duplicate",@"tabs.group",@"tabs.ungroup",@"windows.update",@"windows.remove"]];
         if (!BRSidebarAvailable()) context.unsupportedAPIs=[context.unsupportedAPIs setByAddingObjectsFromArray:@[@"sidePanel",@"sidebarAction"]];
         NSSet *supported=BRSupportedPermissions();
         NSSet *reviewed=[NSSet setWithArray:entry.metadata[@"permissions"] ?: @[]];
         for (NSString *permission in extension.requestedPermissions) [context setPermissionStatus:[supported containsObject:permission] && [reviewed containsObject:permission] && (![permission isEqual:@"sidePanel"] || BRSidebarAvailable()) ? WKWebExtensionContextPermissionStatusGrantedExplicitly : WKWebExtensionContextPermissionStatusDeniedExplicitly forPermission:permission];
+        // extension_compat.js reaches Broder through runtime.sendNativeMessage,
+        // which WebKit hides without this permission. No extension that asks for
+        // it itself can be installed, and no other host name is ever answered.
+        [context setPermissionStatus:WKWebExtensionContextPermissionStatusGrantedExplicitly forPermission:WKWebExtensionPermissionNativeMessaging];
         // Older registries could grant unlimitedStorage without a manifest
         // request. Revoke that retired override, including persisted grants.
         if (![extension.requestedPermissions containsObject:WKWebExtensionPermissionUnlimitedStorage] || ![reviewed containsObject:WKWebExtensionPermissionUnlimitedStorage])
@@ -529,7 +628,9 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         if (![manager.controller loadExtensionContext:context error:&error]) { [manager.diagnostics recordExtension:entry.identifier event:@"load-error" message:error.localizedDescription]; [manager.diagnostics forgetContext:context]; entry.failure=error.localizedDescription ?: @"Extension loading failed."; completion(error ?: BRError(entry.failure)); return; }
         entry.extension=extension; entry.context=context; entry.failure=@""; entry.restartRequired=NO;
         NSMutableArray *warnings=[NSMutableArray new];
-        for (NSString *warning in entry.metadata[@"warnings"]) if (![warning hasPrefix:@"Requested permissions unavailable in Broder:"]) [warnings addObject:[warning stringByReplacingOccurrencesOfString:@"sync services, context menus and automatic updates" withString:@"sync services and automatic updates"]];
+        // Reviews saved before Broder answered these APIs still say it does not.
+        NSArray *answered=@[@"The requested identity API is not supported by Broder.",@"The requested offscreen API is not supported by Broder.",@"Compatibility of the requested idle API has not been verified in Broder.",@"Compatibility of the requested system.display API has not been verified in Broder."];
+        for (NSString *warning in entry.metadata[@"warnings"]) if (![warning hasPrefix:@"Requested permissions unavailable in Broder:"] && ![answered containsObject:warning]) [warnings addObject:[warning stringByReplacingOccurrencesOfString:@"sync services, context menus and automatic updates" withString:@"sync services and automatic updates"]];
         NSMutableArray *unavailable=[NSMutableArray new]; for (NSString *permission in reviewed) if (![supported containsObject:permission] || ([permission isEqual:@"sidePanel"] && !BRSidebarAvailable())) [unavailable addObject:permission];
         if (unavailable.count) [warnings addObject:[@"Requested permissions unavailable in Broder: " stringByAppendingString:[unavailable componentsJoinedByString:@", "]]];
         if (!BRSidebarAvailable() && ([reviewed containsObject:@"sidePanel"] || extension.manifest[@"side_panel"] || extension.manifest[@"sidebar_action"])) {
@@ -720,17 +821,44 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     if (self.focused.native.visible) [window makeKeyAndOrderFront:nil];
     completion(nil);
 }
-- (void)windowWillClose:(NSNotification *)notification { for (NSString *key in self.options.allKeys) if (self.options[key]==notification.object) { WKWebView *web=(WKWebView *)self.options[key].contentView; [web stopLoading]; web.navigationDelegate=nil; web.UIDelegate=nil; [self.options removeObjectForKey:key]; } }
+// An extension's own page, asked for as a tab: its welcome or dashboard page.
+// A regular tab never loads an extension address in its main frame, so the
+// page gets a window of its own, as an options page does.
+- (NSError *)openPage:(NSURL *)url entry:(BREEntry *)entry {
+    WKWebViewConfiguration *configuration=entry.context.webViewConfiguration;
+    if (!entry.context.loaded || !configuration) return BRError(@"The extension's page is unavailable.");
+    NSUInteger open=0; for (NSWindow *page in self.pages) if ([page.identifier isEqual:entry.identifier]) open++;
+    if (open>=8) return BRError(@"This extension already has eight pages open.");
+    WKWebView *web=[[WKWebView alloc] initWithFrame:NSMakeRect(0,0,960,720) configuration:configuration];
+    web.navigationDelegate=self; web.UIDelegate=self; web.inspectable=YES;
+    NSWindow *window=[[NSWindow alloc] initWithContentRect:web.frame styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
+    window.releasedWhenClosed=NO; window.title=entry.extension.displayName ?: @"Extension"; window.contentView=web; window.delegate=self; window.identifier=entry.identifier;
+    [self.pages addObject:window];
+    [self.diagnostics recordExtension:entry.identifier event:@"page" message:@"Opened one of the extension's own pages in a window."];
+    [web loadRequest:[NSURLRequest requestWithURL:url]];
+    if (self.focused.native.visible) { [window center]; [window makeKeyAndOrderFront:nil]; }
+    return nil;
+}
+- (void)windowWillClose:(NSNotification *)notification {
+    for (NSString *key in self.options.allKeys) if (self.options[key]==notification.object) { WKWebView *web=(WKWebView *)self.options[key].contentView; [web stopLoading]; web.navigationDelegate=nil; web.UIDelegate=nil; [self.options removeObjectForKey:key]; }
+    if ([self.pages containsObject:notification.object]) { WKWebView *web=(WKWebView *)((NSWindow *)notification.object).contentView; [web stopLoading]; web.navigationDelegate=nil; web.UIDelegate=nil; [self.pages removeObject:notification.object]; }
+}
 - (void)webView:(WKWebView *)web decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))completion {
     WKWebExtensionContext *context=nil;
     for (NSString *identifier in self.options) if (self.options[identifier].contentView==web) { context=self.entries[identifier].context; break; }
+    for (NSWindow *page in self.pages) if (page.contentView==web) context=self.entries[page.identifier].context;
+    NSString *offscreen=[self offscreenOwner:web];
+    if (offscreen) context=self.entries[offscreen].context;
     NSURL *url=action.request.URL;
     BOOL own=context.loaded && [url.scheme isEqual:context.baseURL.scheme] && [url.host isEqual:context.baseURL.host];
+    // An offscreen document may frame a website, which is one of Chromium's
+    // reasons for having one, but it never becomes that website or opens a tab.
+    if (offscreen) { completion(own || (action.targetFrame && !action.targetFrame.mainFrame && BRWebsite(url)) ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel); return; }
     completion(own ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
     if (!own && BRWebsite(url) && action.targetFrame.mainFrame && self.focused) self.navigate(1,(__bridge void *)self.focused.native,NULL,(__bridge void *)url);
 }
 - (WKWebView *)webView:(WKWebView *)web createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)features {
-    if (BRWebsite(action.request.URL) && self.focused) self.navigate(1,(__bridge void *)self.focused.native,NULL,(__bridge void *)action.request.URL);
+    if (BRWebsite(action.request.URL) && self.focused && ![self offscreenOwner:web]) self.navigate(1,(__bridge void *)self.focused.native,NULL,(__bridge void *)action.request.URL);
     return nil;
 }
 - (NSArray<id<WKWebExtensionWindow>> *)webExtensionController:(WKWebExtensionController *)controller openWindowsForExtensionContext:(WKWebExtensionContext *)context { return self.orderedWindows; }
@@ -739,6 +867,9 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     BREWindow *window=[configuration.window isKindOfClass:BREWindow.class] ? (BREWindow *)configuration.window : self.focused ?: self.orderedWindows.firstObject;
     if (window.popup) { completion(nil,BRError(@"Popup windows cannot contain additional tabs.")); return; }
     NSURL *url=configuration.url ?: [NSURL URLWithString:@"about:blank"];
+    BREEntry *entry=self.entries[context.uniqueIdentifier];
+    // The page is no tab, so the extension is handed none and tabs.create resolves with null.
+    if (entry.context==context && [url.scheme isEqual:context.baseURL.scheme] && [url.host isEqual:context.baseURL.host]) { completion(nil,[self openPage:url entry:entry]); return; }
     if (!window || self.windows[window.identifier]!=window || !BRWebsite(url) || configuration.shouldBePinned || configuration.shouldBeMuted) { completion(nil,BRError(@"Requested tab configuration is unsupported.")); return; }
     WKWebView *web=(__bridge WKWebView *)self.navigate(configuration.shouldBeActive ? 1 : 6,(__bridge void *)window.native,NULL,(__bridge void *)url);
     if (!web) { completion(nil,BRError(@"The browser could not create this tab.")); return; }
@@ -775,7 +906,135 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
 - (void)webExtensionController:(WKWebExtensionController *)controller promptForPermissions:(NSSet *)permissions inTab:(id<WKWebExtensionTab>)tab forExtensionContext:(WKWebExtensionContext *)context completionHandler:(void (^)(NSSet<WKWebExtensionPermission> *,NSDate * _Nullable))completion { completion([NSSet set],nil); }
 - (void)webExtensionController:(WKWebExtensionController *)controller promptForPermissionToAccessURLs:(NSSet *)urls inTab:(id<WKWebExtensionTab>)tab forExtensionContext:(WKWebExtensionContext *)context completionHandler:(void (^)(NSSet<NSURL *> *,NSDate * _Nullable))completion { completion([NSSet set],nil); }
 - (void)webExtensionController:(WKWebExtensionController *)controller promptForPermissionMatchPatterns:(NSSet *)patterns inTab:(id<WKWebExtensionTab>)tab forExtensionContext:(WKWebExtensionContext *)context completionHandler:(void (^)(NSSet<WKWebExtensionMatchPattern *> *,NSDate * _Nullable))completion { completion([NSSet set],nil); }
-- (void)webExtensionController:(WKWebExtensionController *)controller sendMessage:(id)message toApplicationWithIdentifier:(NSString *)identifier forExtensionContext:(WKWebExtensionContext *)context replyHandler:(void (^)(id,NSError *))reply { reply(nil,BRError(@"Native messaging is unsupported.")); }
+- (void)webExtensionController:(WKWebExtensionController *)controller sendMessage:(id)message toApplicationWithIdentifier:(NSString *)identifier forExtensionContext:(WKWebExtensionContext *)context replyHandler:(void (^)(id,NSError *))reply {
+    BREEntry *entry=self.entries[context.uniqueIdentifier];
+    // The channel exists for extension_compat.js alone; Broder runs no native hosts.
+    if (self.disposed || ![identifier isEqual:BRCompatHost] || !entry || entry.context!=context || !context.loaded || ![message isKindOfClass:NSDictionary.class]) { reply(nil,BRError(@"Specified native messaging host not found.")); return; }
+    [self answerCompat:message entry:entry reply:reply];
+}
+- (void)answerCompat:(NSDictionary *)message entry:(BREEntry *)entry reply:(void (^)(id,NSError *))reply {
+    NSString *method=[message[@"method"] isKindOfClass:NSString.class] ? message[@"method"] : @"";
+    NSDictionary *parameters=[message[@"parameters"] isKindOfClass:NSDictionary.class] ? message[@"parameters"] : @{};
+    NSString *permission=nil;
+    for (NSString *candidate in @[@"identity",@"offscreen",@"idle",@"system.display",@"notifications"]) if ([method hasPrefix:[candidate stringByAppendingString:@"."]]) permission=candidate;
+    // An extension's page can send these messages without the script, so the
+    // permissions the user reviewed decide here, not what the script defined.
+    if (!permission || ![entry.metadata[@"permissions"] containsObject:permission]) { reply(nil,BRError(@"This extension was not granted that API.")); return; }
+    NSString *identifier=entry.identifier;
+    if ([method isEqual:@"identity.launchWebAuthFlow"]) { [self launchAuthFlow:parameters entry:entry reply:reply]; return; }
+    if ([method isEqual:@"offscreen.createDocument"]) { [self createOffscreen:parameters entry:entry reply:reply]; return; }
+    if ([method isEqual:@"offscreen.closeDocument"]) {
+        if (!self.offscreen[identifier]) { reply(nil,BRError(@"No current offscreen document.")); return; }
+        [self closeOffscreen:identifier failure:@"The offscreen document was closed before it loaded."]; reply(@{},nil); return;
+    }
+    if ([method isEqual:@"offscreen.document"]) {
+        BREOffscreen *document=self.offscreen[identifier];
+        reply(document.web.URL ? @{@"url":document.web.URL.absoluteString,@"identifier":document.identifier} : @{},nil); return;
+    }
+    if ([method isEqual:@"idle.queryState"]) {
+        NSDictionary *session=CFBridgingRelease(CGSessionCopyCurrentDictionary());
+        double threshold=MAX(15,[parameters[@"seconds"] isKindOfClass:NSNumber.class] ? [parameters[@"seconds"] doubleValue] : 0);
+        double idle=CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState,kCGAnyInputEventType);
+        reply(@{@"state":[session[@"CGSSessionScreenIsLocked"] boolValue] ? @"locked" : idle>=threshold ? @"idle" : @"active"},nil); return;
+    }
+    if ([method isEqual:@"system.display.getInfo"]) {
+        // Chromium measures from the top left of the primary display.
+        CGFloat top=NSMaxY(NSScreen.screens.firstObject.frame); NSMutableArray *displays=[NSMutableArray new];
+        NSDictionary *(^bounds)(NSRect)=^(NSRect frame) { return @{@"left":@(NSMinX(frame)),@"top":@(top-NSMaxY(frame)),@"width":@(NSWidth(frame)),@"height":@(NSHeight(frame))}; };
+        for (NSScreen *screen in NSScreen.screens) {
+            CGDirectDisplayID display=[screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+            [displays addObject:@{@"id":[NSString stringWithFormat:@"%u",display],@"name":screen.localizedName ?: @"",@"bounds":bounds(screen.frame),@"workArea":bounds(screen.visibleFrame),@"isPrimary":@(screen==NSScreen.screens.firstObject),@"isInternal":@(CGDisplayIsBuiltin(display)!=0),@"isEnabled":@YES,@"rotation":@(CGDisplayRotation(display)),@"dpiX":@(72*screen.backingScaleFactor),@"dpiY":@(72*screen.backingScaleFactor),@"mirroringSourceId":@"",@"overscan":@{@"left":@0,@"top":@0,@"right":@0,@"bottom":@0}}];
+        }
+        reply(@{@"displays":displays},nil); return;
+    }
+    // Broder keeps an extension's notifications in its log and does not show them yet.
+    NSMutableOrderedSet<NSString *> *shown=self.notifications[identifier] ?: (self.notifications[identifier]=[NSMutableOrderedSet new]);
+    NSString *notification=[parameters[@"identifier"] isKindOfClass:NSString.class] ? parameters[@"identifier"] : @"";
+    if ([method isEqual:@"notifications.create"] && notification.length && notification.length<=512) {
+        [shown removeObject:notification]; [shown addObject:notification];
+        while (shown.count>64) [shown removeObjectAtIndex:0];
+        NSString *title=[parameters[@"title"] isKindOfClass:NSString.class] ? parameters[@"title"] : @"", *text=[parameters[@"message"] isKindOfClass:NSString.class] ? parameters[@"message"] : @"";
+        [self.diagnostics recordExtension:identifier event:@"notification" message:[NSString stringWithFormat:@"%@: %@",title,text]];
+        reply(@{},nil); return;
+    }
+    if ([method isEqual:@"notifications.clear"]) { BOOL cleared=[shown containsObject:notification]; [shown removeObject:notification]; reply(@{@"cleared":@(cleared)},nil); return; }
+    if ([method isEqual:@"notifications.getAll"]) { reply(@{@"identifiers":shown.array},nil); return; }
+    if ([method isEqual:@"notifications.getPermissionLevel"]) { reply(@{@"level":@"granted"},nil); return; }
+    reply(nil,BRError(@"Broder does not answer that request."));
+}
+- (void)launchAuthFlow:(NSDictionary *)parameters entry:(BREEntry *)entry reply:(void (^)(id,NSError *))reply {
+    NSURL *url=[parameters[@"url"] isKindOfClass:NSString.class] ? [NSURL URLWithString:parameters[@"url"]] : nil;
+    if (![@[@"http",@"https"] containsObject:url.scheme.lowercaseString] || !url.host.length) { reply(nil,BRError(@"The authorization page must be an HTTP(S) address.")); return; }
+    // A silent attempt needs a page that redirects by itself. Broder only shows the page.
+    if (![parameters[@"interactive"] isEqual:@YES]) { reply(nil,BRError(@"User interaction required.")); return; }
+    for (BREAuthFlow *open in self.authFlows) if ([open.extension isEqual:entry.identifier]) { reply(nil,BRError(@"This extension already has a sign-in window open.")); return; }
+    NSSet *before=[NSSet setWithArray:self.orderedWindows];
+    BREWindow *owner=self.focused ?: self.orderedWindows.firstObject;
+    id native=(__bridge id)self.navigate(7,(__bridge void *)owner.native,NULL,(__bridge void *)url);
+    BREWindow *window=[native isKindOfClass:NSWindow.class] ? [self windowForNative:native] : nil;
+    BRETab *tab=window.active ?: window.tabs.firstObject;
+    // The flow closes its tab when it ends, so it must own a window it opened.
+    if (!tab || [before containsObject:window]) { reply(nil,BRError(@"The browser could not open a sign-in window.")); return; }
+    BREAuthFlow *flow=[BREAuthFlow new]; flow.extension=entry.identifier; flow.tab=tab.identifier; flow.reply=reply;
+    flow.host=[entry.identifier stringByAppendingString:@".chromiumapp.org"];
+    [self.authFlows addObject:flow];
+    [self.diagnostics recordExtension:entry.identifier event:@"identity" message:@"Opened a sign-in window for the extension."];
+    if (self.authKeepAlive) return;
+    // WebKit stops an idle worker after 30 seconds, and the worker waiting for
+    // this sign-in receives no events while the user types. Asking for its
+    // background content restarts that countdown without running anything.
+    __weak BREManager *weakSelf=self;
+    self.authKeepAlive=[NSTimer timerWithTimeInterval:15 repeats:YES block:^(NSTimer *timer) {
+        BREManager *manager=weakSelf;
+        if (!manager || manager.disposed) { [timer invalidate]; return; }
+        for (BREAuthFlow *waiting in manager.authFlows) [manager.entries[waiting.extension].context loadBackgroundContentWithCompletionHandler:^(NSError *error) { (void)error; }];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.authKeepAlive forMode:NSRunLoopCommonModes];
+}
+- (void)finishAuthFlow:(BREAuthFlow *)flow url:(NSURL *)url failure:(NSString *)failure {
+    if (![self.authFlows containsObject:flow]) return;
+    [self.authFlows removeObject:flow];
+    if (!self.authFlows.count) { [self.authKeepAlive invalidate]; self.authKeepAlive=nil; }
+    // The redirect address carries the sign-in's secret and is never logged.
+    [self.diagnostics recordExtension:flow.extension event:@"identity" message:url ? @"The sign-in window reached the extension's redirect address." : failure];
+    flow.reply(url ? @{@"url":url.absoluteString} : nil,url ? nil : BRError(failure));
+    // WebKit may still be asking about this tab's navigation, so close it afterwards.
+    NSString *identifier=flow.tab; __weak BREManager *weakSelf=self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        BREManager *manager=weakSelf; BRETab *tab=manager.tabs[identifier];
+        if (manager && !manager.disposed && tab.window.native) manager.navigate(3,(__bridge void *)tab.window.native,(__bridge void *)identifier,NULL);
+    });
+}
+- (void)createOffscreen:(NSDictionary *)parameters entry:(BREEntry *)entry reply:(void (^)(id,NSError *))reply {
+    if (self.offscreen[entry.identifier]) { reply(nil,BRError(@"Only a single offscreen document may be created.")); return; }
+    NSURL *base=entry.context.baseURL;
+    NSURL *url=[parameters[@"url"] isKindOfClass:NSString.class] ? [NSURL URLWithString:parameters[@"url"] relativeToURL:base].absoluteURL : nil;
+    WKWebViewConfiguration *configuration=entry.context.webViewConfiguration;
+    if (!configuration || !url || ![url.scheme isEqual:base.scheme] || ![url.host isEqual:base.host]) { reply(nil,BRError(@"Invalid URL.")); return; }
+    BREOffscreen *document=[BREOffscreen new]; document.identifier=NSUUID.UUID.UUIDString; document.loaded=reply;
+    document.web=[[WKWebView alloc] initWithFrame:NSMakeRect(0,0,800,600) configuration:configuration];
+    document.web.navigationDelegate=self; document.web.UIDelegate=self; document.web.inspectable=YES;
+    self.offscreen[entry.identifier]=document;
+    [self.diagnostics recordExtension:entry.identifier event:@"offscreen" message:@"Opened the extension's offscreen document."];
+    [document.web loadRequest:[NSURLRequest requestWithURL:url]];
+}
+- (void)closeOffscreen:(NSString *)identifier failure:(NSString *)failure {
+    BREOffscreen *document=self.offscreen[identifier]; if (!document) return;
+    [self.offscreen removeObjectForKey:identifier];
+    document.web.navigationDelegate=nil; document.web.UIDelegate=nil; [document.web stopLoading];
+    [self.diagnostics recordExtension:identifier event:@"offscreen" message:@"Closed the extension's offscreen document."];
+    if (document.loaded) { void (^loaded)(id,NSError *)=document.loaded; document.loaded=nil; loaded(nil,BRError(failure)); }
+}
+- (NSString *)offscreenOwner:(WKWebView *)web { for (NSString *identifier in self.offscreen) if (self.offscreen[identifier].web==web) return identifier; return nil; }
+// Chromium answers createDocument once the document has loaded, which is when
+// an extension expects the document's message listeners to exist.
+- (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
+    BREOffscreen *document=self.offscreen[[self offscreenOwner:web] ?: @""];
+    if (document.loaded) { void (^loaded)(id,NSError *)=document.loaded; document.loaded=nil; loaded(@{},nil); }
+}
+- (void)webView:(WKWebView *)web didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error { [self closeOffscreen:[self offscreenOwner:web] failure:@"The offscreen document could not be loaded."]; }
+- (void)webView:(WKWebView *)web didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error { [self closeOffscreen:[self offscreenOwner:web] failure:@"The offscreen document could not be loaded."]; }
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)web { [self closeOffscreen:[self offscreenOwner:web] failure:@"The offscreen document stopped."]; }
 @end
 
 static BOOL BRIdentifier(id value) {
@@ -783,6 +1042,11 @@ static BOOL BRIdentifier(id value) {
     return [value rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnop"] invertedSet]].location==NSNotFound;
 }
 static void BRCloseOptions(BREManager *manager, BREEntry *entry) {
+    for (NSWindow *page in manager.pages.copy) if ([page.identifier isEqual:entry.identifier]) {
+        WKWebView *web=(WKWebView *)page.contentView;
+        [web stopLoading]; web.navigationDelegate=nil; web.UIDelegate=nil; page.delegate=nil;
+        [page close]; [manager.pages removeObject:page];
+    }
     NSWindow *window=manager.options[entry.identifier];
     if (!window) return;
     WKWebView *web=(WKWebView *)window.contentView;
@@ -794,6 +1058,8 @@ static BOOL BRUnload(BREManager *manager, BREEntry *entry, NSError **error) {
     [manager.diagnostics recordExtension:entry.identifier event:@"unload" message:@"Unloading extension context."];
     [manager.diagnostics forgetContext:entry.context];
     [manager closePopup]; BRCloseOptions(manager,entry);
+    for (BREAuthFlow *flow in manager.authFlows.copy) if ([flow.extension isEqual:entry.identifier]) [manager finishAuthFlow:flow url:nil failure:@"The extension stopped before its sign-in finished."];
+    [manager closeOffscreen:entry.identifier failure:@"The extension stopped."]; [manager.notifications removeObjectForKey:entry.identifier];
     if (entry.context.loaded && ![manager.controller unloadExtensionContext:entry.context error:error]) return NO;
     entry.context=nil; entry.extension=nil; return YES;
 }
@@ -823,15 +1089,16 @@ void *broder_extensions_create(void *profileURL, void *dataStore, BroderExtensio
         manager.storageID=[[NSUUID alloc] initWithUUIDString:saved[@"controller"]]; if (!manager.storageID) return NULL;
     } else manager.storageID=NSUUID.UUID;
     WKWebsiteDataStore *store=(__bridge WKWebsiteDataStore *)dataStore;
+    [WKWebExtensionMatchPattern registerCustomURLScheme:BRExtensionSchemes()[1]];
     WKWebExtensionControllerConfiguration *configuration=store.persistent ? [WKWebExtensionControllerConfiguration configurationWithIdentifier:manager.storageID] : WKWebExtensionControllerConfiguration.nonPersistentConfiguration;
     configuration.defaultWebsiteDataStore=store;
-    if (BRSidebarAvailable()) {
-        // Only extension workers/popups/sidebars receive this feature; ordinary,
-        // internal and private browser web-view configurations remain untouched.
-        WKWebViewConfiguration *extensionConfiguration=configuration.webViewConfiguration;
-        [extensionConfiguration.preferences _setEnabled:YES forFeature:BRSidebarFeature()];
-        configuration.webViewConfiguration=extensionConfiguration;
-    }
+    // This configuration is the base of extension pages alone: popups, options,
+    // sidebars and offscreen documents. Ordinary, internal and private browser
+    // web views never use it. A worker gets the same script from its loader.
+    WKWebViewConfiguration *extensionConfiguration=configuration.webViewConfiguration;
+    [extensionConfiguration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:[NSString stringWithUTF8String:BRCompatScript] injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
+    if (BRSidebarAvailable()) [extensionConfiguration.preferences _setEnabled:YES forFeature:BRSidebarFeature()];
+    configuration.webViewConfiguration=extensionConfiguration;
     manager.controllerCreatedAt=NSProcessInfo.processInfo.systemUptime;
     manager.controller=[[WKWebExtensionController alloc] initWithConfiguration:configuration]; manager.controller.delegate=manager;
     for (id record in saved[@"items"]) {
@@ -858,6 +1125,7 @@ void broder_extensions_destroy(void *pointer) {
     manager.disposed=YES; manager.changed=NULL; [manager cancelPrepared]; [manager closePopup];
     for (BREReply *reply in manager.replies.allObjects) [reply finish:nil error:BRError(@"Extension runtime closed.")];
     for (BREEntry *entry in manager.entries.allValues) BRUnload(manager,entry,NULL);
+    [manager.authKeepAlive invalidate]; manager.authKeepAlive=nil;
     [manager.diagnostics close]; manager.controller.delegate=nil;
     for (BREToolbar *toolbar in manager.toolbars.objectEnumerator) { toolbar.manager=nil; toolbar.glass.effectIsInteractive=NO; toolbar.add.enabled=NO; toolbar.more.enabled=NO; for (NSButton *button in toolbar.buttons.allValues) button.enabled=NO; }
     [manager.entries removeAllObjects]; [manager.tabs removeAllObjects]; [manager.windows removeAllObjects]; manager.orderedWindows=@[]; manager.focused=nil;
@@ -880,13 +1148,17 @@ void broder_extensions_sync(void *pointer, void *snapshot) {
         window.popup=[record[@"popup"] boolValue];
         NSMutableArray *children=[NSMutableArray new];
         for (id child in record[@"tabs"]) {
-            if (![child isKindOfClass:NSDictionary.class] || ![child[@"id"] isKindOfClass:NSString.class] || ![child[@"url"] isKindOfClass:NSString.class] || tabs[child[@"id"]]) continue;
-            NSURL *url=[NSURL URLWithString:[child[@"url"] length] ? child[@"url"] : @"about:blank"]; WKWebView *web=BRValue(child[@"web"]);
-            if (!BRWebsite(url) || (web && (![web isKindOfClass:WKWebView.class] || web.configuration.webExtensionController!=manager.controller || !BRWebsite(web.URL ?: url)))) continue;
+            if (![child isKindOfClass:NSDictionary.class] || ![child[@"id"] isKindOfClass:NSString.class] || tabs[child[@"id"]]) continue;
+            NSString *address=[child[@"url"] isKindOfClass:NSString.class] ? child[@"url"] : nil;
+            NSURL *url=address ? [NSURL URLWithString:address.length ? address : @"about:blank"] : nil; WKWebView *web=BRValue(child[@"web"]);
+            // WebKit discards every tab of a window whose active tab is missing from
+            // its tab list. A tab extensions may not see (an internal page, a foreign
+            // or private view) therefore keeps its place, without page, address or title.
+            if (!BRWebsite(url) || (web && (![web isKindOfClass:WKWebView.class] || web.configuration.webExtensionController!=manager.controller || !BRWebsite(web.URL ?: url)))) { url=nil; web=nil; }
             BRETab *tab=oldTabs[child[@"id"]] ?: [BRETab new];
-            NSString *title=[child[@"title"] isKindOfClass:NSString.class] ? child[@"title"] : @"";
+            NSString *title=url && [child[@"title"] isKindOfClass:NSString.class] ? child[@"title"] : @"";
             NSUInteger properties=0;
-            if (![tab.url isEqual:url]) properties|=WKWebExtensionTabChangedPropertiesURL;
+            if (tab.url!=url && ![tab.url isEqual:url]) properties|=WKWebExtensionTabChangedPropertiesURL;
             if (![tab.title isEqual:title]) properties|=WKWebExtensionTabChangedPropertiesTitle;
             if (tab.loading!=web.loading) properties|=WKWebExtensionTabChangedPropertiesLoading;
             tab.identifier=child[@"id"]; tab.manager=manager; tab.window=window; tab.web=web; tab.url=url; tab.title=title; tab.loading=web.loading;
@@ -926,6 +1198,8 @@ void broder_extensions_sync(void *pointer, void *snapshot) {
     for (BREWindow *window in oldWindows.allValues) if (!windows[window.identifier]) [manager.controller didCloseWindow:window];
     for (BREWindow *window in ordered) if (window.active && BRValue(oldActive[window.identifier])!=window.active) [manager.controller didActivateTab:window.active previousActiveTab:BRValue(oldActive[window.identifier])];
     if (oldFocused!=focused) [manager.controller didFocusWindow:focused];
+    // Chromium's wording, which extensions match to tell a cancelled sign-in from a failed one.
+    for (BREAuthFlow *flow in manager.authFlows.copy) if (!tabs[flow.tab]) [manager finishAuthFlow:flow url:nil failure:@"The user did not approve access."];
     [manager refreshSidebars];
     for (BREToolbar *toolbar in manager.toolbars.objectEnumerator) [toolbar refresh];
 }
@@ -1031,6 +1305,16 @@ void broder_extensions_request(void *pointer, void *methodPointer, void *paramsP
     [reply finish:nil error:BRError(@"Unknown extension operation or invalid parameters.")];
 }
 
+bool broder_extensions_claims_navigation(void *pointer, void *webPointer, void *urlPointer) {
+    BREManager *manager=(__bridge BREManager *)pointer; WKWebView *web=(__bridge WKWebView *)webPointer; NSURL *url=(__bridge NSURL *)urlPointer;
+    if (!manager || manager.disposed || !manager.authFlows.count || !web || ![url isKindOfClass:NSURL.class] || ![url.scheme.lowercaseString isEqual:@"https"]) return false;
+    for (BREAuthFlow *flow in manager.authFlows.copy) {
+        if (manager.tabs[flow.tab].web!=web || ![url.host.lowercaseString isEqual:flow.host]) continue;
+        [manager finishAuthFlow:flow url:url failure:nil]; return true;
+    }
+    return false;
+}
+
 void *broder_extensions_sidebar(void *pointer, void *native) {
     BREManager *manager=(__bridge BREManager *)pointer; BREWindow *window=[manager windowForNative:(__bridge NSWindow *)native];
     if (!manager || manager.disposed || ![manager liveTab:window.active]) return NULL;
@@ -1045,7 +1329,7 @@ void *broder_extensions_tab_menu(void *pointer, void *identifier) {
 
 bool broder_extensions_allows_subframe(void *pointer, void *webPointer, void *urlPointer) {
     BREManager *manager=(__bridge BREManager *)pointer; WKWebView *web=(__bridge WKWebView *)webPointer; NSURL *url=(__bridge NSURL *)urlPointer;
-    if (!manager || manager.disposed || ![web isKindOfClass:WKWebView.class] || ![url isKindOfClass:NSURL.class] || ![url.scheme isEqual:@"webkit-extension"] || url.user.length || url.password.length || url.port) return false;
+    if (!manager || manager.disposed || ![web isKindOfClass:WKWebView.class] || ![url isKindOfClass:NSURL.class] || ![BRExtensionSchemes() containsObject:url.scheme ?: @""] || url.user.length || url.password.length || url.port) return false;
     BRETab *tab=nil; for (BRETab *candidate in manager.tabs.allValues) if (candidate.web==web && [manager liveTab:candidate]) { tab=candidate; break; }
     NSURL *top=web.URL;
     WKWebExtensionContext *context=[manager.controller extensionContextForURL:url];

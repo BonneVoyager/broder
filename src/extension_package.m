@@ -531,8 +531,8 @@ static NSDictionary *BRMetadata(int root, NSString *identifier, BOOL publisher, 
         if (![action isKindOfClass:NSDictionary.class]) { BRFail(error, @"Invalid extension action."); return nil; }
         if (action[@"default_popup"] && ![action[@"default_popup"] isEqual:@""] && !BRResource(root, action[@"default_popup"], error)) return nil;
     }
-    NSSet *unsupported = [NSSet setWithArray:@[@"nativeMessaging",@"debugger",@"proxy",@"management",@"identity",@"identity.email",@"offscreen",@"enterprise.deviceAttributes",@"enterprise.hardwarePlatform",@"enterprise.networkingAttributes",@"enterprise.platformKeys",@"vpnProvider",@"webRequestBlocking"]];
-    NSSet *known = [NSSet setWithArray:@[@"activeTab",@"alarms",@"clipboardWrite",@"contextMenus",@"cookies",@"declarativeNetRequest",@"declarativeNetRequestFeedback",@"declarativeNetRequestWithHostAccess",@"downloads",@"menus",@"sidePanel",@"notifications",@"scripting",@"storage",@"tabs",@"unlimitedStorage",@"webNavigation",@"webRequest"]];
+    NSSet *unsupported = [NSSet setWithArray:@[@"nativeMessaging",@"debugger",@"proxy",@"management",@"identity.email",@"tabCapture",@"desktopCapture",@"enterprise.deviceAttributes",@"enterprise.hardwarePlatform",@"enterprise.networkingAttributes",@"enterprise.platformKeys",@"vpnProvider",@"webRequestBlocking"]];
+    NSSet *known = [NSSet setWithArray:@[@"activeTab",@"alarms",@"clipboardWrite",@"contextMenus",@"cookies",@"declarativeNetRequest",@"declarativeNetRequestFeedback",@"declarativeNetRequestWithHostAccess",@"downloads",@"identity",@"idle",@"menus",@"offscreen",@"sidePanel",@"notifications",@"scripting",@"storage",@"system.display",@"tabs",@"unlimitedStorage",@"webNavigation",@"webRequest"]];
     for (NSString *permission in [permissions arrayByAddingObjectsFromArray:optional]) {
         if ([unsupported containsObject:permission]) [warnings addObject:[NSString stringWithFormat:@"The requested %@ API is not supported by Broder.", permission]];
         else if (![known containsObject:permission] && ![permission containsString:@"://"] && ![permission isEqual:@"<all_urls>"])

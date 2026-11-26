@@ -39,11 +39,26 @@ static NSMutableDictionary *Request(BREManager *manager,NSString *method,NSDicti
 - (BOOL)isLoading { return NO; }
 @end
 static NSString *LastIdentifier; static int LastOperation=-1;
-static void *Navigate(int operation,void *window,void *identifier,void *url) { LastOperation=operation; LastIdentifier=(__bridge NSString *)identifier; return identifier ?: window; }
+// Stands in for the browser opening a window: set while a test expects one.
+static NSWindow *(^OpenWindow)(NSURL *);
+static void *Navigate(int operation,void *window,void *identifier,void *url) {
+    LastOperation=operation; LastIdentifier=(__bridge NSString *)identifier;
+    if (operation==7 && OpenWindow) return (__bridge void *)OpenWindow((__bridge NSURL *)url);
+    return identifier ?: window;
+}
 static NSUInteger Checks,Failures;
 static void Check(BOOL pass,NSString *name) { Checks++; if (!pass) { Failures++; fprintf(stderr,"FAIL %s\n",name.UTF8String); } else fprintf(stdout,"PASS %s\n",name.UTF8String); }
 static NSArray *Snapshot(NSWindow *native,WKWebView *web,NSString *url,id selected,BOOL focused) {
     return @[@{@"id":@"window",@"native":native,@"selected":selected ?: NSNull.null,@"focused":@(focused),@"tabs":@[@{@"id":@"tab",@"web":web ?: (id)NSNull.null,@"url":url,@"title":@"Fixture"}]}];
+}
+// The window as the browser reports it while an internal page is selected in
+// front of the website tab: a second tab with no page, address or title.
+static NSArray *SnapshotBehindInternal(NSWindow *native,WKWebView *web,NSString *url) {
+    return @[@{@"id":@"window",@"native":native,@"selected":@"internal",@"focused":@YES,@"tabs":@[@{@"id":@"tab",@"web":web ?: (id)NSNull.null,@"url":url,@"title":@"Fixture"},@{@"id":@"internal"}]}];
+}
+static BOOL Concealed(BREManager *manager,NSString *identifier) {
+    BRETab *tab=manager.tabs[identifier];
+    return tab && ![manager liveTab:tab] && ![tab webViewForWebExtensionContext:nil] && ![tab urlForWebExtensionContext:nil] && ![tab titleForWebExtensionContext:nil].length;
 }
 static void Sync(BREManager *manager,NSArray *snapshot) { broder_extensions_sync((__bridge void *)manager,(__bridge void *)snapshot); }
 static NSMenuItem *FindMenuItem(NSMenu *menu, NSString *title) {
@@ -139,6 +154,28 @@ static BOOL SeedCookie(WKWebsiteDataStore *store, NSString *domain, NSString *na
     [store.httpCookieStore setCookie:cookie completionHandler:^{done=YES;}];
     return Until(5,^BOOL{return done;});
 }
+// An extension installed before Broder used Chromium's scheme has no scheme in
+// its saved review. It keeps the address its stored data was written under.
+static void TestSavedAddress(NSURL *profile, NSURL *fixture) { @autoreleasepool {
+    NSString *identifier=@"cccccccccccccccccccccccccccccccc";
+    NSURL *root=[profile URLByAppendingPathComponent:@"saved-address" isDirectory:YES];
+    NSURL *extensions=[root URLByAppendingPathComponent:@"Extensions" isDirectory:YES];
+    NSURL *packages=[extensions URLByAppendingPathComponent:@"Packages" isDirectory:YES];
+    [NSFileManager.defaultManager createDirectoryAtURL:packages withIntermediateDirectories:YES attributes:nil error:nil];
+    [NSFileManager.defaultManager copyItemAtURL:fixture toURL:[packages URLByAppendingPathComponent:identifier isDirectory:YES] error:nil];
+    NSDictionary *metadata=@{@"name":@"Original earlier install",@"permissions":@[@"storage"],@"origins":@[@"http://127.0.0.1/*"],@"warnings":@[@"The requested identity API is not supported by Broder.",@"Original warning"]};
+    NSDictionary *registry=@{@"version":@1,@"controller":NSUUID.UUID.UUIDString,@"items":@[@{@"id":identifier,@"enabled":@YES,@"metadata":metadata}]};
+    NSURL *registryURL=[extensions URLByAppendingPathComponent:@"registry.json"];
+    [[NSJSONSerialization dataWithJSONObject:registry options:0 error:nil] writeToURL:registryURL atomically:YES];
+    void *handle=broder_extensions_create((__bridge void *)root,(__bridge void *)WKWebsiteDataStore.nonPersistentDataStore,NULL,Navigate);
+    BREManager *manager=(__bridge BREManager *)handle; BREEntry *entry=manager.entries[identifier];
+    Check(manager && Until(10,^BOOL{return entry.context.loaded;}) && [entry.context.baseURL.absoluteString isEqual:[NSString stringWithFormat:@"webkit-extension://%@/",identifier]],@"extension installed before the Chromium scheme keeps its WebKit address");
+    Check([entry.metadata[@"warnings"] containsObject:@"Original warning"] && ![entry.metadata[@"warnings"] containsObject:@"The requested identity API is not supported by Broder."],@"saved review drops only the warnings about APIs Broder now answers");
+    NSError *saveError=nil; [manager save:&saveError];
+    NSDictionary *saved=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:registryURL] options:0 error:nil];
+    Check(!saveError && !saved[@"items"][0][@"metadata"][@"scheme"],@"saving an earlier install does not move it to another address");
+    broder_extensions_destroy(handle);
+}}
 static void TestHostGrantRestoration(NSURL *profile, NSURL *fixture) {
     NSString *identifier=@"dddddddddddddddddddddddddddddddd";
     NSArray *invalidGrants=@[@[@"http://127.0.0.1/*",@"https://user@bad.test/*"],@[@"file:///*"],@[@"<all_urls>"],@[@"https://not-requested.test/*"]];
@@ -175,7 +212,7 @@ static void TestCookies(BREManager *manager, BREEntry *entry, WKWebView *view, W
     WKWebViewConfiguration *configuration=[WKWebViewConfiguration new]; configuration.websiteDataStore=privateStore;
     WKWebView *privateWeb=[[WKWebView alloc] initWithFrame:NSMakeRect(0,0,400,300) configuration:configuration]; window.contentView=privateWeb;
     Sync(manager,Snapshot(window,privateWeb,@"https://cookies.example.test/",@"tab",YES));
-    Check(manager.tabs.count==0 && !entry.context.hasAccessToPrivateData,@"cookie permission does not expose a private tab or grant private data access");
+    Check(Concealed(manager,@"tab") && !entry.context.hasAccessToPrivateData,@"cookie permission does not expose a private tab or grant private data access");
     WKWebViewConfiguration *regularConfiguration=[WKWebViewConfiguration new]; regularConfiguration.websiteDataStore=store; regularConfiguration.webExtensionController=manager.controller;
     FixtureWeb *regularWeb=[[FixtureWeb alloc] initWithFrame:privateWeb.frame configuration:regularConfiguration]; regularWeb.fixtureURL=[NSURL URLWithString:@"https://cookies.example.test/"];
     Sync(manager,Snapshot(window,regularWeb,regularWeb.URL.absoluteString,@"tab",YES));
@@ -309,10 +346,13 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Check(!operationError && LastOperation==2 && [LastIdentifier isEqual:@"tab"],@"blank tab callback uses stable identity");
     [stable loadURL:[NSURL URLWithString:@"file:///secret"] forWebExtensionContext:nil completionHandler:^(NSError *error){operationError=error;}]; Check(operationError!=nil,@"file navigation rejected by adapter");
     Sync(manager,Snapshot(window,web,page,@"tab",YES)); Check(manager.tabs[@"tab"]==stable,@"allocated view preserves adapter identity");
-    Sync(manager,Snapshot(window,web,@"broder://settings/",@"tab",YES)); Check(manager.tabs.count==0,@"internal URL filtered even from malformed root snapshot");
+    Sync(manager,Snapshot(window,web,@"broder://settings/",@"tab",YES)); Check(Concealed(manager,@"tab") && manager.tabs[@"tab"]==stable,@"internal URL in a malformed root snapshot leaves a tab without page, address or title");
     WKWebViewConfiguration *privateConfiguration=[WKWebViewConfiguration new]; privateConfiguration.websiteDataStore=WKWebsiteDataStore.nonPersistentDataStore;
     WKWebView *privateWeb=[[WKWebView alloc] initWithFrame:web.frame configuration:privateConfiguration];
-    Sync(manager,Snapshot(window,privateWeb,page,@"tab",YES)); Check(manager.tabs.count==0,@"controller-free private view excluded");
+    Sync(manager,Snapshot(window,privateWeb,page,@"tab",YES)); Check(Concealed(manager,@"tab"),@"controller-free private view is never handed to an extension");
+    Sync(manager,SnapshotBehindInternal(window,web,page)); BREWindow *adapter=manager.orderedWindows.firstObject;
+    // WebKit drops every tab of a window whose active tab is not among its tabs.
+    Check(adapter.tabs.count==2 && [adapter.tabs containsObject:adapter.active] && Concealed(manager,@"internal") && [manager liveTab:manager.tabs[@"tab"]],@"internal selected tab stays in the window's tab list as an empty tab");
     Sync(manager,Snapshot(window,web,page,@"tab",YES));
     BREToolbar *toolbar=CFBridgingRelease(broder_extensions_toolbar(handle,(__bridge void *)window));
     [window.contentView addSubview:toolbar];
@@ -337,12 +377,13 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Check(!toolbar.canInstall,@"lookalike store origin cannot expose install control");
     storeWeb.fixtureURL=[NSURL URLWithString:@"https://chromewebstore.google.com/detail/fixture/abcdefghijklmnopabcdefghijklmnop#bad"];
     Check(!toolbar.canInstall,@"malformed store listing cannot expose install control");
-    Sync(manager,Snapshot(window,web,page,@"tab",YES));
+    // An install always happens with the Extensions page selected.
+    Sync(manager,SnapshotBehindInternal(window,web,page));
     NSURL *candidate=[manager.staging URLByAppendingPathComponent:@"original-fixture" isDirectory:YES]; __block NSError *error;
     [NSFileManager.defaultManager copyItemAtURL:fixture toURL:candidate error:&error];
     __block BOOL prepared=NO;
     NSString *identifier=@"abcdefghijklmnopabcdefghijklmnop";
-    [manager acceptDirectory:candidate identifier:identifier metadata:@{@"permissions":@[@"storage",@"tabs",@"activeTab",@"contextMenus",@"sidePanel",@"declarativeNetRequest"],@"grantableHostPermissions":@[@"http://127.0.0.1/*"],@"warnings":@[]} completion:^(NSError *failure){ error=failure; prepared=YES; }];
+    [manager acceptDirectory:candidate identifier:identifier metadata:@{@"permissions":@[@"storage",@"tabs",@"activeTab",@"contextMenus",@"sidePanel",@"declarativeNetRequest",@"identity",@"offscreen",@"idle",@"system.display",@"notifications"],@"grantableHostPermissions":@[@"http://127.0.0.1/*"],@"warnings":@[]} completion:^(NSError *failure){ error=failure; prepared=YES; }];
     Check(Until(15,^BOOL{return prepared;}) && !error && manager.pending && manager.controller.extensionContexts.count==0,@"prepare parses without loading or granting code");
     NSString *token=manager.pending[@"token"];
     Check(Request(manager,@"extensions.install",@{@"token":@"wrong"})[@"error"]!=NSNull.null,@"stale review token rejected");
@@ -351,6 +392,15 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     BREEntry *entry=manager.entries[identifier];
     Check(installed[@"error"]==NSNull.null && [installed[@"count"] intValue]==1 && entry.context.loaded && entry.enabled && !manager.pending,@"review token installs exactly once");
     if (!entry.context.loaded) { broder_extensions_destroy(handle); return 1; }
+    Check([entry.context.baseURL.absoluteString isEqual:[NSString stringWithFormat:@"chrome-extension://%@/",identifier]] && [entry.metadata[@"scheme"] isEqual:@"chrome-extension"],@"new installation is served from Chromium's extension address");
+    NSURL *installedPackage=[manager.packages URLByAppendingPathComponent:identifier isDirectory:YES];
+    NSString *loader=[NSString stringWithContentsOfURL:[installedPackage URLByAppendingPathComponent:@"background.js"] encoding:NSUTF8StringEncoding error:nil];
+    NSArray *compatFiles=[NSFileManager.defaultManager contentsOfDirectoryAtPath:[installedPackage URLByAppendingPathComponent:@"_broder"].path error:nil];
+    Check([loader hasPrefix:BRCompatLoaderMark] && [loader containsString:@"importScripts(\"/_broder/compat-"] && [loader containsString:@"\"/background.broder-original.js\""] && compatFiles.count==1 && [[NSString stringWithContentsOfURL:[installedPackage URLByAppendingPathComponent:@"background.broder-original.js"] encoding:NSUTF8StringEncoding error:nil] containsString:@"compatRegressionMessage"],@"installed worker loads the compatibility script and then the extension's own script");
+    [@"stale" writeToURL:[installedPackage URLByAppendingPathComponent:@"_broder/compat-0000000000000000.js"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSError *repeatError=nil;
+    Check(BRInstallCompat(installedPackage,&repeatError) && [[NSString stringWithContentsOfURL:[installedPackage URLByAppendingPathComponent:@"background.js"] encoding:NSUTF8StringEncoding error:nil] isEqual:loader] && [[NSFileManager.defaultManager contentsOfDirectoryAtPath:[installedPackage URLByAppendingPathComponent:@"_broder"].path error:nil] isEqual:compatFiles],@"preparing an installed package again keeps one loader and removes an outdated script");
+    Sync(manager,Snapshot(window,web,page,@"tab",YES));
     NSURL *registryURL=[manager.directory URLByAppendingPathComponent:@"registry.json"];
     NSData *savedRegistry=[NSData dataWithContentsOfURL:registryURL]; NSDictionary *originalMetadata=[entry.metadata copy];
     entry.metadata[@"description"]=[@"x" stringByPaddingToLength:8*1024*1024 withString:@"x" startingAtIndex:0];
@@ -363,7 +413,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Check(![manager save:&capacityError] && capacityError && [[NSData dataWithContentsOfURL:registryURL] isEqual:savedRegistry],@"registry entry limit matches reader and leaves persisted state intact");
     manager.entries=originalEntries;
     Check(!entry.context.hasAccessToPrivateData && entry.context.grantedPermissionMatchPatterns.count==1,@"only reviewed HTTP grant and no private grant");
-    Check(![entry.context hasPermission:WKWebExtensionPermissionNativeMessaging] && ![entry.context hasAccessToURL:[NSURL URLWithString:@"file:///secret"]] && ![entry.context hasAccessToURL:[NSURL URLWithString:@"broder://settings/"]],@"native messaging and file/internal origins denied");
+    Check(![entry.context hasAccessToURL:[NSURL URLWithString:@"file:///secret"]] && ![entry.context hasAccessToURL:[NSURL URLWithString:@"broder://settings/"]],@"file and internal origins denied");
     [web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:page]]];
     Check(Until(15,^BOOL{return !web.loading && web.URL!=nil;}),@"regular fixture navigation completes");
     Sync(manager,Snapshot(window,web,page,@"tab",YES));
@@ -371,7 +421,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Check(Until(15,^BOOL{ probe=Eval(web,@"document.documentElement.dataset.extensionResult");return [probe isKindOfClass:NSString.class] && probe.length>0;}),@"installed content script communicates with background worker");
     NSDictionary *response=probe ? [NSJSONSerialization JSONObjectWithData:[probe dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil] : nil;
     if (![response[@"storage"] isEqual:@"stored-by-worker"] || ![response[@"internalNavigationDenied"] boolValue] || [response[@"tabs"] count]!=1) fprintf(stderr,"worker response: %s (raw %s)\n",response.description.UTF8String,probe.UTF8String);
-    Check([response[@"storage"] isEqual:@"stored-by-worker"] && [response[@"internalNavigationDenied"] boolValue] && [response[@"tabs"] count]==1,@"worker storage and regular-only tabs API");
+    Check([response[@"storage"] isEqual:@"stored-by-worker"] && [response[@"internalNavigationDenied"] boolValue] && [response[@"tabs"] count]==1,@"worker storage and regular-only tabs API, from a tab that was behind an internal page at install");
     NSURL *extensionFrameURL=[NSURL URLWithString:@"popup.html" relativeToURL:entry.context.baseURL].absoluteURL;
     Check(broder_extensions_allows_subframe(handle,(__bridge void *)web,(__bridge void *)extensionFrameURL),@"loaded extension resource iframe allowed on reviewed regular website");
     Check(!broder_extensions_allows_subframe(handle,(__bridge void *)privateWeb,(__bridge void *)extensionFrameURL) && !broder_extensions_allows_subframe(handle,(__bridge void *)web,(__bridge void *)[NSURL URLWithString:@"file:///secret"]),@"extension iframe policy rejects private views and file schemes");
@@ -502,6 +552,47 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
         Check([manager showSidebar:nil context:entry.context window:manager.orderedWindows.firstObject userInteraction:YES]!=nil && !broder_extensions_sidebar(handle,(__bridge void *)window),@"unavailable sidebar presentation returns an error without creating a pane");
     }
     AsyncEval(optionsWeb,@"await browser.action.setPopup({popup:'popup.html'}); return true;");
+    // Chromium APIs that extension_compat.js adds, as a store extension's worker uses them.
+    NSDictionary *compat=AsyncEval(optionsWeb,@"return await browser.runtime.sendMessage('regression-compat');");
+    if (![compat isKindOfClass:NSDictionary.class]) fprintf(stderr,"compat: %s errors: %s\n",[compat description].UTF8String,[[entry.context.errors valueForKey:@"localizedDescription"] description].UTF8String);
+    Check([compat[@"reasons"][@"CHROME_UPDATE"] isEqual:@"chrome_update"] && [compat[@"reasons"][@"INSTALL"] isEqual:@"install"] && [compat[@"updateEvent"] isEqual:@"function"],@"worker has Chromium's install reasons and update event");
+    Check([compat[@"redirect"] isEqual:[NSString stringWithFormat:@"https://%@.chromiumapp.org/oauth2",identifier]] && [@[@"active",@"idle",@"locked"] containsObject:compat[@"idle"]] && [compat[@"primaryDisplays"] intValue]==1,@"worker reads its redirect address, the idle state and the displays");
+    NSString *journal=[NSString stringWithContentsOfFile:[manager.diagnostics pathForExtension:identifier] encoding:NSUTF8StringEncoding error:nil];
+    Check([compat[@"notification"] isEqual:@"fixture-notice"] && [compat[@"shown"] isEqual:@[@"fixture-notice"]] && [compat[@"cleared"] boolValue] && [journal containsString:@"Original title: Original message"],@"notification is accepted, listed, cleared and kept in the extension's log");
+    Check([compat[@"foreignHost"] containsString:@"host not found"],@"no native host answers but Broder's own compatibility channel");
+    Check([Eval(optionsWeb,@"chrome.runtime.OnInstalledReason?.UPDATE + '/' + typeof chrome.identity?.launchWebAuthFlow + '/' + typeof chrome.offscreen?.createDocument") isEqual:@"update/function/function"],@"extension pages receive the same compatibility script as the worker");
+    NSDictionary *offscreen=AsyncEval(optionsWeb,@"return await browser.runtime.sendMessage('regression-offscreen');");
+    if (![offscreen isKindOfClass:NSDictionary.class] || !offscreen[@"callbackError"]) fprintf(stderr,"offscreen: %s errors: %s\n",[offscreen description].UTF8String,[[entry.context.errors valueForKey:@"localizedDescription"] description].UTF8String);
+    Check(![offscreen[@"before"] boolValue] && [offscreen[@"open"] boolValue] && [offscreen[@"contexts"] count]==1 && [offscreen[@"contexts"][0][@"documentUrl"] isEqual:[entry.context.baseURL.absoluteString stringByAppendingString:@"popup.html"]] && [offscreen[@"otherContexts"] intValue]==0,@"offscreen document opens hidden and is the context getContexts reports");
+    Check([offscreen[@"second"] containsString:@"Only a single offscreen document"] && [offscreen[@"foreign"] containsString:@"Invalid URL"] && [offscreen[@"closed"] boolValue] && [offscreen[@"callbackError"] containsString:@"No current offscreen document"] && !manager.offscreen.count,@"offscreen document is single, local to the extension and closes with Chromium's errors");
+    Check([AsyncEval(optionsWeb,@"return await browser.runtime.sendMessage('regression-auth-silent');") containsString:@"User interaction required"] && !manager.authFlows.count,@"silent web auth flow is refused and opens nothing");
+    __block NSWindow *authWindow; __block WKWebView *authWeb; __block NSURL *authURL;
+    OpenWindow=^NSWindow *(NSURL *url) {
+        authURL=url; authWindow=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,400,300) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO]; authWindow.releasedWhenClosed=NO;
+        authWeb=[[WKWebView alloc] initWithFrame:NSMakeRect(0,0,400,300) configuration:configuration]; authWindow.contentView=authWeb;
+        Sync(manager,[Snapshot(window,web,page,@"tab",NO) arrayByAddingObject:@{@"id":@"auth-window",@"native":authWindow,@"selected":@"auth-tab",@"focused":@YES,@"tabs":@[@{@"id":@"auth-tab",@"web":authWeb,@"url":url.absoluteString,@"title":@"Sign in"}]}]);
+        return authWindow;
+    };
+    AsyncEval(optionsWeb,@"return await browser.runtime.sendMessage('regression-auth-start');");
+    Check(Until(8,^BOOL{return manager.authFlows.count==1;}) && [authURL.host isEqual:@"auth.example.test"] && manager.authKeepAlive.valid && LastOperation==7,@"interactive web auth flow opens its page in a pop-up window and keeps the worker awake");
+    NSURL *redirect=[NSURL URLWithString:[NSString stringWithFormat:@"https://%@.chromiumapp.org/oauth2?code=fixture-code",identifier]];
+    Check(!broder_extensions_claims_navigation(handle,(__bridge void *)authWeb,(__bridge void *)[NSURL URLWithString:@"https://auth.example.test/consent"]) && !broder_extensions_claims_navigation(handle,(__bridge void *)web,(__bridge void *)redirect) && !broder_extensions_claims_navigation(handle,(__bridge void *)authWeb,(__bridge void *)[NSURL URLWithString:@"https://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.chromiumapp.org/oauth2"]) && manager.authFlows.count==1,@"only the sign-in tab's own redirect address ends a web auth flow");
+    LastOperation=-1;
+    Check(broder_extensions_claims_navigation(handle,(__bridge void *)authWeb,(__bridge void *)redirect) && !manager.authFlows.count && !manager.authKeepAlive,@"redirect address is claimed instead of loaded");
+    __block NSDictionary *auth;
+    Check(Until(8,^BOOL{auth=AsyncEval(optionsWeb,@"return await browser.runtime.sendMessage('regression-auth-result');");return [auth isKindOfClass:NSDictionary.class];}) && [auth[@"url"] isEqual:redirect.absoluteString] && Until(5,^BOOL{return LastOperation==3 && [LastIdentifier isEqual:@"auth-tab"];}),@"extension receives the redirect address and its sign-in tab closes");
+    Sync(manager,Snapshot(window,web,page,@"tab",YES));
+    AsyncEval(optionsWeb,@"return await browser.runtime.sendMessage('regression-auth-start');");
+    Until(8,^BOOL{return manager.authFlows.count==1;});
+    Sync(manager,Snapshot(window,web,page,@"tab",YES));
+    Check(Until(8,^BOOL{auth=AsyncEval(optionsWeb,@"return await browser.runtime.sendMessage('regression-auth-result');");return [auth isKindOfClass:NSDictionary.class];}) && [auth[@"failure"] containsString:@"did not approve"] && !manager.authFlows.count,@"closing the sign-in tab reports Chromium's cancellation through runtime.lastError");
+    OpenWindow=nil;
+    journal=[NSString stringWithContentsOfFile:[manager.diagnostics pathForExtension:identifier] encoding:NSUTF8StringEncoding error:nil];
+    Check([journal containsString:@"\"identity\""] && ![journal containsString:@"fixture-code"],@"sign-in is journaled without its redirect address");
+    id created=AsyncEval(optionsWeb,@"try { return (await browser.tabs.create({url: browser.runtime.getURL('popup.html')})) == null; } catch (error) { return String(error); }");
+    Check([created isEqual:@YES] && manager.pages.count==1 && !manager.pages.firstObject.visible && Until(10,^BOOL{return [Eval((WKWebView *)manager.pages.firstObject.contentView,@"typeof browser.runtime.getManifest") isEqual:@"function"];}),@"extension's own page opens in a hidden window of its own, not in a tab");
+    [manager.pages.firstObject close];
+    Check(!manager.pages.count,@"closing an extension page window releases it");
     Check(Request(manager,@"extensions.setEnabled",@{@"id":identifier,@"enabled":@2})[@"error"]!=NSNull.null,@"enabled requires a real JSON boolean");
     // Two installed identities share a browser data store but never extension storage.
     NSString *secondID=@"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -533,6 +624,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Until(10,^BOOL{return [Eval(popup,@"typeof browser") isEqual:@"object"];});
     Check([AsyncEval(popup,@"await browser.storage.local.set({isolation:'second-only'}); return await browser.runtime.sendMessage('regression-isolation');") isEqual:@"second-only"],@"second popup and worker share only second extension storage");
     Check(![second.context hasPermission:WKWebExtensionPermissionCookies] && [Eval(popup,@"typeof browser.cookies") isEqual:@"undefined"] && ![AsyncEval(popup,@"return await browser.runtime.sendMessage('regression-cookies');")[@"available"] boolValue],@"manifest cookie request without a reviewed grant stays unavailable in popup and worker");
+    Check([AsyncEval(popup,@"return await browser.runtime.sendMessage('regression-unreviewed');") containsString:@"not granted"],@"compatibility API in the manifest stays refused without a reviewed grant");
     [manager performEntry:entry window:manager.orderedWindows.firstObject anchor:toolbar];
     Until(10,^BOOL{return manager.popupAction.popupWebView!=nil;}); popup=manager.popupAction.popupWebView;
     Until(10,^BOOL{return [Eval(popup,@"typeof browser") isEqual:@"object"];});
@@ -567,6 +659,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Check([inflight[@"count"] intValue]==1 && inflight[@"error"]!=NSNull.null,@"destroy completes an in-flight install reply exactly once");
     Check(!window.visible,@"all integration windows remained hidden");
     TestDiagnostics(profile);
+    TestSavedAddress(profile,fixture);
     TestHostGrantRestoration(profile,fixture);
     TestPersistentLifecycle(profile,fixture);
     [window close]; fprintf(stdout,"%lu checks, %lu failures\n",(unsigned long)Checks,(unsigned long)Failures); return Failures ? 1 : 0;
