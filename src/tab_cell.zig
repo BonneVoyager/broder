@@ -22,10 +22,7 @@ fn gray(white: f64) o.Id {
 }
 
 fn softSurface(root: ui.View) o.Id {
-    const appearance = o.send(ui.native.id(root), "effectiveAppearance", o.Id, .{});
-    const names = [_]o.Id{ o.string("NSAppearanceNameDarkAqua"), o.string("NSAppearanceNameAqua") };
-    const matches = o.send(o.cls("NSArray"), "arrayWithObjects:count:", o.Id, .{ &names, @as(usize, names.len) });
-    const dark = std.mem.eql(u8, o.text(o.send(appearance, "bestMatchFromAppearancesWithNames:", o.Id, .{matches})), "NSAppearanceNameDarkAqua");
+    const dark = n.isDark(ui.native.id(root));
     // A small chrome tint softens the neutral gray.
     return o.send(gray(if (dark) 0.76 else 0.88), "blendedColorWithFraction:ofColor:", o.Id, .{ @as(f64, 0.06), n.color("windowBackgroundColor") });
 }

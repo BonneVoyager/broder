@@ -28,6 +28,12 @@ pub fn view(class: [*:0]const u8, rect: Rect) Id {
 pub fn color(comptime name: [*:0]const u8) Id {
     return send(o.cls("NSColor"), name, Id, .{});
 }
+pub fn isDark(view_: Id) bool {
+    const appearance = send(view_, "effectiveAppearance", Id, .{});
+    const names = [_]Id{ str("NSAppearanceNameDarkAqua"), str("NSAppearanceNameAqua") };
+    const matches = send(o.cls("NSArray"), "arrayWithObjects:count:", Id, .{ &names, @as(usize, names.len) });
+    return send(send(appearance, "bestMatchFromAppearancesWithNames:", Id, .{matches}), "isEqualToString:", bool, .{names[0]});
+}
 pub fn alpha(value: Id, opacity: f64) Id {
     return send(value, "colorWithAlphaComponent:", Id, .{opacity});
 }

@@ -43,6 +43,9 @@ extern "c" fn broder_policy(Id, isize) void;
 pub fn didStart(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
     passkeys.cancel(web);
     if (forWeb(web)) |found| {
+        found.tab.awaiting_response = true;
+        found.tab.awaitPaint();
+        if (found.window.selected() == found.tab) found.window.layout();
         found.tab.clearBlockedPopup();
         found.window.updateTabMetadata(found.tab);
         broder_web_zoom_discard(web);
@@ -142,7 +145,9 @@ fn commitVisit(w: *Window, tab: *Tab) !void {
 }
 pub fn didCommit(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
     const found = forWeb(web) orelse return;
-    if (found.tab.navigation_recorded or navigation != found.tab.navigation) return;
+    if (navigation != found.tab.navigation) return;
+    found.tab.awaiting_response = false;
+    if (found.tab.navigation_recorded) return;
     commitVisit(found.window, found.tab) catch |e| report(e);
 }
 pub fn didFailNavigation(_: Id, _: o.Sel, web: Id, navigation: Id, failure: Id) callconv(.c) void {
@@ -151,6 +156,8 @@ pub fn didFailNavigation(_: Id, _: o.Sel, web: Id, navigation: Id, failure: Id) 
     // A navigation whose response was lost ends here; its recovery carries on.
     if (found.tab.recovery != null and navigation != found.tab.recovery) return;
     if (found.tab.kind == .web and web_host.showFailure(web, failure)) return;
+    found.tab.awaiting_response = false;
+    if (send(web, "_committedURL", Id, .{}) != null) broder_page_presented(web, navigation);
     found.tab.navigation_pending = false;
     found.tab.navigation_source = null;
     updateMetadata(found.window, found.tab) catch |e| report(e);
@@ -169,11 +176,26 @@ pub fn sameDocument(_: Id, _: o.Sel, web: Id, _: Id, kind: isize) callconv(.c) v
     };
     commitVisit(found.window, tab) catch |e| report(e);
 }
+extern "c" fn broder_present_page(Id, Id) void;
+
+pub fn renderingProgress(_: Id, _: o.Sel, web: Id, _: usize) callconv(.c) void {
+    const found = forWeb(web) orelse return;
+    if (!found.tab.awaiting_response) broder_present_page(web, found.tab.navigation);
+}
+export fn broder_page_presented(web: Id, navigation: Id) void {
+    const found = forWeb(web) orelse return;
+    if (found.tab.navigation != navigation or found.tab.awaiting_response) return;
+    send(web, "setAlphaValue:", void, .{@as(f64, 1)});
+    if (found.window.selected() == found.tab) found.window.layout();
+}
 pub fn didFinish(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
     const found = forWeb(web) orelse return;
     const tab = found.tab;
     const w = found.window;
     if (navigation != tab.navigation) return;
+    // Empty documents can finish without a visually nonempty layout.
+    tab.awaiting_response = false;
+    broder_present_page(web, navigation);
     if (!tab.navigation_recorded) commitVisit(w, tab) catch |e| report(e);
     updateMetadata(w, tab) catch |e| report(e);
     requestFavicon(tab);

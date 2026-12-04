@@ -5,6 +5,7 @@
 typedef void (*BroderInternalDispatch)(void *, void *, void *, void *);
 typedef void *(*BroderInternalAsset)(void *);
 typedef void (*BroderDirectoryCompletion)(void *, void *, void *);
+extern void broder_present_page(WKWebView *web, WKNavigation *navigation);
 static char hostKey;
 static NSString *const policy = @"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
@@ -134,6 +135,12 @@ static NSString *assetKey(NSURL *url) {
 }
 - (void)webView:(WKWebView *)web didCommitNavigation:(WKNavigation *)navigation {
     if (navigation == self.navigation) self.active = !self.disposed && [web.URL.absoluteString isEqual:self.route];
+}
+- (void)_webView:(WKWebView *)web renderingProgressDidChange:(NSUInteger)events {
+    broder_present_page(web, nil);
+}
+- (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
+    if (navigation == self.navigation) broder_present_page(web, nil);
 }
 - (void)webView:(WKWebView *)web didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     if (navigation == self.navigation) [self cancel];

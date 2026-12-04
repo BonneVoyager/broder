@@ -1,6 +1,22 @@
 // Small block-ABI boundary, like mindware/zig/mac/bridge.m. All browser policy
 // and UI live in Zig; this file only adapts Objective-C completion blocks.
 #import <WebKit/WebKit.h>
+@interface WKWebView (BroderPresentation)
+@property (nonatomic, setter=_setObservedRenderingProgressEvents:) NSUInteger _observedRenderingProgressEvents;
+- (void)_doAfterNextPresentationUpdate:(void (^)(void))block;
+@end
+
+extern void broder_page_presented(void *web, void *navigation);
+void broder_present_page(WKWebView *web, WKNavigation *navigation) {
+    if (web.alphaValue != 0 || !web._observedRenderingProgressEvents) return;
+    web._observedRenderingProgressEvents = 0;
+    __weak WKWebView *weakWeb = web;
+    [web _doAfterNextPresentationUpdate:^{
+        WKWebView *presented = weakWeb;
+        if (presented) broder_page_presented((__bridge void *)presented, (__bridge void *)navigation);
+    }];
+}
+
 void broder_policy(void *block, long policy) { ((__bridge void (^)(WKNavigationActionPolicy))block)(policy); }
 void broder_find(void *web, void *query, bool backwards, void *context, void (*done)(void *, bool)) {
     WKFindConfiguration *configuration = [WKFindConfiguration new];

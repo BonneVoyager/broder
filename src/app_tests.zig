@@ -883,6 +883,69 @@ fn expectFaviconPixelGrowth(cell: tab_cell.Cell) !void {
     }
 }
 
+test "tabs retain the new-tab backdrop through their first paint in light and dark appearances" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+
+    const w = try makeWindow(null, null);
+    var buffer: [160]u8 = undefined;
+    const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/tab-loading-wait", .{port}));
+    const pending = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/tab-loading-pending", .{port}));
+    const headers = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/tab-loading-send-headers", .{port}));
+    const release = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/tab-loading-release", .{port}));
+    const layer = send(w.content, "layer", Id, .{});
+    for ([_][]const u8{ "NSAppearanceNameDarkAqua", "NSAppearanceNameAqua" }) |appearance| {
+        send(w.native, "setAppearance:", void, .{send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str(appearance)})});
+        try perform(w, .new_tab);
+        const tab = w.selected().?;
+        for (0..3) |attempt| {
+            try load(w, tab, url);
+            const requested = model.now() + 5;
+            while (true) {
+                pump();
+                const data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{pending});
+                if (send(data, "length", usize, .{}) == 1 and send(data, "bytes", [*]const u8, .{})[0] == '1') break;
+                if (model.now() > requested) return error.RequestDidNotReachServer;
+            }
+            try std.testing.expectEqual(@as(f64, 0), send(tab.web, "alphaValue", f64, .{}));
+            try std.testing.expectEqual(@as(f64, 0), broder_test_layer_point_alpha(layer, 100, 100));
+            if (attempt == 2) {
+                send(tab.web, "stopLoading", void, .{});
+                const cancelled = model.now() + 3;
+                while (send(tab.web, "alphaValue", f64, .{}) == 0 and model.now() < cancelled) pump();
+                try std.testing.expectEqual(@as(f64, 1), send(tab.web, "alphaValue", f64, .{}));
+                _ = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{headers});
+                break;
+            }
+            _ = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{headers});
+            const deadline = model.now() + 6;
+            while (send(tab.web, "alphaValue", f64, .{}) == 0 and model.now() < deadline) pump();
+            try std.testing.expectEqual(@as(f64, 1), send(tab.web, "alphaValue", f64, .{}));
+            try std.testing.expect(send(tab.web, "isLoading", bool, .{}));
+            try std.testing.expect(CGColorGetAlpha(send(layer, "backgroundColor", Id, .{})) > 0);
+            _ = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{release});
+            try waitForPath(tab.web, "/tab-loading-wait");
+        }
+    }
+    send(w.native, "setAppearance:", void, .{send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str("NSAppearanceNameDarkAqua")})});
+    for ([_]Action{ .new_tab, .settings }) |action| {
+        try perform(w, action);
+        if (action == .new_tab) try load(w, w.selected().?, a.url("about:blank"));
+        const web = w.web();
+        try std.testing.expectEqual(@as(f64, 0), send(web, "alphaValue", f64, .{}));
+        const deadline = model.now() + 6;
+        while (send(web, "alphaValue", f64, .{}) == 0 and model.now() < deadline) pump();
+        try std.testing.expectEqual(@as(f64, 1), send(web, "alphaValue", f64, .{}));
+        try std.testing.expect(CGColorGetAlpha(send(layer, "backgroundColor", Id, .{})) > 0);
+    }
+}
+
 fn testTabLoading() !void {
     var port: c_int = 0;
     const server = broder_test_private_server_start(&port);

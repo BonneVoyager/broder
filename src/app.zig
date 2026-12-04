@@ -174,6 +174,7 @@ pub const Tab = struct {
     visit: ?i64 = null,
     navigation: Id = null,
     navigation_source: ?i64 = null,
+    awaiting_response: bool = false,
     navigation_pending: bool = false,
     navigation_recorded: bool = false,
     cell: ?tab_cell.Cell = null,
@@ -234,6 +235,17 @@ pub const Tab = struct {
     pub fn stopObserving(self: *Tab) void {
         observations.broder_observation_stop(self.observation);
         self.observation = null;
+    }
+    fn observeNewPage(self: *Tab) void {
+        self.awaitPaint();
+        self.observe();
+    }
+    pub fn awaitPaint(self: *Tab) void {
+        // WebKit can composite a blank surface while the server is still responding.
+        // Keep the view attached so it can deliver its first painted frame.
+        send(self.web, "setAlphaValue:", void, .{@as(f64, 0)});
+        // _WKRenderingProgressEventFirstVisuallyNonEmptyLayout
+        send(self.web, "_setObservedRenderingProgressEvents:", void, .{@as(usize, 1 << 1)});
     }
     pub fn observe(self: *Tab) void {
         self.stopObserving();
@@ -408,7 +420,7 @@ pub const Window = struct {
         std.debug.assert(tab.web == null and tab.kind == .web);
         self.configureWeb(config);
         tab.web = web_host.create(native_ui.bounds(self.content), config, delegate, self.mode == .private, userAgent());
-        tab.observe();
+        tab.observeNewPage();
     }
     pub fn ensureWebView(self: *Window, tab: *Tab) void {
         if (tab.web != null) return;
@@ -481,7 +493,7 @@ pub const Window = struct {
                     tab.url = o.retain(str(internal_pages.url(page)));
                     tab.web = internal_bridge.create(native_ui.bounds(self.content), "BroderWebView", page, internal_requests.internalDispatch);
                     if (tab.web == null) return error.InternalPageUnavailable;
-                    tab.observe();
+                    tab.observeNewPage();
                 } else if (tab.kind == .web and o.text(tab.url).len > 0) try load(self, tab, a.url(o.text(tab.url)));
                 try updated.append(alloc, tab);
             }
@@ -848,12 +860,15 @@ pub const Window = struct {
             }
         }
         native_ui.frame(self.content, page_frame);
-        const start_page = self.showingStartPage();
-        const background = if (start_page) native_ui.color("clearColor") else self.contentBackground();
-        native_ui.background(self.content, background, if (start_page) 0 else content_radius);
+        const clear_surface = if (self.selected()) |tab|
+            if (tab.web) |web_view| send(web_view, "alphaValue", f64, .{}) == 0 else tab.kind == .web
+        else
+            true;
+        const background = if (clear_surface) native_ui.color("clearColor") else self.contentBackground();
+        native_ui.background(self.content, background, if (clear_surface) 0 else content_radius);
         native_ui.border(self.content, if (look.frame_border == .gradient) 0.08 else 0.12);
-        send(send(self.content, "layer", Id, .{}), "setBorderWidth:", void, .{@as(f64, if (start_page or look.frame_border == .none) 0 else 0.5)});
-        self.layoutFrame(page_frame, !start_page);
+        send(send(self.content, "layer", Id, .{}), "setBorderWidth:", void, .{@as(f64, if (clear_surface or look.frame_border == .none) 0 else 0.5)});
+        self.layoutFrame(page_frame, !clear_surface);
         for (self.tabs.items) |tab| if (tab.web != null and !webFullscreen(tab.web)) {
             native_ui.frame(tab.web, native_ui.bounds(self.content));
         };
@@ -1087,9 +1102,7 @@ pub const Window = struct {
         const material = native_ui.material(surface, b, 13, true);
         send(material, "setAutoresizingMask:", void, .{@as(usize, 18)});
         native_ui.background(surface, native_ui.alpha(native_ui.color("windowBackgroundColor"), 0.85), 26);
-        const appearance = send(surface, "effectiveAppearance", Id, .{});
-        const names = send(o.cls("NSArray"), "arrayWithObjects:count:", Id, .{ &[_]Id{ str("NSAppearanceNameDarkAqua"), str("NSAppearanceNameAqua") }, @as(usize, 2) });
-        const dark = eqText(send(appearance, "bestMatchFromAppearancesWithNames:", Id, .{names}), "NSAppearanceNameDarkAqua");
+        const dark = native_ui.isDark(surface);
         const workspace = send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{});
         const reduced = send(workspace, "accessibilityDisplayShouldReduceTransparency", bool, .{});
         const tint = native_ui.view("BroderView", b);
@@ -3301,6 +3314,7 @@ pub fn register() void {
     o.method(d, "menuNeedsUpdate:", &menus.menuNeedsUpdate, "v@:@");
     o.method(d, "toggleVerticalTabs:", &menus.toggleVerticalTabs, "v@:@");
     o.method(d, "tabBarExtensions:", &menus.tabBarExtensions, "v@:@");
+    o.method(d, "_webView:renderingProgressDidChange:", &navigation.renderingProgress, "v@:@Q");
     o.method(d, "webView:didCommitNavigation:", &navigation.didCommit, "v@:@@");
     o.method(d, "webView:didFailProvisionalNavigation:withError:", &navigation.didFailNavigation, "v@:@@@");
     o.method(d, "webView:didFailNavigation:withError:", &navigation.didFailNavigation, "v@:@@@");

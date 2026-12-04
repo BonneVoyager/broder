@@ -37,6 +37,8 @@ def sample_pdf():
 class Handler(BaseHTTPRequestHandler):
     icon_requests = 0
     tab_loading = threading.Event()
+    waiting_for_headers = threading.Event()
+    release_headers = threading.Semaphore(0)
     held_pdf = threading.Event()
     oauth_callbacks = []
     oauth_retry = False
@@ -123,18 +125,36 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(end - start + 1))
             self.end_headers()
             self.wfile.write(payload[start:end + 1])
-        elif self.path in ("/tab-loading", "/tab-loading-cancel"):
+        elif self.path == "/tab-loading-pending":
+            self.send_response(200)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(b"1" if Handler.waiting_for_headers.is_set() else b"0")
+        elif self.path == "/tab-loading-send-headers":
+            Handler.release_headers.release()
+            self.send_response(204)
+            self.end_headers()
+        elif self.path in ("/tab-loading", "/tab-loading-cancel", "/tab-loading-wait"):
+            if self.path == "/tab-loading-wait":
+                Handler.waiting_for_headers.set()
+                Handler.release_headers.acquire(timeout=15)
+                Handler.waiting_for_headers.clear()
             Handler.tab_loading.clear()
             title = b"Tab cancellation fixture" if self.path.endswith("-cancel") else b"Tab loading fixture"
-            payload = b'<!doctype html><title>' + title + b'</title><img src="/tab-loading-resource">'
+            payload = b'<!doctype html><title>' + title + b'</title><p>Loading fixture</p><img src="/tab-loading-resource">'
             self.send_response(200)
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
+            try:
+                self.end_headers()
+                self.wfile.write(payload)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # The tab can cancel while the response headers are held.
         elif self.path == "/tab-loading-resource":
             Handler.tab_loading.wait(timeout=10)
             self.send_response(204)
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
         elif self.path == "/tab-loading-release":
             Handler.tab_loading.set()
