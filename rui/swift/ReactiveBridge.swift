@@ -1,19 +1,16 @@
 import Foundation
 import Observation
 
-private let expectedProtocolVersion: UInt32 = 3
+private let expectedProtocolVersion: UInt32 = 6
 
 @_extern(c, "rui_protocol_version")
 private func rui_protocol_version() -> UInt32
 
-@_extern(c, "rui_root")
-private func rui_root(_ rt: OpaquePointer) -> UInt64
+@_extern(c, "rui_take_updates")
+private func rui_take_updates(_ rt: OpaquePointer, _ len: UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>
 
-@_extern(c, "rui_pending_updates_size")
-private func rui_pending_updates_size(_ rt: OpaquePointer) -> Int
-
-@_extern(c, "rui_read_updates")
-private func rui_read_updates(_ rt: OpaquePointer, _ buffer: UnsafeMutablePointer<UInt8>?, _ capacity: Int) -> Int
+@_extern(c, "rui_set_commit_callback")
+private func rui_set_commit_callback(_ rt: OpaquePointer, _ context: UnsafeMutableRawPointer?, _ call: (@convention(c) (UnsafeMutableRawPointer?) -> Void)?)
 
 @_extern(c, "rui_dispatch")
 private func rui_dispatch(_ rt: OpaquePointer, _ action: UInt64, _ data: UnsafePointer<UInt8>?, _ len: Int)
@@ -33,10 +30,9 @@ private func rui_set_signal_string(_ rt: OpaquePointer, _ signal: UInt64, _ data
 @_extern(c, "rui_set_signal_bytes")
 private func rui_set_signal_bytes(_ rt: OpaquePointer, _ signal: UInt64, _ data: UnsafePointer<UInt8>?, _ len: Int)
 
-@_extern(c, "rui_destroy")
-private func rui_destroy(_ rt: OpaquePointer)
+// The enums below mirror rui/src/protocol.zig. `zig build test-rui` fails when they differ.
 
-private enum ReactiveOp: UInt8 {
+enum ReactiveOp: UInt8, CaseIterable {
     case createSignal = 1
     case setSignal = 2
     case destroySignal = 3
@@ -49,148 +45,123 @@ private enum ReactiveOp: UInt8 {
     case removeChild = 10
     case setIfBranches = 11
     case setRoot = 12
+    case reveal = 13
 }
 
-private enum ReactiveValueType: UInt8 {
+enum ReactiveValueType: UInt8, CaseIterable {
     case bool = 1
-    case int64 = 2
-    case double = 3
+    case i64 = 2
+    case f64 = 3
     case string = 4
     case bytes = 5
+    case color = 6
 }
 
-public enum ReactiveNodeKind: UInt8, Sendable {
+public enum ReactiveNodeKind: UInt8, CaseIterable, Sendable {
     case column = 1
     case row = 2
     case stack = 3
-    case text = 4
-    case button = 5
-    case textField = 6
-    case toggle = 7
-    case spacer = 8
-    case ifNode = 9
-    case forEach = 10
-    case scroll = 11
-    case lazyColumn = 12
-    case lazyRow = 13
-    case grid = 14
-    case card = 15
-    case section = 16
-    case divider = 17
-    case icon = 18
-    case label = 19
-    case badge = 20
-    case progress = 21
-    case link = 22
-    case secureField = 23
-    case textEditor = 24
-    case slider = 25
-    case stepper = 26
-    case picker = 27
-    case pickerOption = 28
-    case image = 29
-    case contextMenu = 30
-    case menuItem = 31
+    case scroll = 4
+    case text = 5
+    case icon = 6
+    case label = 7
+    case badge = 8
+    case image = 9
+    case progress = 10
+    case divider = 11
+    case spacer = 12
+    case button = 13
+    case link = 14
+    case textField = 15
+    case toggle = 16
+    case slider = 17
+    case stepper = 18
+    case picker = 19
+    case pickerOption = 20
+    case contextMenu = 21
+    case menuItem = 22
+    case ifNode = 23
+    case forEach = 24
 }
 
-public enum ReactiveProp: UInt8, Hashable, Sendable {
+public enum ReactiveProp: UInt8, CaseIterable, Hashable, Sendable {
     case text = 1
     case placeholder = 2
-    case enabled = 3
-    case checked = 4
-    case condition = 5
-    case spacing = 6
-    case padding = 7
-    case fontSize = 8
-    case alignment = 9
-    case color = 10
-    case fontWeight = 11
-    case visible = 12
-    case icon = 13
-    case tooltip = 14
-    case accessibilityLabel = 15
-    case url = 16
-    case monospaced = 17
-    case selectable = 18
-    case lineLimit = 19
-    case indeterminate = 20
-    case fraction = 21
-    case valueF64 = 22
-    case minF64 = 23
-    case maxF64 = 24
-    case stepF64 = 25
-    case valueI64 = 26
-    case minI64 = 27
-    case maxI64 = 28
-    case tag = 29
-    case expanded = 30
-    case axis = 31
-    case columns = 32
-    case controlStyle = 33
-    case background = 34
-    case cornerRadius = 35
-    case borderOpacity = 36
-    case opacity = 37
-    case width = 38
-    case height = 39
-    case minWidth = 40
-    case maxWidth = 41
-    case minHeight = 42
-    case maxHeight = 43
-    case scrollTo = 44
-    case anchorId = 45
-    case showsIndicators = 46
-    case hovered = 47
-    case imageData = 48
-    case clipCircle = 49
-    case scale = 50
-    case paddingH = 51
-    case paddingV = 52
-    case borderWidth = 53
-    case borderColor = 54
-    case underline = 55
-    case animated = 56
-    case contentShapeRect = 57
+    case icon = 3
+    case url = 4
+    case tooltip = 5
+    case accessibilityLabel = 6
+    case bytes = 7
+    case enabled = 8
+    case checked = 9
+    case condition = 10
+    case visible = 11
+    case monospaced = 12
+    case selectable = 13
+    case indeterminate = 14
+    case showsIndicators = 15
+    case hovered = 16
+    case clipCircle = 17
+    case animated = 18
+    case contentShapeRect = 19
+    case spacing = 20
+    case padding = 21
+    case paddingH = 22
+    case paddingV = 23
+    case size = 24
+    case fraction = 25
+    case value = 26
+    case min = 27
+    case max = 28
+    case step = 29
+    case cornerRadius = 30
+    case borderWidth = 31
+    case opacity = 32
+    case scale = 33
+    case width = 34
+    case height = 35
+    case minWidth = 36
+    case maxWidth = 37
+    case minHeight = 38
+    case maxHeight = 39
+    case lineLimit = 40
+    case tag = 41
+    case selection = 42
+    case alignment = 43
+    case weight = 44
+    case axis = 45
+    case style = 46
+    case color = 47
+    case background = 48
+    case borderColor = 49
 }
 
-public enum ReactiveEvent: UInt8, Hashable, Sendable {
+public enum ReactiveEvent: UInt8, CaseIterable, Hashable, Sendable {
     case click = 1
     case submit = 2
     case hover = 3
 }
 
-public enum ReactiveAlignment: Int64, Sendable {
+public enum ReactiveAlignment: Int64, CaseIterable, Sendable {
     case leading = 0
     case center = 1
     case trailing = 2
 }
 
-public enum ReactiveColor: Int64, Sendable {
-    case primary = 0
-    case secondary = 1
-    case accent = 2
-    case destructive = 3
-    case success = 4
-    case warning = 5
-    case onAccent = 6
-    case onContrast = 7
-    case privateAccent = 8
-}
-
-public enum ReactiveFontWeight: Int64, Sendable {
+public enum ReactiveFontWeight: Int64, CaseIterable, Sendable {
     case regular = 0
     case medium = 1
     case semibold = 2
     case bold = 3
 }
 
-public enum ReactiveAxis: Int64, Sendable {
+public enum ReactiveAxis: Int64, CaseIterable, Sendable {
     case vertical = 0
     case horizontal = 1
     case both = 2
 }
 
-public enum ReactiveControlStyle: Int64, Sendable {
+public enum ReactiveControlStyle: Int64, CaseIterable, Sendable {
     case automatic = 0
     case bordered = 1
     case prominent = 2
@@ -202,22 +173,42 @@ public enum ReactiveControlStyle: Int64, Sendable {
     case ring = 8
 }
 
-public enum ReactiveSurface: Int64, Sendable {
-    case none = 0
-    case window = 1
-    case card = 2
-    case subtle = 3
-    case accent = 4
-    case destructive = 5
-    case hover = 6
-    case selection = 7
-    case keycap = 8
-    case glass = 9
-    case soft = 10
-    case contrast = 11
-    case filled = 12
-    case privateSelected = 13
-    case privateInactive = 14
+public enum ReactiveSystemColor: UInt8, CaseIterable, Sendable {
+    case custom = 0
+    case primary = 1
+    case secondary = 2
+    case accent = 3
+    case destructive = 4
+    case success = 5
+    case warning = 6
+    case window = 7
+    case control = 8
+}
+
+/// `protocol.Color`: one tone per appearance, each a base colour blended
+/// `mix` of the way toward another and shown at `alpha`.
+public struct ReactiveColor: Equatable, Sendable {
+    public struct Base: Equatable, Sendable {
+        public var system: ReactiveSystemColor
+        public var red: UInt8 = 0
+        public var green: UInt8 = 0
+        public var blue: UInt8 = 0
+    }
+
+    public struct Tone: Equatable, Sendable {
+        public var base: Base
+        public var toward = Base(system: .custom)
+        public var mix: Double = 0
+        public var alpha: Double = 1
+    }
+
+    public var light: Tone
+    public var dark: Tone
+
+    public static func system(_ color: ReactiveSystemColor) -> ReactiveColor {
+        let tone = Tone(base: Base(system: color))
+        return ReactiveColor(light: tone, dark: tone)
+    }
 }
 
 public enum ReactiveValue: Sendable, Equatable {
@@ -226,14 +217,15 @@ public enum ReactiveValue: Sendable, Equatable {
     case double(Double)
     case string(String)
     case bytes(Data)
+    case color(ReactiveColor)
 }
 
 @MainActor
 @Observable
-public final class ReactiveSignal<Value> {
-    public var value: Value
+final class ReactiveSignal {
+    var value: ReactiveValue
 
-    public init(_ value: Value) {
+    init(_ value: ReactiveValue) {
         self.value = value
     }
 }
@@ -249,6 +241,11 @@ public final class ReactiveNode: Identifiable {
     public var actions: [ReactiveEvent: UInt64] = [:]
     public var thenBranch: UInt64 = 0
     public var elseBranch: UInt64 = 0
+    /// On a scroll node: the node to bring on screen, and a count that changes with every request.
+    public var revealTarget: UInt64 = 0
+    public var revealCount: UInt64 = 0
+    @ObservationIgnored
+    var parent: UInt64 = 0
 
     public init(id: UInt64, kind: ReactiveNodeKind) {
         self.id = id
@@ -260,6 +257,8 @@ public final class ReactiveNode: Identifiable {
     }
 }
 
+/// Mirror of one Zig runtime's graph. The runtime calls back after every
+/// transaction, so the store is current as soon as a Zig call returns.
 @MainActor
 @Observable
 public final class ReactiveStore {
@@ -268,38 +267,28 @@ public final class ReactiveStore {
     @ObservationIgnored
     nonisolated(unsafe) private var runtime: OpaquePointer?
     @ObservationIgnored
-    private let ownsRuntime: Bool
-    @ObservationIgnored
-    private var scratchBuffer: [UInt8] = []
-
-    @ObservationIgnored
-    private var boolSignals: [UInt64: ReactiveSignal<Bool>] = [:]
-    @ObservationIgnored
-    private var intSignals: [UInt64: ReactiveSignal<Int64>] = [:]
-    @ObservationIgnored
-    private var doubleSignals: [UInt64: ReactiveSignal<Double>] = [:]
-    @ObservationIgnored
-    private var stringSignals: [UInt64: ReactiveSignal<String>] = [:]
-    @ObservationIgnored
-    private var bytesSignals: [UInt64: ReactiveSignal<Data>] = [:]
+    private var signals: [UInt64: ReactiveSignal] = [:]
     @ObservationIgnored
     private var nodes: [UInt64: ReactiveNode] = [:]
 
-    public init(runtime: OpaquePointer, ownsRuntime: Bool = true) {
+    /// The caller keeps owning `runtime` and must call `detach()` before destroying it.
+    public init(runtime: OpaquePointer) {
         precondition(rui_protocol_version() == expectedProtocolVersion, "rui protocol version mismatch")
         self.runtime = runtime
-        self.ownsRuntime = ownsRuntime
-        self.rootId = rui_root(runtime)
+        rui_set_commit_callback(runtime, Unmanaged.passUnretained(self).toOpaque()) { context in
+            MainActor.assumeIsolated {
+                Unmanaged<ReactiveStore>.fromOpaque(context!).takeUnretainedValue().drainUpdates()
+            }
+        }
         drainUpdates()
     }
 
     deinit {
-        if ownsRuntime, let runtime {
-            rui_destroy(runtime)
-        }
+        if let runtime { rui_set_commit_callback(runtime, nil, nil) }
     }
 
     public func detach() {
+        if let runtime { rui_set_commit_callback(runtime, nil, nil) }
         runtime = nil
     }
 
@@ -311,308 +300,210 @@ public final class ReactiveStore {
         Array(nodes.values)
     }
 
+    public func value(for node: ReactiveNode, prop: ReactiveProp) -> ReactiveValue? {
+        if let signalId = node.boundProps[prop] { return signals[signalId]?.value }
+        return node.staticProps[prop]
+    }
+
     public func stringValue(for node: ReactiveNode, prop: ReactiveProp, default fallback: String = "") -> String {
-        if let sigId = node.boundProps[prop], let sig = stringSignals[sigId] {
-            return sig.value
-        }
-        if case let .string(value) = node.staticProps[prop] {
-            return value
-        }
+        if case let .string(value) = value(for: node, prop: prop) { return value }
         return fallback
     }
 
     public func bytesValue(for node: ReactiveNode, prop: ReactiveProp) -> Data {
-        if let sigId = node.boundProps[prop], let sig = bytesSignals[sigId] {
-            return sig.value
-        }
-        if case let .bytes(value) = node.staticProps[prop] {
-            return value
-        }
+        if case let .bytes(value) = value(for: node, prop: prop) { return value }
         return Data()
     }
 
     public func boolValue(for node: ReactiveNode, prop: ReactiveProp, default fallback: Bool = false) -> Bool {
-        if let sigId = node.boundProps[prop], let sig = boolSignals[sigId] {
-            return sig.value
-        }
-        if case let .bool(value) = node.staticProps[prop] {
-            return value
-        }
+        if case let .bool(value) = value(for: node, prop: prop) { return value }
         return fallback
     }
 
-    public func doubleValue(for node: ReactiveNode, prop: ReactiveProp, default fallback: Double = 0) -> Double {
-        if let sigId = node.boundProps[prop], let sig = doubleSignals[sigId] {
-            return sig.value
-        }
-        if case let .double(value) = node.staticProps[prop] {
-            return value
-        }
-        return fallback
+    public func colorValue(for node: ReactiveNode, prop: ReactiveProp) -> ReactiveColor? {
+        if case let .color(value) = value(for: node, prop: prop) { return value }
+        return nil
     }
 
     public func optionalDouble(for node: ReactiveNode, prop: ReactiveProp) -> Double? {
-        if let sigId = node.boundProps[prop], let sig = doubleSignals[sigId] {
-            return sig.value
-        }
-        if case let .double(value) = node.staticProps[prop] {
-            return value
-        }
+        if case let .double(value) = value(for: node, prop: prop) { return value }
+        return nil
+    }
+
+    public func doubleValue(for node: ReactiveNode, prop: ReactiveProp, default fallback: Double = 0) -> Double {
+        optionalDouble(for: node, prop: prop) ?? fallback
+    }
+
+    public func optionalInt(for node: ReactiveNode, prop: ReactiveProp) -> Int64? {
+        if case let .int64(value) = value(for: node, prop: prop) { return value }
         return nil
     }
 
     public func intValue(for node: ReactiveNode, prop: ReactiveProp, default fallback: Int64 = 0) -> Int64 {
-        if let sigId = node.boundProps[prop], let sig = intSignals[sigId] {
-            return sig.value
-        }
-        if case let .int64(value) = node.staticProps[prop] {
-            return value
-        }
-        return fallback
-    }
-
-    public func optionalInt(for node: ReactiveNode, prop: ReactiveProp) -> Int64? {
-        if let sigId = node.boundProps[prop], let sig = intSignals[sigId] {
-            return sig.value
-        }
-        if case let .int64(value) = node.staticProps[prop] {
-            return value
-        }
-        return nil
+        optionalInt(for: node, prop: prop) ?? fallback
     }
 
     public func dispatch(_ actionId: UInt64, payload: [UInt8] = []) {
         guard let runtime, actionId != 0 else { return }
-        if payload.isEmpty {
-            rui_dispatch(runtime, actionId, nil, 0)
-        } else {
-            payload.withUnsafeBufferPointer { ptr in
-                rui_dispatch(runtime, actionId, ptr.baseAddress, ptr.count)
-            }
+        payload.withUnsafeBufferPointer { rui_dispatch(runtime, actionId, $0.baseAddress, $0.count) }
+    }
+
+    /// Writes the signal bound to `prop`; a prop with a constant value is left alone.
+    public func set(_ node: ReactiveNode, _ prop: ReactiveProp, _ value: ReactiveValue) {
+        guard let runtime, let signalId = node.boundProps[prop] else { return }
+        switch value {
+        case let .bool(v): rui_set_signal_bool(runtime, signalId, v)
+        case let .int64(v): rui_set_signal_i64(runtime, signalId, v)
+        case let .double(v): rui_set_signal_f64(runtime, signalId, v)
+        case let .string(v): Array(v.utf8).withUnsafeBufferPointer { rui_set_signal_string(runtime, signalId, $0.baseAddress, $0.count) }
+        case let .bytes(v): Array(v).withUnsafeBufferPointer { rui_set_signal_bytes(runtime, signalId, $0.baseAddress, $0.count) }
+        case .color: preconditionFailure("rui: a renderer never writes a colour")
         }
-        drainUpdates()
     }
 
-    public func setBool(signalId: UInt64, value: Bool) {
-        guard let runtime, signalId != 0 else { return }
-        rui_set_signal_bool(runtime, signalId, value)
-        drainUpdates()
-    }
-
-    public func setInt(signalId: UInt64, value: Int64) {
-        guard let runtime, signalId != 0 else { return }
-        rui_set_signal_i64(runtime, signalId, value)
-        drainUpdates()
-    }
-
-    public func setDouble(signalId: UInt64, value: Double) {
-        guard let runtime, signalId != 0 else { return }
-        rui_set_signal_f64(runtime, signalId, value)
-        drainUpdates()
-    }
-
-    public func setString(signalId: UInt64, value: String) {
-        guard let runtime, signalId != 0 else { return }
-        let utf8 = Array(value.utf8)
-        if utf8.isEmpty {
-            rui_set_signal_string(runtime, signalId, nil, 0)
-        } else {
-            utf8.withUnsafeBufferPointer { ptr in
-                rui_set_signal_string(runtime, signalId, ptr.baseAddress, ptr.count)
-            }
+    /// Clicks the first enabled control on screen whose text or accessibility
+    /// label is `label`, the way a person would. Returns false when there is none.
+    public func click(_ label: String) -> Bool {
+        let target = rendered(rootId).first { node in
+            node.actions[.click] != nil
+                && boolValue(for: node, prop: .enabled, default: true)
+                && (stringValue(for: node, prop: .text) == label || stringValue(for: node, prop: .accessibilityLabel) == label)
         }
-        drainUpdates()
+        guard let target else { return false }
+        dispatch(target.actions[.click]!)
+        return true
     }
 
-    public func setBytes(signalId: UInt64, value: Data) {
-        guard let runtime, signalId != 0 else { return }
-        if value.isEmpty {
-            rui_set_signal_bytes(runtime, signalId, nil, 0)
-        } else {
-            value.withUnsafeBytes { raw in
-                let ptr = raw.bindMemory(to: UInt8.self)
-                rui_set_signal_bytes(runtime, signalId, ptr.baseAddress, ptr.count)
-            }
+    private func rendered(_ id: UInt64) -> [ReactiveNode] {
+        guard let node = nodes[id], boolValue(for: node, prop: .visible, default: true) else { return [] }
+        let next: [UInt64] = switch node.kind {
+        case .ifNode: [boolValue(for: node, prop: .condition) ? node.thenBranch : node.elseBranch]
+        case .contextMenu: [node.thenBranch] + node.children
+        default: node.children
         }
-        drainUpdates()
+        return [node] + next.flatMap(rendered)
     }
 
-    public func drainUpdates() {
+    private func drainUpdates() {
         guard let runtime else { return }
-        let needed = rui_pending_updates_size(runtime)
-        if needed == 0 { return }
-        if scratchBuffer.count < needed {
-            scratchBuffer = Array(repeating: 0, count: needed)
-        }
-        let written = scratchBuffer.withUnsafeMutableBufferPointer { ptr in
-            rui_read_updates(runtime, ptr.baseAddress, needed)
-        }
-        guard written > 0 else { return }
-        applyCommands(scratchBuffer[0..<written])
-    }
-
-    private func applyCommands(_ slice: ArraySlice<UInt8>) {
-        var reader = CommandReader(bytes: slice)
+        var count = 0
+        let bytes = rui_take_updates(runtime, &count)
+        var reader = CommandReader(bytes: UnsafeRawBufferPointer(start: bytes, count: count))
         while !reader.isAtEnd {
-            guard let rawOp = reader.readU8(), let op = ReactiveOp(rawValue: rawOp) else { return }
+            let op: ReactiveOp = reader.tag()
             switch op {
             case .createSignal:
-                guard let id = reader.readU64(), let val = reader.readValue() else { return }
-                createSignal(id: id, value: val)
+                let id = reader.u64()
+                signals[id] = ReactiveSignal(reader.value())
             case .setSignal:
-                guard let id = reader.readU64(), let val = reader.readValue() else { return }
-                updateSignal(id: id, value: val)
+                let id = reader.u64()
+                let value = reader.value()
+                signals[id]?.value = value
             case .destroySignal:
-                guard let id = reader.readU64() else { return }
-                boolSignals.removeValue(forKey: id)
-                intSignals.removeValue(forKey: id)
-                doubleSignals.removeValue(forKey: id)
-                stringSignals.removeValue(forKey: id)
-                bytesSignals.removeValue(forKey: id)
+                signals.removeValue(forKey: reader.u64())
             case .createNode:
-                guard let id = reader.readU64(),
-                      let rawKind = reader.readU8(),
-                      let kind = ReactiveNodeKind(rawValue: rawKind) else { return }
-                nodes[id] = ReactiveNode(id: id, kind: kind)
+                let id = reader.u64()
+                nodes[id] = ReactiveNode(id: id, kind: reader.tag())
             case .destroyNode:
-                guard let id = reader.readU64() else { return }
+                let id = reader.u64()
                 nodes.removeValue(forKey: id)
                 if rootId == id { rootId = 0 }
             case .setProp:
-                guard let nodeId = reader.readU64(),
-                      let rawProp = reader.readU8(),
-                      let prop = ReactiveProp(rawValue: rawProp),
-                      let val = reader.readValue() else { return }
-                nodes[nodeId]?.staticProps[prop] = val
+                let node = nodes[reader.u64()]
+                let prop: ReactiveProp = reader.tag()
+                node?.staticProps[prop] = reader.value()
             case .bindProp:
-                guard let nodeId = reader.readU64(),
-                      let rawProp = reader.readU8(),
-                      let prop = ReactiveProp(rawValue: rawProp),
-                      let sigId = reader.readU64() else { return }
-                nodes[nodeId]?.boundProps[prop] = sigId
+                let node = nodes[reader.u64()]
+                let prop: ReactiveProp = reader.tag()
+                node?.boundProps[prop] = reader.u64()
             case .setAction:
-                guard let nodeId = reader.readU64(),
-                      let rawEvent = reader.readU8(),
-                      let event = ReactiveEvent(rawValue: rawEvent),
-                      let actionId = reader.readU64() else { return }
-                nodes[nodeId]?.actions[event] = actionId
+                let node = nodes[reader.u64()]
+                let event: ReactiveEvent = reader.tag()
+                node?.actions[event] = reader.u64()
             case .insertChild:
-                guard let parentId = reader.readU64(),
-                      let childId = reader.readU64(),
-                      let rawIndex = reader.readU32() else { return }
-                if let parent = nodes[parentId] {
-                    let index = min(Int(rawIndex), parent.children.count)
-                    parent.children.insert(childId, at: index)
+                let parent = nodes[reader.u64()]
+                let child = reader.u64()
+                let index = Int(reader.u32())
+                if let parent {
+                    parent.children.insert(child, at: min(index, parent.children.count))
+                    nodes[child]?.parent = parent.id
                 }
             case .removeChild:
-                guard let parentId = reader.readU64(),
-                      let childId = reader.readU64() else { return }
-                nodes[parentId]?.children.removeAll { $0 == childId }
+                let parent = nodes[reader.u64()]
+                let child = reader.u64()
+                parent?.children.removeAll { $0 == child }
             case .setIfBranches:
-                guard let nodeId = reader.readU64(),
-                      let thenId = reader.readU64(),
-                      let elseId = reader.readU64() else { return }
-                if let node = nodes[nodeId] {
-                    node.thenBranch = thenId
-                    node.elseBranch = elseId
+                let node = nodes[reader.u64()]
+                let thenBranch = reader.u64()
+                let elseBranch = reader.u64()
+                node?.thenBranch = thenBranch
+                node?.elseBranch = elseBranch
+                if let node {
+                    nodes[thenBranch]?.parent = node.id
+                    nodes[elseBranch]?.parent = node.id
                 }
             case .setRoot:
-                guard let id = reader.readU64() else { return }
-                rootId = id
+                rootId = reader.u64()
+            case .reveal:
+                let target = reader.u64()
+                var scroll = nodes[target]
+                while let node = scroll, node.kind != .scroll { scroll = nodes[node.parent] }
+                scroll?.revealTarget = target
+                scroll?.revealCount += 1
             }
-        }
-    }
-
-    private func createSignal(id: UInt64, value: ReactiveValue) {
-        switch value {
-        case let .bool(v): boolSignals[id] = ReactiveSignal(v)
-        case let .int64(v): intSignals[id] = ReactiveSignal(v)
-        case let .double(v): doubleSignals[id] = ReactiveSignal(v)
-        case let .string(v): stringSignals[id] = ReactiveSignal(v)
-        case let .bytes(v): bytesSignals[id] = ReactiveSignal(v)
-        }
-    }
-
-    private func updateSignal(id: UInt64, value: ReactiveValue) {
-        switch value {
-        case let .bool(v):
-            if let sig = boolSignals[id] { sig.value = v } else { boolSignals[id] = ReactiveSignal(v) }
-        case let .int64(v):
-            if let sig = intSignals[id] { sig.value = v } else { intSignals[id] = ReactiveSignal(v) }
-        case let .double(v):
-            if let sig = doubleSignals[id] { sig.value = v } else { doubleSignals[id] = ReactiveSignal(v) }
-        case let .string(v):
-            if let sig = stringSignals[id] { sig.value = v } else { stringSignals[id] = ReactiveSignal(v) }
-        case let .bytes(v):
-            if let sig = bytesSignals[id] { sig.value = v } else { bytesSignals[id] = ReactiveSignal(v) }
         }
     }
 }
 
+/// Reads the little-endian stream `protocol.zig` writes. A stream the reader
+/// cannot follow means the two sides disagree on the protocol, so it traps.
 private struct CommandReader {
-    let bytes: ArraySlice<UInt8>
-    var index: Int
+    let bytes: UnsafeRawBufferPointer
+    var index = 0
 
-    init(bytes: ArraySlice<UInt8>) {
-        self.bytes = bytes
-        self.index = bytes.startIndex
+    var isAtEnd: Bool { index >= bytes.count }
+
+    mutating func take(_ count: Int) -> UnsafeRawBufferPointer {
+        precondition(index + count <= bytes.count, "rui: truncated command stream")
+        defer { index += count }
+        return UnsafeRawBufferPointer(rebasing: bytes[index..<(index + count)])
     }
 
-    var isAtEnd: Bool { index >= bytes.endIndex }
+    mutating func u8() -> UInt8 { take(1)[0] }
 
-    mutating func readU8() -> UInt8? {
-        guard index < bytes.endIndex else { return nil }
-        let value = bytes[index]
-        index += 1
+    mutating func u32() -> UInt32 { UInt32(littleEndian: take(4).loadUnaligned(as: UInt32.self)) }
+
+    mutating func u64() -> UInt64 { UInt64(littleEndian: take(8).loadUnaligned(as: UInt64.self)) }
+
+    mutating func tag<E: RawRepresentable>() -> E where E.RawValue == UInt8 {
+        let raw = u8()
+        guard let value = E(rawValue: raw) else { preconditionFailure("rui: unknown \(E.self) \(raw)") }
         return value
     }
 
-    mutating func readU32() -> UInt32? {
-        guard index + 4 <= bytes.endIndex else { return nil }
-        var value: UInt32 = 0
-        for shift in 0..<4 {
-            value |= UInt32(bytes[index + shift]) << (shift * 8)
+    mutating func value() -> ReactiveValue {
+        let type: ReactiveValueType = tag()
+        switch type {
+        case .bool: return .bool(u8() != 0)
+        case .i64: return .int64(Int64(bitPattern: u64()))
+        case .f64: return .double(Double(bitPattern: u64()))
+        case .string: return .string(String(decoding: take(Int(u32())), as: UTF8.self))
+        case .bytes: return .bytes(Data(take(Int(u32()))))
+        case .color: return .color(ReactiveColor(light: tone(), dark: tone()))
         }
-        index += 4
-        return value
     }
 
-    mutating func readU64() -> UInt64? {
-        guard index + 8 <= bytes.endIndex else { return nil }
-        var value: UInt64 = 0
-        for shift in 0..<8 {
-            value |= UInt64(bytes[index + shift]) << (shift * 8)
-        }
-        index += 8
-        return value
+    private mutating func tone() -> ReactiveColor.Tone {
+        let base = colorBase()
+        let toward = colorBase()
+        let mix = Double(bitPattern: u64())
+        return ReactiveColor.Tone(base: base, toward: toward, mix: mix, alpha: Double(bitPattern: u64()))
     }
 
-    mutating func readValue() -> ReactiveValue? {
-        guard let rawTag = readU8(), let tag = ReactiveValueType(rawValue: rawTag) else { return nil }
-        switch tag {
-        case .bool:
-            guard let b = readU8() else { return nil }
-            return .bool(b != 0)
-        case .int64:
-            guard let raw = readU64() else { return nil }
-            return .int64(Int64(bitPattern: raw))
-        case .double:
-            guard let raw = readU64() else { return nil }
-            return .double(Double(bitPattern: raw))
-        case .string:
-            guard let len = readU32() else { return nil }
-            let count = Int(len)
-            guard index + count <= bytes.endIndex else { return nil }
-            let slice = bytes[index..<(index + count)]
-            index += count
-            return .string(String(decoding: slice, as: UTF8.self))
-        case .bytes:
-            guard let len = readU32() else { return nil }
-            let count = Int(len)
-            guard index + count <= bytes.endIndex else { return nil }
-            let slice = bytes[index..<(index + count)]
-            index += count
-            return .bytes(Data(slice))
-        }
+    private mutating func colorBase() -> ReactiveColor.Base {
+        let system: ReactiveSystemColor = tag()
+        let red = u8()
+        let green = u8()
+        return ReactiveColor.Base(system: system, red: red, green: green, blue: u8())
     }
 }

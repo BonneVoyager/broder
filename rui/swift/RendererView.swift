@@ -41,16 +41,6 @@ private struct ReactiveNodeView: View {
             StackNodeView(store: store, node: node)
         case .scroll:
             ScrollNodeView(store: store, node: node)
-        case .lazyColumn:
-            LazyColumnNodeView(store: store, node: node)
-        case .lazyRow:
-            LazyRowNodeView(store: store, node: node)
-        case .grid:
-            GridNodeView(store: store, node: node)
-        case .card:
-            CardNodeView(store: store, node: node)
-        case .section:
-            SectionNodeView(store: store, node: node)
         case .divider:
             Divider()
         case .spacer:
@@ -73,10 +63,6 @@ private struct ReactiveNodeView: View {
             LinkNodeView(store: store, node: node)
         case .textField:
             TextFieldNodeView(store: store, node: node)
-        case .secureField:
-            SecureFieldNodeView(store: store, node: node)
-        case .textEditor:
-            TextEditorNodeView(store: store, node: node)
         case .toggle:
             ToggleNodeView(store: store, node: node)
         case .slider:
@@ -94,7 +80,7 @@ private struct ReactiveNodeView: View {
         case .ifNode:
             IfNodeView(store: store, node: node)
         case .forEach:
-            ForEachNodeView(store: store, node: node)
+            ChildrenView(store: store, node: node)
         }
     }
 }
@@ -107,12 +93,10 @@ private struct NodeStyleModifier: ViewModifier {
         let padding = CGFloat(store.doubleValue(for: node, prop: .padding, default: 0))
         let paddingH = CGFloat(store.doubleValue(for: node, prop: .paddingH, default: 0))
         let paddingV = CGFloat(store.doubleValue(for: node, prop: .paddingV, default: 0))
-        let surface = ReactiveSurface(rawValue: store.intValue(for: node, prop: .background, default: ReactiveSurface.none.rawValue)) ?? .none
+        let background = store.colorValue(for: node, prop: .background)
         let cornerRadius = CGFloat(store.doubleValue(for: node, prop: .cornerRadius, default: 0))
-        let borderOpacity = store.doubleValue(for: node, prop: .borderOpacity, default: 0)
-        let borderWidth = CGFloat(store.doubleValue(for: node, prop: .borderWidth, default: 0))
-        let borderColorRaw = store.intValue(for: node, prop: .borderColor, default: ReactiveColor.primary.rawValue)
-        let underline = store.boolValue(for: node, prop: .underline, default: false)
+        let borderColor = store.colorValue(for: node, prop: .borderColor)
+        let borderWidth = CGFloat(store.doubleValue(for: node, prop: .borderWidth, default: 1))
         let clipCircle = store.boolValue(for: node, prop: .clipCircle, default: false)
         let contentShapeRect = store.boolValue(for: node, prop: .contentShapeRect, default: false)
         let scale = CGFloat(store.doubleValue(for: node, prop: .scale, default: 1))
@@ -120,7 +104,6 @@ private struct NodeStyleModifier: ViewModifier {
         let animated = store.boolValue(for: node, prop: .animated, default: false)
         let tooltip = store.stringValue(for: node, prop: .tooltip)
         let a11yLabel = store.stringValue(for: node, prop: .accessibilityLabel)
-        let anchorId = store.optionalInt(for: node, prop: .anchorId)
         let trackHover = node.hasProp(.hovered) || node.actions[.hover] != nil
 
         let width = resolveDimension(store.optionalDouble(for: node, prop: .width))
@@ -150,51 +133,39 @@ private struct NodeStyleModifier: ViewModifier {
         )
         let decorated = sized
             .background {
-                if surface != .none {
+                if let background, !background.isClear {
                     if clipCircle {
-                        Circle().fill(resolveSurface(surface))
+                        Circle().fill(background.resolved)
                     } else {
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(resolveSurface(surface))
+                            .fill(background.resolved)
                     }
                 }
             }
             .overlay {
-                if borderOpacity > 0 || borderWidth > 0 {
-                    let strokeColor = resolveForegroundColor(borderColorRaw)
-                        .opacity(borderOpacity > 0 ? borderOpacity : 1)
-                    let lineWidth = borderWidth > 0 ? borderWidth : 1
+                if let borderColor, !borderColor.isClear {
                     if clipCircle {
-                        Circle().strokeBorder(strokeColor, lineWidth: lineWidth)
+                        Circle().strokeBorder(borderColor.resolved, lineWidth: borderWidth)
                     } else {
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(strokeColor, lineWidth: lineWidth)
+                            .strokeBorder(borderColor.resolved, lineWidth: borderWidth)
                     }
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if underline {
-                    Capsule()
-                        .fill(Color.accentColor)
-                        .frame(height: 2.5)
-                        .padding(.horizontal, 10)
                 }
             }
         let clipped = applyClipAndHitShape(decorated, clipCircle: clipCircle, contentShapeRect: contentShapeRect)
             .scaleEffect(scale)
             .opacity(opacity)
-        let animatedView = applyAnimation(clipped, enabled: animated, surface: surface, scale: scale, opacity: opacity)
+        let animatedView = applyAnimation(clipped, enabled: animated, background: background, scale: scale, opacity: opacity)
         let hoveredView = applyHover(animatedView, enabled: trackHover)
-        let anchoredView = applyAnchor(hoveredView, anchorId: anchorId)
 
         if !tooltip.isEmpty && !a11yLabel.isEmpty {
-            anchoredView.help(tooltip).accessibilityLabel(a11yLabel)
+            hoveredView.help(tooltip).accessibilityLabel(a11yLabel)
         } else if !tooltip.isEmpty {
-            anchoredView.help(tooltip)
+            hoveredView.help(tooltip)
         } else if !a11yLabel.isEmpty {
-            anchoredView.accessibilityLabel(a11yLabel)
+            hoveredView.accessibilityLabel(a11yLabel)
         } else {
-            anchoredView
+            hoveredView
         }
     }
 
@@ -237,10 +208,10 @@ private struct NodeStyleModifier: ViewModifier {
     }
 
     @ViewBuilder
-    private func applyAnimation<V: View>(_ view: V, enabled: Bool, surface: ReactiveSurface, scale: CGFloat, opacity: Double) -> some View {
+    private func applyAnimation<V: View>(_ view: V, enabled: Bool, background: ReactiveColor?, scale: CGFloat, opacity: Double) -> some View {
         if enabled {
             view
-                .animation(.snappy(duration: 0.16), value: surface)
+                .animation(.snappy(duration: 0.16), value: background)
                 .animation(.snappy(duration: 0.16), value: scale)
                 .animation(.snappy(duration: 0.16), value: opacity)
         } else {
@@ -252,22 +223,11 @@ private struct NodeStyleModifier: ViewModifier {
     private func applyHover<V: View>(_ view: V, enabled: Bool) -> some View {
         if enabled {
             view.onHover { inside in
-                if let sigId = node.boundProps[.hovered] {
-                    store.setBool(signalId: sigId, value: inside)
-                }
+                store.set(node, .hovered, .bool(inside))
                 if let actionId = node.actions[.hover], actionId != 0 {
                     store.dispatch(actionId, payload: [inside ? 1 : 0])
                 }
             }
-        } else {
-            view
-        }
-    }
-
-    @ViewBuilder
-    private func applyAnchor<V: View>(_ view: V, anchorId: Int64?) -> some View {
-        if let anchorId {
-            view.id(anchorId)
         } else {
             view
         }
@@ -282,9 +242,7 @@ private struct ColumnNodeView: View {
         let spacing = CGFloat(store.doubleValue(for: node, prop: .spacing, default: 0))
         let alignment = resolveHorizontalAlignment(store.intValue(for: node, prop: .alignment, default: ReactiveAlignment.leading.rawValue))
         VStack(alignment: alignment, spacing: spacing) {
-            ForEach(node.children, id: \.self) { childId in
-                ReactiveNodeView(store: store, nodeId: childId)
-            }
+            ChildrenView(store: store, node: node)
         }
     }
 }
@@ -297,9 +255,7 @@ private struct RowNodeView: View {
         let spacing = CGFloat(store.doubleValue(for: node, prop: .spacing, default: 0))
         let alignment = resolveVerticalAlignment(store.intValue(for: node, prop: .alignment, default: ReactiveAlignment.center.rawValue))
         HStack(alignment: alignment, spacing: spacing) {
-            ForEach(node.children, id: \.self) { childId in
-                ReactiveNodeView(store: store, nodeId: childId)
-            }
+            ChildrenView(store: store, node: node)
         }
     }
 }
@@ -311,9 +267,7 @@ private struct StackNodeView: View {
     var body: some View {
         let alignment = resolveBoxAlignment(store.intValue(for: node, prop: .alignment, default: ReactiveAlignment.center.rawValue))
         ZStack(alignment: alignment) {
-            ForEach(node.children, id: \.self) { childId in
-                ReactiveNodeView(store: store, nodeId: childId)
-            }
+            ChildrenView(store: store, node: node)
         }
     }
 }
@@ -325,7 +279,6 @@ private struct ScrollNodeView: View {
     var body: some View {
         let axis = ReactiveAxis(rawValue: store.intValue(for: node, prop: .axis, default: ReactiveAxis.vertical.rawValue)) ?? .vertical
         let showsIndicators = store.boolValue(for: node, prop: .showsIndicators, default: true)
-        let scrollTarget = store.optionalInt(for: node, prop: .scrollTo)
         let axes: Axis.Set = switch axis {
         case .vertical: .vertical
         case .horizontal: .horizontal
@@ -335,142 +288,20 @@ private struct ScrollNodeView: View {
             ScrollView(axes, showsIndicators: showsIndicators) {
                 if axis == .horizontal {
                     HStack(alignment: .center, spacing: 0) {
-                        ForEach(node.children, id: \.self) { childId in
-                            ReactiveNodeView(store: store, nodeId: childId)
-                        }
+                        ChildrenView(store: store, node: node)
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(node.children, id: \.self) { childId in
-                            ReactiveNodeView(store: store, nodeId: childId)
-                        }
+                        ChildrenView(store: store, node: node)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .onChange(of: scrollTarget) { _, target in
-                if let target, target >= 0 {
-                    proxy.scrollTo(target)
-                }
+            .onChange(of: node.revealCount) {
+                proxy.scrollTo(node.revealTarget)
             }
             .onAppear {
-                if let scrollTarget, scrollTarget >= 0 {
-                    proxy.scrollTo(scrollTarget)
-                }
-            }
-        }
-    }
-}
-
-private struct LazyColumnNodeView: View {
-    let store: ReactiveStore
-    let node: ReactiveNode
-
-    var body: some View {
-        let spacing = CGFloat(store.doubleValue(for: node, prop: .spacing, default: 0))
-        let alignment = resolveHorizontalAlignment(store.intValue(for: node, prop: .alignment, default: ReactiveAlignment.leading.rawValue))
-        LazyVStack(alignment: alignment, spacing: spacing) {
-            ForEach(node.children, id: \.self) { childId in
-                ReactiveNodeView(store: store, nodeId: childId)
-            }
-        }
-    }
-}
-
-private struct LazyRowNodeView: View {
-    let store: ReactiveStore
-    let node: ReactiveNode
-
-    var body: some View {
-        let spacing = CGFloat(store.doubleValue(for: node, prop: .spacing, default: 0))
-        let alignment = resolveVerticalAlignment(store.intValue(for: node, prop: .alignment, default: ReactiveAlignment.center.rawValue))
-        LazyHStack(alignment: alignment, spacing: spacing) {
-            ForEach(node.children, id: \.self) { childId in
-                ReactiveNodeView(store: store, nodeId: childId)
-            }
-        }
-    }
-}
-
-private struct GridNodeView: View {
-    let store: ReactiveStore
-    let node: ReactiveNode
-
-    var body: some View {
-        let count = max(1, Int(store.intValue(for: node, prop: .columns, default: 2)))
-        let spacing = CGFloat(store.doubleValue(for: node, prop: .spacing, default: 8))
-        let alignment = resolveHorizontalAlignment(store.intValue(for: node, prop: .alignment, default: ReactiveAlignment.leading.rawValue))
-        let gridColumns = Array(repeating: GridItem(.flexible(), spacing: spacing, alignment: Alignment(horizontal: alignment, vertical: .top)), count: count)
-        LazyVGrid(columns: gridColumns, alignment: alignment, spacing: spacing) {
-            ForEach(node.children, id: \.self) { childId in
-                ReactiveNodeView(store: store, nodeId: childId)
-            }
-        }
-    }
-}
-
-private struct CardNodeView: View {
-    let store: ReactiveStore
-    let node: ReactiveNode
-
-    var body: some View {
-        let title = store.stringValue(for: node, prop: .text)
-        let spacing = CGFloat(store.doubleValue(for: node, prop: .spacing, default: 10))
-        let alignment = resolveHorizontalAlignment(store.intValue(for: node, prop: .alignment, default: ReactiveAlignment.leading.rawValue))
-
-        GroupBox {
-            VStack(alignment: alignment, spacing: spacing) {
-                ForEach(node.children, id: \.self) { childId in
-                    ReactiveNodeView(store: store, nodeId: childId)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: Alignment(horizontal: alignment, vertical: .top))
-            .padding(4)
-        } label: {
-            if !title.isEmpty {
-                Text(title).font(.headline)
-            }
-        }
-    }
-}
-
-private struct SectionNodeView: View {
-    let store: ReactiveStore
-    let node: ReactiveNode
-
-    var body: some View {
-        let title = store.stringValue(for: node, prop: .text)
-        let spacing = CGFloat(store.doubleValue(for: node, prop: .spacing, default: 8))
-
-        if node.hasProp(.expanded) {
-            let expandedBinding = Binding<Bool>(
-                get: { store.boolValue(for: node, prop: .expanded, default: true) },
-                set: { newValue in
-                    if let sigId = node.boundProps[.expanded] {
-                        store.setBool(signalId: sigId, value: newValue)
-                    }
-                }
-            )
-            DisclosureGroup(isExpanded: expandedBinding) {
-                VStack(alignment: .leading, spacing: spacing) {
-                    ForEach(node.children, id: \.self) { childId in
-                        ReactiveNodeView(store: store, nodeId: childId)
-                    }
-                }
-                .padding(.top, 4)
-            } label: {
-                Text(title).font(.headline)
-            }
-        } else {
-            VStack(alignment: .leading, spacing: spacing) {
-                if !title.isEmpty {
-                    Text(title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(node.children, id: \.self) { childId in
-                    ReactiveNodeView(store: store, nodeId: childId)
-                }
+                if node.revealCount != 0 { proxy.scrollTo(node.revealTarget) }
             }
         }
     }
@@ -482,9 +313,9 @@ private struct TextNodeView: View {
 
     var body: some View {
         let text = store.stringValue(for: node, prop: .text)
-        let size = CGFloat(store.doubleValue(for: node, prop: .fontSize, default: 13))
-        let weight = resolveFontWeight(store.intValue(for: node, prop: .fontWeight, default: ReactiveFontWeight.regular.rawValue))
-        let color = resolveForegroundColor(store.intValue(for: node, prop: .color, default: ReactiveColor.primary.rawValue))
+        let size = CGFloat(store.doubleValue(for: node, prop: .size, default: 13))
+        let weight = resolveFontWeight(store.intValue(for: node, prop: .weight, default: ReactiveFontWeight.regular.rawValue))
+        let color = (store.colorValue(for: node, prop: .color) ?? .system(.primary)).resolved
         let monospaced = store.boolValue(for: node, prop: .monospaced, default: false)
         let selectable = store.boolValue(for: node, prop: .selectable, default: false)
         let lineLimit = store.optionalInt(for: node, prop: .lineLimit).map { Int($0) }
@@ -510,9 +341,9 @@ private struct IconNodeView: View {
 
     var body: some View {
         let symbol = store.stringValue(for: node, prop: .icon)
-        let size = CGFloat(store.doubleValue(for: node, prop: .fontSize, default: 16))
-        let weight = resolveFontWeight(store.intValue(for: node, prop: .fontWeight, default: ReactiveFontWeight.regular.rawValue))
-        let color = resolveForegroundColor(store.intValue(for: node, prop: .color, default: ReactiveColor.primary.rawValue))
+        let size = CGFloat(store.doubleValue(for: node, prop: .size, default: 16))
+        let weight = resolveFontWeight(store.intValue(for: node, prop: .weight, default: ReactiveFontWeight.regular.rawValue))
+        let color = (store.colorValue(for: node, prop: .color) ?? .system(.primary)).resolved
         Image(systemName: symbol)
             .font(.system(size: size, weight: weight))
             .foregroundStyle(color)
@@ -524,11 +355,11 @@ private struct ImageNodeView: View {
     let node: ReactiveNode
 
     var body: some View {
-        let data = store.bytesValue(for: node, prop: .imageData)
+        let data = store.bytesValue(for: node, prop: .bytes)
         let fallbackSymbol = store.stringValue(for: node, prop: .icon)
-        let size = CGFloat(store.doubleValue(for: node, prop: .fontSize, default: 16))
-        let weight = resolveFontWeight(store.intValue(for: node, prop: .fontWeight, default: ReactiveFontWeight.regular.rawValue))
-        let color = resolveForegroundColor(store.intValue(for: node, prop: .color, default: ReactiveColor.primary.rawValue))
+        let size = CGFloat(store.doubleValue(for: node, prop: .size, default: 16))
+        let weight = resolveFontWeight(store.intValue(for: node, prop: .weight, default: ReactiveFontWeight.regular.rawValue))
+        let color = (store.colorValue(for: node, prop: .color) ?? .system(.primary)).resolved
 
         if !data.isEmpty, let nsImage = NSImage(data: data) {
             Image(nsImage: nsImage)
@@ -553,9 +384,9 @@ private struct LabelNodeView: View {
     var body: some View {
         let text = store.stringValue(for: node, prop: .text)
         let symbol = store.stringValue(for: node, prop: .icon)
-        let size = CGFloat(store.doubleValue(for: node, prop: .fontSize, default: 13))
-        let weight = resolveFontWeight(store.intValue(for: node, prop: .fontWeight, default: ReactiveFontWeight.regular.rawValue))
-        let color = resolveForegroundColor(store.intValue(for: node, prop: .color, default: ReactiveColor.primary.rawValue))
+        let size = CGFloat(store.doubleValue(for: node, prop: .size, default: 13))
+        let weight = resolveFontWeight(store.intValue(for: node, prop: .weight, default: ReactiveFontWeight.regular.rawValue))
+        let color = (store.colorValue(for: node, prop: .color) ?? .system(.primary)).resolved
         Label(text, systemImage: symbol)
             .font(.system(size: size, weight: weight))
             .foregroundStyle(color)
@@ -568,7 +399,7 @@ private struct BadgeNodeView: View {
 
     var body: some View {
         let text = store.stringValue(for: node, prop: .text)
-        let color = resolveForegroundColor(store.intValue(for: node, prop: .color, default: ReactiveColor.accent.rawValue))
+        let color = (store.colorValue(for: node, prop: .color) ?? .system(.accent)).resolved
         Text(text)
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(color)
@@ -620,8 +451,8 @@ private struct ProgressNodeView: View {
         let indeterminate = store.boolValue(for: node, prop: .indeterminate, default: false)
         let fraction = max(0, min(1, store.doubleValue(for: node, prop: .fraction, default: 0)))
         let text = store.stringValue(for: node, prop: .text)
-        let style = ReactiveControlStyle(rawValue: store.intValue(for: node, prop: .controlStyle, default: ReactiveControlStyle.automatic.rawValue)) ?? .automatic
-        let ringColor = resolveForegroundColor(store.intValue(for: node, prop: .color, default: ReactiveColor.accent.rawValue))
+        let style = ReactiveControlStyle(rawValue: store.intValue(for: node, prop: .style, default: ReactiveControlStyle.automatic.rawValue)) ?? .automatic
+        let ringColor = (store.colorValue(for: node, prop: .color) ?? .system(.accent)).resolved
 
         if style == .ring {
             RingSpinnerView(indeterminate: indeterminate, fraction: fraction, color: ringColor)
@@ -662,33 +493,31 @@ private struct ButtonNodeView: View {
         let title = store.stringValue(for: node, prop: .text)
         let icon = store.stringValue(for: node, prop: .icon)
         let enabled = store.boolValue(for: node, prop: .enabled, default: true)
-        let color = ReactiveColor(rawValue: store.intValue(for: node, prop: .color, default: ReactiveColor.primary.rawValue)) ?? .primary
-        let style = ReactiveControlStyle(rawValue: store.intValue(for: node, prop: .controlStyle, default: ReactiveControlStyle.automatic.rawValue)) ?? .automatic
+        let color = store.colorValue(for: node, prop: .color) ?? .system(.primary)
+        let style = ReactiveControlStyle(rawValue: store.intValue(for: node, prop: .style, default: ReactiveControlStyle.automatic.rawValue)) ?? .automatic
         let spacing = CGFloat(store.doubleValue(for: node, prop: .spacing, default: 0))
         let actionId = node.actions[.click] ?? 0
-        let role: ButtonRole? = (color == .destructive) ? .destructive : nil
+        let role: ButtonRole? = (color == .system(.destructive)) ? .destructive : nil
 
         let button = Button(role: role) {
             store.dispatch(actionId)
         } label: {
             if !node.children.isEmpty {
                 HStack(alignment: .center, spacing: spacing) {
-                    ForEach(node.children, id: \.self) { childId in
-                        ReactiveNodeView(store: store, nodeId: childId)
-                    }
+                    ChildrenView(store: store, node: node)
                 }
                 .contentShape(Rectangle())
             } else if !icon.isEmpty && !title.isEmpty {
                 Label(title, systemImage: icon)
             } else if !icon.isEmpty {
                 Image(systemName: icon)
-                    .foregroundStyle(resolveForegroundColor(color.rawValue))
+                    .foregroundStyle(color.resolved)
             } else {
                 Text(title)
             }
         }
         .disabled(!enabled)
-        .tint(color == .accent ? .accentColor : nil)
+        .tint(color == .system(.accent) ? .accentColor : nil)
 
         applyButtonStyle(button, style: style)
     }
@@ -740,11 +569,7 @@ private struct TextFieldNodeView: View {
         let submitAction = node.actions[.submit] ?? 0
         let binding = Binding<String>(
             get: { store.stringValue(for: node, prop: .text) },
-            set: { newValue in
-                if let sigId = node.boundProps[.text] {
-                    store.setString(signalId: sigId, value: newValue)
-                }
-            }
+            set: { store.set(node, .text, .string($0)) }
         )
 
         TextField(placeholder, text: binding)
@@ -758,56 +583,6 @@ private struct TextFieldNodeView: View {
     }
 }
 
-private struct SecureFieldNodeView: View {
-    let store: ReactiveStore
-    let node: ReactiveNode
-
-    var body: some View {
-        let placeholder = store.stringValue(for: node, prop: .placeholder)
-        let enabled = store.boolValue(for: node, prop: .enabled, default: true)
-        let submitAction = node.actions[.submit] ?? 0
-        let binding = Binding<String>(
-            get: { store.stringValue(for: node, prop: .text) },
-            set: { newValue in
-                if let sigId = node.boundProps[.text] {
-                    store.setString(signalId: sigId, value: newValue)
-                }
-            }
-        )
-
-        SecureField(placeholder, text: binding)
-            .textFieldStyle(.roundedBorder)
-            .disabled(!enabled)
-            .onSubmit {
-                if submitAction != 0 {
-                    store.dispatch(submitAction)
-                }
-            }
-    }
-}
-
-private struct TextEditorNodeView: View {
-    let store: ReactiveStore
-    let node: ReactiveNode
-
-    var body: some View {
-        let enabled = store.boolValue(for: node, prop: .enabled, default: true)
-        let monospaced = store.boolValue(for: node, prop: .monospaced, default: false)
-        let binding = Binding<String>(
-            get: { store.stringValue(for: node, prop: .text) },
-            set: { newValue in
-                if let sigId = node.boundProps[.text] {
-                    store.setString(signalId: sigId, value: newValue)
-                }
-            }
-        )
-
-        TextEditor(text: binding)
-            .font(.system(size: 13, design: monospaced ? .monospaced : .default))
-            .disabled(!enabled)
-    }
-}
-
 private struct ToggleNodeView: View {
     let store: ReactiveStore
     let node: ReactiveNode
@@ -815,14 +590,10 @@ private struct ToggleNodeView: View {
     var body: some View {
         let label = store.stringValue(for: node, prop: .text)
         let enabled = store.boolValue(for: node, prop: .enabled, default: true)
-        let style = ReactiveControlStyle(rawValue: store.intValue(for: node, prop: .controlStyle, default: ReactiveControlStyle.automatic.rawValue)) ?? .automatic
+        let style = ReactiveControlStyle(rawValue: store.intValue(for: node, prop: .style, default: ReactiveControlStyle.automatic.rawValue)) ?? .automatic
         let binding = Binding<Bool>(
             get: { store.boolValue(for: node, prop: .checked) },
-            set: { newValue in
-                if let sigId = node.boundProps[.checked] {
-                    store.setBool(signalId: sigId, value: newValue)
-                }
-            }
+            set: { store.set(node, .checked, .bool($0)) }
         )
 
         let toggle = Toggle(label, isOn: binding).disabled(!enabled)
@@ -842,17 +613,13 @@ private struct SliderNodeView: View {
     let node: ReactiveNode
 
     var body: some View {
-        let minVal = store.doubleValue(for: node, prop: .minF64, default: 0)
-        let maxVal = max(minVal + 0.0001, store.doubleValue(for: node, prop: .maxF64, default: 1))
-        let step = store.doubleValue(for: node, prop: .stepF64, default: 0)
+        let minVal = store.doubleValue(for: node, prop: .min, default: 0)
+        let maxVal = max(minVal + 0.0001, store.doubleValue(for: node, prop: .max, default: 1))
+        let step = store.doubleValue(for: node, prop: .step, default: 0)
         let enabled = store.boolValue(for: node, prop: .enabled, default: true)
         let binding = Binding<Double>(
-            get: { store.doubleValue(for: node, prop: .valueF64, default: minVal) },
-            set: { newValue in
-                if let sigId = node.boundProps[.valueF64] {
-                    store.setDouble(signalId: sigId, value: newValue)
-                }
-            }
+            get: { store.doubleValue(for: node, prop: .value, default: minVal) },
+            set: { store.set(node, .value, .double($0)) }
         )
 
         if step > 0 {
@@ -869,19 +636,16 @@ private struct StepperNodeView: View {
 
     var body: some View {
         let label = store.stringValue(for: node, prop: .text)
-        let minVal = store.intValue(for: node, prop: .minI64, default: Int64.min / 2)
-        let maxVal = max(minVal, store.intValue(for: node, prop: .maxI64, default: Int64.max / 2))
+        let minVal = store.doubleValue(for: node, prop: .min, default: -.greatestFiniteMagnitude)
+        let maxVal = max(minVal, store.doubleValue(for: node, prop: .max, default: .greatestFiniteMagnitude))
+        let step = store.doubleValue(for: node, prop: .step, default: 1)
         let enabled = store.boolValue(for: node, prop: .enabled, default: true)
-        let binding = Binding<Int64>(
-            get: { store.intValue(for: node, prop: .valueI64, default: minVal) },
-            set: { newValue in
-                if let sigId = node.boundProps[.valueI64] {
-                    store.setInt(signalId: sigId, value: newValue)
-                }
-            }
+        let binding = Binding<Double>(
+            get: { store.doubleValue(for: node, prop: .value, default: minVal) },
+            set: { store.set(node, .value, .double($0)) }
         )
 
-        Stepper(label, value: binding, in: minVal...maxVal)
+        Stepper(label, value: binding, in: minVal...maxVal, step: step)
             .disabled(!enabled)
     }
 }
@@ -893,14 +657,10 @@ private struct PickerNodeView: View {
     var body: some View {
         let label = store.stringValue(for: node, prop: .text)
         let enabled = store.boolValue(for: node, prop: .enabled, default: true)
-        let style = ReactiveControlStyle(rawValue: store.intValue(for: node, prop: .controlStyle, default: ReactiveControlStyle.automatic.rawValue)) ?? .automatic
+        let style = ReactiveControlStyle(rawValue: store.intValue(for: node, prop: .style, default: ReactiveControlStyle.automatic.rawValue)) ?? .automatic
         let binding = Binding<Int64>(
-            get: { store.intValue(for: node, prop: .valueI64, default: 0) },
-            set: { newValue in
-                if let sigId = node.boundProps[.valueI64] {
-                    store.setInt(signalId: sigId, value: newValue)
-                }
-            }
+            get: { store.intValue(for: node, prop: .selection, default: 0) },
+            set: { store.set(node, .selection, .int64($0)) }
         )
 
         let picker = Picker(label, selection: binding) {
@@ -961,9 +721,9 @@ private struct MenuItemNodeView: View {
         let icon = store.stringValue(for: node, prop: .icon)
         let enabled = store.boolValue(for: node, prop: .enabled, default: true)
         let checked = store.boolValue(for: node, prop: .checked, default: false)
-        let color = ReactiveColor(rawValue: store.intValue(for: node, prop: .color, default: ReactiveColor.primary.rawValue)) ?? .primary
+        let color = store.colorValue(for: node, prop: .color) ?? .system(.primary)
         let actionId = node.actions[.click] ?? 0
-        let role: ButtonRole? = (color == .destructive) ? .destructive : nil
+        let role: ButtonRole? = (color == .system(.destructive)) ? .destructive : nil
         let effectiveIcon = checked ? "checkmark" : icon
 
         Button(role: role) {
@@ -996,7 +756,7 @@ private struct IfNodeView: View {
     }
 }
 
-private struct ForEachNodeView: View {
+private struct ChildrenView: View {
     let store: ReactiveStore
     let node: ReactiveNode
 
@@ -1008,8 +768,7 @@ private struct ForEachNodeView: View {
 }
 
 private func resolveDimension(_ raw: Double?) -> CGFloat? {
-    guard let raw else { return nil }
-    return raw < 0 ? .infinity : CGFloat(raw)
+    raw.map { CGFloat($0) }
 }
 
 private func resolveHorizontalAlignment(_ raw: Int64) -> HorizontalAlignment {
@@ -1053,63 +812,51 @@ private func resolveFontWeight(_ raw: Int64) -> Font.Weight {
     }
 }
 
-private func resolveForegroundColor(_ raw: Int64) -> Color {
-    switch ReactiveColor(rawValue: raw) ?? .primary {
-    case .secondary: return .secondary
-    case .accent: return .accentColor
-    case .destructive: return .red
-    case .success: return .green
-    case .warning: return .orange
-    case .onAccent: return .white
-    case .onContrast: return Color(white: 0.08)
-    case .privateAccent: return Color(red: 0.62, green: 0.42, blue: 0.92)
-    case .primary: return .primary
+extension ReactiveColor {
+    var isClear: Bool { light.alpha == 0 && dark.alpha == 0 }
+
+    /// A colour that is the same in both appearances and not blended maps onto
+    /// a SwiftUI colour; anything else is resolved by AppKit per appearance.
+    var resolved: Color {
+        if light == dark && light.mix == 0 {
+            let base = light.base.color
+            return light.alpha == 1 ? base : base.opacity(light.alpha)
+        }
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            let tone = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            let base = tone.base.nsColor
+            let blended = tone.mix == 0 ? base : base.blended(withFraction: tone.mix, of: tone.toward.nsColor) ?? base
+            return tone.alpha == 1 ? blended : blended.withAlphaComponent(blended.alphaComponent * tone.alpha)
+        })
     }
 }
 
-private func dynamicNSColor(_ build: @escaping (Bool) -> NSColor) -> Color {
-    Color(nsColor: NSColor(name: nil) { appearance in
-        let match = appearance.bestMatch(from: [.darkAqua, .aqua])
-        return build(match == .darkAqua)
-    })
-}
+extension ReactiveColor.Base {
+    var color: Color {
+        switch system {
+        case .custom: Color(red: Double(red) / 255, green: Double(green) / 255, blue: Double(blue) / 255)
+        case .primary: .primary
+        case .secondary: .secondary
+        case .accent: .accentColor
+        case .destructive: .red
+        case .success: .green
+        case .warning: .orange
+        case .window: Color(nsColor: .windowBackgroundColor)
+        case .control: Color(nsColor: .controlBackgroundColor)
+        }
+    }
 
-private func resolveSurface(_ surface: ReactiveSurface) -> Color {
-    switch surface {
-    case .none:
-        return .clear
-    case .window:
-        return Color(nsColor: .windowBackgroundColor)
-    case .card:
-        return Color(nsColor: .controlBackgroundColor)
-    case .subtle:
-        return Color.primary.opacity(0.05)
-    case .accent:
-        return Color.accentColor.opacity(0.12)
-    case .destructive:
-        return Color.red.opacity(0.12)
-    case .hover:
-        return Color.primary.opacity(0.08)
-    case .selection:
-        return Color.primary.opacity(0.12)
-    case .keycap:
-        return Color.primary.opacity(0.06)
-    case .glass:
-        return dynamicNSColor { dark in
-            NSColor.windowBackgroundColor.blended(withFraction: dark ? 0.22 : 0.18, of: .labelColor) ?? .windowBackgroundColor
+    var nsColor: NSColor {
+        switch system {
+        case .custom: NSColor(srgbRed: CGFloat(red) / 255, green: CGFloat(green) / 255, blue: CGFloat(blue) / 255, alpha: 1)
+        case .primary: .labelColor
+        case .secondary: .secondaryLabelColor
+        case .accent: .controlAccentColor
+        case .destructive: .systemRed
+        case .success: .systemGreen
+        case .warning: .systemOrange
+        case .window: .windowBackgroundColor
+        case .control: .controlBackgroundColor
         }
-    case .soft:
-        return dynamicNSColor { dark in
-            let neutral = NSColor(calibratedWhite: dark ? 0.76 : 0.88, alpha: 1)
-            return neutral.blended(withFraction: 0.06, of: .windowBackgroundColor) ?? neutral
-        }
-    case .contrast:
-        return Color(white: 0.96)
-    case .filled:
-        return Color(red: 0.12, green: 0.40, blue: 0.86)
-    case .privateSelected:
-        return Color(red: 0.34, green: 0.20, blue: 0.54).opacity(0.62)
-    case .privateInactive:
-        return Color(red: 0.34, green: 0.20, blue: 0.54).opacity(0.24)
     }
 }

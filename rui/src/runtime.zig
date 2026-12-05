@@ -1,129 +1,104 @@
-//! Glitch-free reactive runtime with typed signals, derived computations, scopes,
-//! batched transactions, and a binary command stream for native renderers.
+//! Glitch-free reactive runtime: typed signals, derived computations, owning
+//! scopes, batched transactions, and the command stream native renderers consume.
+//! Allocation failure panics, so nothing here returns an error.
 const std = @import("std");
 const protocol = @import("protocol.zig");
 
-pub const NodeId = protocol.NodeId;
-pub const SignalId = protocol.SignalId;
-pub const ActionId = protocol.ActionId;
-pub const NodeKind = protocol.NodeKind;
-pub const Prop = protocol.Prop;
-pub const Event = protocol.Event;
-pub const Value = protocol.Value;
-pub const ValueType = protocol.ValueType;
+const NodeId = protocol.NodeId;
+const SignalId = protocol.SignalId;
+const ActionId = protocol.ActionId;
+const Value = protocol.Value;
+const Bytes = protocol.Bytes;
 
-pub const Bytes = struct {
-    data: []const u8 = &.{},
-};
+pub fn oom() noreturn {
+    @panic("rui: out of memory");
+}
 
-const ComputationId = enum(u64) {
-    none = 0,
-    _,
-};
-
-const CompState = enum {
-    clean,
-    dirty,
-    evaluating,
-};
+const ComputationId = enum(u64) { none = 0, _ };
 
 const SignalRecord = struct {
     value: Value,
     version: u64 = 1,
-    owner_comp: ComputationId = .none,
+    owner: ComputationId = .none,
     subscribers: std.ArrayList(ComputationId) = .empty,
-    alive: bool = true,
 };
 
-const SourceDep = struct {
+const Source = struct {
     signal: SignalId,
     version: u64,
 };
 
 const ComputationRecord = struct {
-    output_signal: SignalId,
-    state: CompState = .clean,
+    output: SignalId,
+    state: enum { clean, dirty, evaluating } = .dirty,
     initialized: bool = false,
-    sources: std.ArrayList(SourceDep) = .empty,
+    sources: std.ArrayList(Source) = .empty,
     context: *anyopaque,
-    evaluate: *const fn (*anyopaque, *Runtime, std.mem.Allocator) std.mem.Allocator.Error!Value,
-    destroy: ?*const fn (*anyopaque, std.mem.Allocator) void = null,
-    alive: bool = true,
+    evaluate: *const fn (*anyopaque, std.mem.Allocator) Value,
 };
 
 const ActionRecord = struct {
     context: *anyopaque,
     invoke: *const fn (*anyopaque, []const u8) void,
-    destroy: ?*const fn (*anyopaque, std.mem.Allocator) void = null,
-    alive: bool = true,
 };
 
-const NodeRecord = struct {
-    kind: NodeKind,
-    parent: NodeId = .none,
-    alive: bool = true,
-};
-
-const UserCleanup = struct {
-    ptr: *anyopaque,
-    deinit_fn: *const fn (*anyopaque, std.mem.Allocator) void,
-};
-
-pub fn Binding(comptime T: type) type {
-    validateSignalType(T);
-    return struct {
-        pub const ValueT = T;
-        signal: SignalId,
-    };
-}
-
+/// Writable reactive value. A string or `Bytes` read stays valid until the next `set`.
 pub fn Signal(comptime T: type) type {
-    validateSignalType(T);
+    comptime checkValueType(T);
     return struct {
-        pub const ValueT = T;
         runtime: *Runtime,
         id: SignalId,
 
-        const Self = @This();
-
-        pub fn get(self: Self) T {
-            return unwrapValue(T, self.runtime.readSignal(self.id, true));
+        pub fn get(self: @This()) T {
+            return unwrap(T, self.runtime.read(self.id, true));
         }
 
-        pub fn peek(self: Self) T {
-            return unwrapValue(T, self.runtime.readSignal(self.id, false));
+        /// Reads without subscribing the computation that is running.
+        pub fn peek(self: @This()) T {
+            return unwrap(T, self.runtime.read(self.id, false));
         }
 
-        pub fn set(self: Self, value: T) std.mem.Allocator.Error!void {
-            try self.runtime.writeSignal(self.id, wrapValue(T, value));
-        }
-
-        pub fn bind(self: Self) Binding(T) {
-            return .{ .signal = self.id };
+        pub fn set(self: @This(), value: T) void {
+            self.runtime.write(self.id, wrap(T, value));
         }
     };
 }
 
+/// Read-only reactive value derived from other signals.
 pub fn Computed(comptime T: type) type {
-    validateSignalType(T);
+    comptime checkValueType(T);
     return struct {
-        pub const ValueT = T;
         runtime: *Runtime,
-        signal_id: SignalId,
-        comp_id: ComputationId,
+        id: SignalId,
 
-        const Self = @This();
+        pub fn get(self: @This()) T {
+            return unwrap(T, self.runtime.read(self.id, true));
+        }
+    };
+}
 
-        pub fn get(self: Self) T {
-            return unwrapValue(T, self.runtime.readSignal(self.signal_id, true));
+/// One signal per field of the plain struct `T`: set the whole state at once,
+/// bind single fields in a view.
+pub fn Record(comptime T: type) type {
+    const names = std.meta.fieldNames(T);
+    return struct {
+        runtime: *Runtime,
+        ids: [names.len]SignalId,
+
+        pub fn init(scope: *Scope, initial: T) @This() {
+            var self: @This() = .{ .runtime = scope.runtime, .ids = undefined };
+            inline for (names, 0..) |name, index| self.ids[index] = scope.signal(@FieldType(T, name), @field(initial, name)).id;
+            return self;
         }
 
-        pub fn peek(self: Self) T {
-            return unwrapValue(T, self.runtime.readSignal(self.signal_id, false));
+        pub fn field(self: @This(), comptime name: std.meta.FieldEnum(T)) Signal(@FieldType(T, @tagName(name))) {
+            return .{ .runtime = self.runtime, .id = self.ids[@backingInt(name)] };
         }
 
-        pub fn bind(self: Self) Binding(T) {
-            return .{ .signal = self.signal_id };
+        pub fn set(self: @This(), value: T) void {
+            self.runtime.beginBatch();
+            defer self.runtime.endBatch();
+            inline for (names, 0..) |name, index| self.runtime.write(self.ids[index], wrap(@FieldType(T, name), @field(value, name)));
         }
     };
 }
@@ -136,152 +111,145 @@ pub const Node = struct {
     id: NodeId,
 };
 
+/// Owner of signals, computations, actions, nodes and memory. Disposing a
+/// scope destroys what it owns, newest first, after its child scopes.
 pub const Scope = struct {
     runtime: *Runtime,
     parent: ?*Scope = null,
     children: std.ArrayList(*Scope) = .empty,
-    signals: std.ArrayList(SignalId) = .empty,
-    computations: std.ArrayList(ComputationId) = .empty,
-    actions: std.ArrayList(ActionId) = .empty,
-    nodes: std.ArrayList(NodeId) = .empty,
-    cleanups: std.ArrayList(UserCleanup) = .empty,
-    disposed: bool = false,
+    owned: std.ArrayList(Owned) = .empty,
 
-    pub fn child(self: *Scope) std.mem.Allocator.Error!*Scope {
-        std.debug.assert(!self.disposed);
-        const sub = try self.runtime.allocator.create(Scope);
+    const Owned = union(enum) {
+        signal: SignalId,
+        computation: ComputationId,
+        action: ActionId,
+        node: NodeId,
+        cleanup: struct {
+            ptr: *anyopaque,
+            call: *const fn (*anyopaque, std.mem.Allocator) void,
+        },
+    };
+
+    pub fn child(self: *Scope) *Scope {
+        const allocator = self.runtime.allocator;
+        const sub = allocator.create(Scope) catch oom();
         sub.* = .{ .runtime = self.runtime, .parent = self };
-        try self.children.append(self.runtime.allocator, sub);
+        self.children.append(allocator, sub) catch oom();
         return sub;
     }
 
+    /// Disposes a scope made by `child`.
     pub fn dispose(self: *Scope) void {
-        if (self.disposed) return;
-        self.disposed = true;
-        const alloc = self.runtime.allocator;
+        const siblings = &self.parent.?.children;
+        for (siblings.items, 0..) |sibling, index| {
+            if (sibling != self) continue;
+            _ = siblings.swapRemove(index);
+            break;
+        }
+        self.release();
+        self.runtime.allocator.destroy(self);
+    }
 
-        if (self.parent) |parent| {
-            if (!parent.disposed) {
-                for (parent.children.items, 0..) |entry, idx| {
-                    if (entry == self) {
-                        _ = parent.children.swapRemove(idx);
-                        break;
-                    }
-                }
+    fn release(self: *Scope) void {
+        const runtime = self.runtime;
+        const allocator = runtime.allocator;
+        for (self.children.items) |sub| {
+            sub.release();
+            allocator.destroy(sub);
+        }
+        self.children.deinit(allocator);
+        while (self.owned.pop()) |entry| switch (entry) {
+            .signal => |id| runtime.destroySignal(id),
+            .computation => |id| runtime.destroyComputation(id),
+            .action => |id| _ = runtime.actions.remove(id),
+            .node => |id| runtime.emit(.{ .destroy_node = id }),
+            .cleanup => |cleanup| cleanup.call(cleanup.ptr, allocator),
+        };
+        self.owned.deinit(allocator);
+    }
+
+    fn own(self: *Scope, entry: Owned) void {
+        self.owned.append(self.runtime.allocator, entry) catch oom();
+    }
+
+    /// Allocates a `T` that lives exactly as long as the scope.
+    pub fn create(self: *Scope, comptime T: type) *T {
+        const Thunk = struct {
+            fn destroy(raw: *anyopaque, allocator: std.mem.Allocator) void {
+                allocator.destroy(@as(*T, @ptrCast(@alignCast(raw))));
             }
-        }
-
-        // Dispose children bottom-up before tearing down parent-owned resources.
-        while (self.children.items.len > 0) {
-            const sub = self.children.pop().?;
-            sub.parent = null;
-            sub.dispose();
-            alloc.destroy(sub);
-        }
-        self.children.deinit(alloc);
-
-        for (self.cleanups.items) |c| c.deinit_fn(c.ptr, alloc);
-        self.cleanups.deinit(alloc);
-
-        for (self.computations.items) |id| self.runtime.destroyComputation(id);
-        self.computations.deinit(alloc);
-
-        for (self.actions.items) |id| self.runtime.destroyAction(id);
-        self.actions.deinit(alloc);
-
-        for (self.nodes.items) |id| self.runtime.destroyNode(id);
-        self.nodes.deinit(alloc);
-
-        for (self.signals.items) |id| self.runtime.destroySignal(id);
-        self.signals.deinit(alloc);
+        };
+        const ptr = self.runtime.allocator.create(T) catch oom();
+        self.own(.{ .cleanup = .{ .ptr = ptr, .call = Thunk.destroy } });
+        return ptr;
     }
 
-    pub fn onDispose(self: *Scope, ptr: *anyopaque, deinit_fn: *const fn (*anyopaque, std.mem.Allocator) void) std.mem.Allocator.Error!void {
-        try self.cleanups.append(self.runtime.allocator, .{ .ptr = ptr, .deinit_fn = deinit_fn });
+    pub fn onDispose(self: *Scope, context: anytype, comptime func: fn (@TypeOf(context)) void) void {
+        const Thunk = struct {
+            fn call(raw: *anyopaque, _: std.mem.Allocator) void {
+                func(@ptrCast(@alignCast(raw)));
+            }
+        };
+        self.own(.{ .cleanup = .{ .ptr = context, .call = Thunk.call } });
     }
 
-    pub fn signal(self: *Scope, comptime T: type, initial: T) std.mem.Allocator.Error!Signal(T) {
-        validateSignalType(T);
-        const id = try self.runtime.createSignal(wrapValue(T, initial));
-        try self.signals.append(self.runtime.allocator, id);
+    pub fn signal(self: *Scope, comptime T: type, initial: T) Signal(T) {
+        const id = self.runtime.createSignal(wrap(T, initial), .none);
+        self.own(.{ .signal = id });
         return .{ .runtime = self.runtime, .id = id };
     }
 
-    /// Creates a derived reactive value. `compute_fn` may have signature:
-    /// - `fn (Context) T`
-    /// - `fn (Context, std.mem.Allocator) T`
-    /// - `fn (Context, std.mem.Allocator) std.mem.Allocator.Error!T`
-    pub fn computed(self: *Scope, comptime T: type, context: anytype, comptime compute_fn: anytype) std.mem.Allocator.Error!Computed(T) {
-        validateSignalType(T);
-        const Ctx = @TypeOf(context);
-        const FnInfo = @typeInfo(@TypeOf(compute_fn)).@"fn";
+    /// `compute` is `fn (context) T` or `fn (context, arena) T`, and may return
+    /// `Allocator.Error!T`. A result allocated from `arena` is copied by the runtime.
+    pub fn computed(self: *Scope, comptime T: type, context: anytype, comptime compute: anytype) Computed(T) {
         const Box = struct {
-            ctx: Ctx,
+            context: @TypeOf(context),
 
-            fn eval(raw: *anyopaque, _: *Runtime, scratch: std.mem.Allocator) std.mem.Allocator.Error!Value {
+            fn evaluate(raw: *anyopaque, arena: std.mem.Allocator) Value {
                 const box: *@This() = @ptrCast(@alignCast(raw));
-                const out: T = switch (FnInfo.param_types.len) {
-                    1 => compute_fn(box.ctx),
-                    2 => blk: {
-                        const Ret = FnInfo.return_type.?;
-                        if (@typeInfo(Ret) == .error_union) {
-                            break :blk try compute_fn(box.ctx, scratch);
-                        }
-                        break :blk compute_fn(box.ctx, scratch);
-                    },
-                    else => @compileError("computed function must accept (context) or (context, allocator)"),
-                };
-                return wrapValue(T, out);
-            }
-
-            fn destroy(raw: *anyopaque, alloc: std.mem.Allocator) void {
-                alloc.destroy(@as(*@This(), @ptrCast(@alignCast(raw))));
+                const result = if (@typeInfo(@TypeOf(compute)).@"fn".param_types.len == 1) compute(box.context) else compute(box.context, arena);
+                if (@typeInfo(@TypeOf(result)) != .error_union) return wrap(T, result);
+                return wrap(T, result catch |err| switch (err) {
+                    error.OutOfMemory => oom(),
+                });
             }
         };
-
-        const box = try self.runtime.allocator.create(Box);
-        box.* = .{ .ctx = context };
-        errdefer self.runtime.allocator.destroy(box);
-
-        const pair = try self.runtime.createComputation(defaultValue(T), box, Box.eval, Box.destroy);
-        try self.signals.append(self.runtime.allocator, pair.signal_id);
-        try self.computations.append(self.runtime.allocator, pair.comp_id);
-        return .{ .runtime = self.runtime, .signal_id = pair.signal_id, .comp_id = pair.comp_id };
+        const runtime = self.runtime;
+        const box = self.create(Box);
+        box.* = .{ .context = context };
+        const computation: ComputationId = @fromBackingInt(runtime.nextId());
+        const output = runtime.createSignal(.{ .bool = false }, computation);
+        runtime.computations.put(runtime.allocator, computation, .{ .output = output, .context = box, .evaluate = Box.evaluate }) catch oom();
+        self.own(.{ .signal = output });
+        self.own(.{ .computation = computation });
+        runtime.evaluate(computation);
+        runtime.emit(.{ .create_signal = .{ .id = output, .value = runtime.signals.get(output).?.value } });
+        return .{ .runtime = runtime, .id = output };
     }
 
-    /// Registers a typed action callback. `callback` may accept `(Context)` or `(Context, []const u8)`.
-    pub fn action(self: *Scope, context: anytype, comptime callback: anytype) std.mem.Allocator.Error!Action {
-        const Ctx = @TypeOf(context);
-        const FnInfo = @typeInfo(@TypeOf(callback)).@"fn";
+    /// `callback` is `fn (context) void` or `fn (context, payload: []const u8) void`.
+    pub fn action(self: *Scope, context: anytype, comptime callback: anytype) Action {
         const Box = struct {
-            ctx: Ctx,
+            context: @TypeOf(context),
 
             fn invoke(raw: *anyopaque, payload: []const u8) void {
                 const box: *@This() = @ptrCast(@alignCast(raw));
-                switch (FnInfo.param_types.len) {
-                    1 => callback(box.ctx),
-                    2 => callback(box.ctx, payload),
-                    else => @compileError("action callback must accept (context) or (context, payload)"),
-                }
-            }
-
-            fn destroy(raw: *anyopaque, alloc: std.mem.Allocator) void {
-                alloc.destroy(@as(*@This(), @ptrCast(@alignCast(raw))));
+                if (@typeInfo(@TypeOf(callback)).@"fn".param_types.len == 1) callback(box.context) else callback(box.context, payload);
             }
         };
-
-        const box = try self.runtime.allocator.create(Box);
-        box.* = .{ .ctx = context };
-        errdefer self.runtime.allocator.destroy(box);
-
-        const id = try self.runtime.createAction(box, Box.invoke, Box.destroy);
-        try self.actions.append(self.runtime.allocator, id);
+        const runtime = self.runtime;
+        const box = self.create(Box);
+        box.* = .{ .context = context };
+        const id: ActionId = @fromBackingInt(runtime.nextId());
+        runtime.actions.put(runtime.allocator, id, .{ .context = box, .invoke = Box.invoke }) catch oom();
+        self.own(.{ .action = id });
         return .{ .id = id };
     }
 
-    pub fn createNode(self: *Scope, kind: NodeKind) std.mem.Allocator.Error!Node {
-        const id = try self.runtime.createNode(kind);
-        try self.nodes.append(self.runtime.allocator, id);
+    pub fn node(self: *Scope, kind: protocol.NodeKind) Node {
+        const id: NodeId = @fromBackingInt(self.runtime.nextId());
+        self.runtime.emit(.{ .create_node = .{ .id = id, .kind = kind } });
+        self.own(.{ .node = id });
         return .{ .id = id };
     }
 };
@@ -290,513 +258,284 @@ pub const Runtime = struct {
     allocator: std.mem.Allocator,
     encoder: protocol.Encoder,
     root_scope: Scope,
-    root_node: NodeId = .none,
-
-    next_signal_id: u64 = 1,
-    next_comp_id: u64 = 1,
-    next_action_id: u64 = 1,
-    next_node_id: u64 = 1,
-
+    /// Signals, computations, actions and nodes draw their ids from one counter.
+    next_id: u64 = 1,
     signals: std.AutoHashMapUnmanaged(SignalId, SignalRecord) = .empty,
     computations: std.AutoHashMapUnmanaged(ComputationId, ComputationRecord) = .empty,
     actions: std.AutoHashMapUnmanaged(ActionId, ActionRecord) = .empty,
-    nodes: std.AutoHashMapUnmanaged(NodeId, NodeRecord) = .empty,
-
-    tracking_stack: std.ArrayList(ComputationId) = .empty,
-    dirty_queue: std.ArrayList(ComputationId) = .empty,
+    tracking: std.ArrayList(ComputationId) = .empty,
+    dirty: std.ArrayList(ComputationId) = .empty,
     batch_depth: u32 = 0,
     dispatch_depth: u32 = 0,
-    flushing: bool = false,
-    pending_destroy: bool = false,
+    destroy_pending: bool = false,
+    on_commit: ?Commit = null,
 
-    user_cleanup: ?UserCleanup = null,
+    /// Called after a transaction leaves commands for the renderer to take.
+    const Commit = struct {
+        context: ?*anyopaque,
+        call: *const fn (?*anyopaque) callconv(.c) void,
+    };
 
-    pub fn create(allocator: std.mem.Allocator) std.mem.Allocator.Error!*Runtime {
-        const self = try allocator.create(Runtime);
+    pub fn create(allocator: std.mem.Allocator) *Runtime {
+        const self = allocator.create(Runtime) catch oom();
         self.* = .{
             .allocator = allocator,
-            .encoder = protocol.Encoder.init(allocator),
+            .encoder = .{ .allocator = allocator },
             .root_scope = .{ .runtime = self },
         };
         return self;
     }
 
+    /// Safe to call from an action: teardown then waits for the dispatch to return.
     pub fn destroy(self: *Runtime) void {
         if (self.dispatch_depth > 0) {
-            self.pending_destroy = true;
+            self.destroy_pending = true;
             return;
         }
-        self.destroyNow();
-    }
-
-    fn destroyNow(self: *Runtime) void {
-        const alloc = self.allocator;
-        self.root_scope.dispose();
-        if (self.user_cleanup) |cleanup| {
-            cleanup.deinit_fn(cleanup.ptr, alloc);
-            self.user_cleanup = null;
-        }
-        var sig_it = self.signals.valueIterator();
-        while (sig_it.next()) |sig| {
-            freeOwnedValue(alloc, sig.value);
-            sig.subscribers.deinit(alloc);
-        }
-        self.signals.deinit(alloc);
-
-        var comp_it = self.computations.valueIterator();
-        while (comp_it.next()) |comp| {
-            comp.sources.deinit(alloc);
-            if (comp.alive) {
-                if (comp.destroy) |d| d(comp.context, alloc);
-            }
-        }
-        self.computations.deinit(alloc);
-
-        var act_it = self.actions.valueIterator();
-        while (act_it.next()) |act| {
-            if (act.alive) {
-                if (act.destroy) |d| d(act.context, alloc);
-            }
-        }
-        self.actions.deinit(alloc);
-
-        self.nodes.deinit(alloc);
-        self.tracking_stack.deinit(alloc);
-        self.dirty_queue.deinit(alloc);
+        const allocator = self.allocator;
+        self.on_commit = null;
+        self.root_scope.release();
+        self.signals.deinit(allocator);
+        self.computations.deinit(allocator);
+        self.actions.deinit(allocator);
+        self.tracking.deinit(allocator);
+        self.dirty.deinit(allocator);
         self.encoder.deinit();
-        alloc.destroy(self);
+        allocator.destroy(self);
     }
 
     pub fn rootScope(self: *Runtime) *Scope {
         return &self.root_scope;
     }
 
-    pub fn attachOwner(self: *Runtime, ptr: *anyopaque, deinit_fn: *const fn (*anyopaque, std.mem.Allocator) void) void {
-        self.user_cleanup = .{ .ptr = ptr, .deinit_fn = deinit_fn };
+    pub fn setRoot(self: *Runtime, node: Node) void {
+        self.emit(.{ .set_root = node.id });
     }
 
-    pub fn setRoot(self: *Runtime, node: Node) std.mem.Allocator.Error!void {
-        self.root_node = node.id;
-        try self.encoder.writeSetRoot(node.id);
+    /// Scrolls the nearest `Scroll` around `node` until the node is on screen.
+    pub fn reveal(self: *Runtime, node: Node) void {
+        self.emit(.{ .reveal = node.id });
     }
 
-    pub fn root(self: *const Runtime) NodeId {
-        return self.root_node;
-    }
-
-    pub fn pendingUpdates(self: *const Runtime) []const u8 {
-        return self.encoder.bytes();
-    }
-
-    pub fn drainUpdates(self: *Runtime, out: []u8) usize {
-        const pending = self.encoder.bytes();
-        if (pending.len == 0) return 0;
-        if (out.len < pending.len) return 0;
-        @memcpy(out[0..pending.len], pending);
-        self.encoder.clear();
-        return pending.len;
-    }
-
-    pub fn clearPendingUpdates(self: *Runtime) void {
-        self.encoder.clear();
+    /// Commands the renderer has not applied yet; readable until the next write.
+    pub fn takeUpdates(self: *Runtime) []const u8 {
+        return self.encoder.take();
     }
 
     pub fn beginBatch(self: *Runtime) void {
         self.batch_depth += 1;
     }
 
-    pub fn endBatch(self: *Runtime) std.mem.Allocator.Error!void {
-        std.debug.assert(self.batch_depth > 0);
-        self.batch_depth -= 1;
-        if (self.batch_depth == 0) {
-            try self.flush();
+    pub fn endBatch(self: *Runtime) void {
+        if (self.batch_depth == 1) {
+            var index: usize = 0;
+            while (index < self.dirty.items.len) : (index += 1) self.evaluate(self.dirty.items[index]);
+            self.dirty.clearRetainingCapacity();
         }
+        self.batch_depth -= 1;
+        self.commit();
     }
 
-    pub fn batch(self: *Runtime, context: anytype, comptime func: anytype) std.mem.Allocator.Error!void {
-        self.beginBatch();
-        const Ret = @typeInfo(@TypeOf(func)).@"fn".return_type.?;
-        if (@typeInfo(Ret) == .error_union) {
-            func(context) catch |err| {
-                self.batch_depth -= 1;
-                return err;
-            };
-        } else {
-            func(context);
-        }
-        try self.endBatch();
+    pub fn emit(self: *Runtime, command: protocol.Command) void {
+        self.encoder.write(command);
+        self.commit();
+    }
+
+    fn commit(self: *Runtime) void {
+        if (self.batch_depth != 0 or self.encoder.pending().len == 0) return;
+        if (self.on_commit) |on_commit| on_commit.call(on_commit.context);
     }
 
     pub fn dispatch(self: *Runtime, id: ActionId, payload: []const u8) void {
-        if (self.pending_destroy) return;
-        const act = self.actions.get(id) orelse return;
-        if (!act.alive) return;
+        if (self.destroy_pending) return;
+        const record = self.actions.get(id) orelse return;
         self.dispatch_depth += 1;
         self.beginBatch();
-        act.invoke(act.context, payload);
+        record.invoke(record.context, payload);
         self.dispatch_depth -= 1;
-        if (self.pending_destroy) {
-            if (self.dispatch_depth == 0) self.destroyNow();
+        if (!self.destroy_pending) return self.endBatch();
+        if (self.dispatch_depth == 0) self.destroy();
+    }
+
+    /// A write from the renderer: ignored for computed signals and wrong value types.
+    pub fn setExternal(self: *Runtime, id: SignalId, value: Value) void {
+        const record = self.signals.get(id) orelse return;
+        if (record.owner != .none or std.meta.activeTag(record.value) != std.meta.activeTag(value)) return;
+        self.write(id, value);
+    }
+
+    fn nextId(self: *Runtime) u64 {
+        defer self.next_id += 1;
+        return self.next_id;
+    }
+
+    fn createSignal(self: *Runtime, initial: Value, owner: ComputationId) SignalId {
+        const id: SignalId = @fromBackingInt(self.nextId());
+        const value = clone(self.allocator, initial);
+        self.signals.put(self.allocator, id, .{ .value = value, .owner = owner }) catch oom();
+        if (owner == .none) self.emit(.{ .create_signal = .{ .id = id, .value = value } });
+        return id;
+    }
+
+    fn read(self: *Runtime, id: SignalId, track: bool) Value {
+        const owner = (self.signals.get(id) orelse @panic("rui: read of a destroyed signal")).owner;
+        if (owner != .none) self.evaluate(owner);
+        const record = self.signals.getPtr(id).?;
+        if (track and self.tracking.items.len > 0) {
+            const reader = self.tracking.items[self.tracking.items.len - 1];
+            if (self.computations.getPtr(reader)) |computation| subscribe: {
+                for (computation.sources.items) |source| {
+                    if (source.signal == id) break :subscribe;
+                }
+                computation.sources.append(self.allocator, .{ .signal = id, .version = record.version }) catch oom();
+                record.subscribers.append(self.allocator, reader) catch oom();
+            }
+        }
+        return record.value;
+    }
+
+    fn write(self: *Runtime, id: SignalId, value: Value) void {
+        const record = self.signals.getPtr(id) orelse return;
+        if (record.value.eql(value)) return;
+        const owned = clone(self.allocator, value);
+        free(self.allocator, record.value);
+        record.value = owned;
+        record.version += 1;
+        self.beginBatch();
+        self.emit(.{ .set_signal = .{ .id = id, .value = owned } });
+        self.markDirty(id);
+        self.endBatch();
+    }
+
+    fn markDirty(self: *Runtime, id: SignalId) void {
+        const record = self.signals.get(id) orelse return;
+        for (record.subscribers.items) |subscriber| {
+            const computation = self.computations.getPtr(subscriber) orelse continue;
+            if (computation.state == .dirty) continue;
+            computation.state = .dirty;
+            self.dirty.append(self.allocator, subscriber) catch oom();
+            self.markDirty(computation.output);
+        }
+    }
+
+    fn evaluate(self: *Runtime, id: ComputationId) void {
+        const before = self.computations.getPtr(id) orelse return;
+        switch (before.state) {
+            .clean => return,
+            .evaluating => @panic("rui: cycle in computed signals"),
+            .dirty => {},
+        }
+        if (before.initialized and !self.sourcesChanged(id)) {
+            self.computations.getPtr(id).?.state = .clean;
             return;
         }
-        self.endBatch() catch {};
+        // Dropping the old subscriptions keeps a conditional computation off the branch it left.
+        self.unsubscribe(id);
+        const running = self.computations.getPtr(id).?;
+        running.state = .evaluating;
+        const context = running.context;
+        const run = running.evaluate;
+
+        self.tracking.append(self.allocator, id) catch oom();
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const result = run(context, arena.allocator());
+        _ = self.tracking.pop();
+
+        const after = self.computations.getPtr(id) orelse return;
+        const first = !after.initialized;
+        after.initialized = true;
+        after.state = .clean;
+        const output = self.signals.getPtr(after.output) orelse return;
+        if (!first and output.value.eql(result)) return;
+        const owned = clone(self.allocator, result);
+        free(self.allocator, output.value);
+        output.value = owned;
+        if (first) return;
+        output.version += 1;
+        self.emit(.{ .set_signal = .{ .id = after.output, .value = owned } });
     }
 
-    pub fn setProp(self: *Runtime, node: NodeId, prop: Prop, value: Value) std.mem.Allocator.Error!void {
-        try self.encoder.writeSetProp(node, prop, value);
-    }
-
-    pub fn bindProp(self: *Runtime, node: NodeId, prop: Prop, signal: SignalId) std.mem.Allocator.Error!void {
-        try self.encoder.writeBindProp(node, prop, signal);
-    }
-
-    pub fn setAction(self: *Runtime, node: NodeId, event: Event, action: ActionId) std.mem.Allocator.Error!void {
-        try self.encoder.writeSetAction(node, event, action);
-    }
-
-    pub fn insertChild(self: *Runtime, parent: NodeId, child: NodeId, index: u32) std.mem.Allocator.Error!void {
-        if (self.nodes.getPtr(child)) |rec| rec.parent = parent;
-        try self.encoder.writeInsertChild(parent, child, index);
-    }
-
-    pub fn removeChild(self: *Runtime, parent: NodeId, child: NodeId) std.mem.Allocator.Error!void {
-        if (self.nodes.getPtr(child)) |rec| {
-            if (rec.parent == parent) rec.parent = .none;
+    fn sourcesChanged(self: *Runtime, id: ComputationId) bool {
+        var index: usize = 0;
+        while (self.computations.getPtr(id)) |computation| : (index += 1) {
+            if (index == computation.sources.items.len) return false;
+            const source = computation.sources.items[index];
+            const owner = (self.signals.get(source.signal) orelse return true).owner;
+            if (owner != .none) self.evaluate(owner);
+            if ((self.signals.get(source.signal) orelse return true).version != source.version) return true;
         }
-        try self.encoder.writeRemoveChild(parent, child);
+        return true;
     }
 
-    pub fn setIfBranches(self: *Runtime, node: NodeId, then_branch: NodeId, else_branch: NodeId) std.mem.Allocator.Error!void {
-        if (self.nodes.getPtr(then_branch)) |rec| rec.parent = node;
-        if (self.nodes.getPtr(else_branch)) |rec| rec.parent = node;
-        try self.encoder.writeSetIfBranches(node, then_branch, else_branch);
-    }
-
-    pub fn setSignalExternal(self: *Runtime, id: SignalId, value: Value) std.mem.Allocator.Error!void {
-        const sig = self.signals.get(id) orelse return;
-        if (!sig.alive or sig.owner_comp != .none) return;
-        if (std.meta.activeTag(sig.value) != std.meta.activeTag(value)) return;
-        try self.writeSignal(id, value);
-    }
-
-    pub fn releaseNode(self: *Runtime, id: NodeId) void {
-        self.destroyNode(id);
-    }
-
-    fn createSignal(self: *Runtime, initial: Value) std.mem.Allocator.Error!SignalId {
-        const id: SignalId = @enumFromInt(self.next_signal_id);
-        self.next_signal_id += 1;
-        const owned = try cloneValue(self.allocator, initial);
-        errdefer freeOwnedValue(self.allocator, owned);
-
-        try self.signals.put(self.allocator, id, .{ .value = owned });
-        try self.encoder.writeCreateSignal(id, owned);
-        return id;
-    }
-
-    fn createComputation(
-        self: *Runtime,
-        placeholder: Value,
-        context: *anyopaque,
-        evaluate: *const fn (*anyopaque, *Runtime, std.mem.Allocator) std.mem.Allocator.Error!Value,
-        destroy_fn: ?*const fn (*anyopaque, std.mem.Allocator) void,
-    ) std.mem.Allocator.Error!struct { signal_id: SignalId, comp_id: ComputationId } {
-        const sig_id: SignalId = @enumFromInt(self.next_signal_id);
-        self.next_signal_id += 1;
-        const comp_id: ComputationId = @enumFromInt(self.next_comp_id);
-        self.next_comp_id += 1;
-
-        const owned = try cloneValue(self.allocator, placeholder);
-        errdefer freeOwnedValue(self.allocator, owned);
-
-        try self.signals.put(self.allocator, sig_id, .{
-            .value = owned,
-            .owner_comp = comp_id,
-        });
-        try self.computations.put(self.allocator, comp_id, .{
-            .output_signal = sig_id,
-            .state = .dirty,
-            .context = context,
-            .evaluate = evaluate,
-            .destroy = destroy_fn,
-        });
-
-        try self.evaluateComputation(comp_id, false);
-        const initial_val = self.signals.get(sig_id).?.value;
-        try self.encoder.writeCreateSignal(sig_id, initial_val);
-        return .{ .signal_id = sig_id, .comp_id = comp_id };
-    }
-
-    fn createAction(
-        self: *Runtime,
-        context: *anyopaque,
-        invoke: *const fn (*anyopaque, []const u8) void,
-        destroy_fn: ?*const fn (*anyopaque, std.mem.Allocator) void,
-    ) std.mem.Allocator.Error!ActionId {
-        const id: ActionId = @enumFromInt(self.next_action_id);
-        self.next_action_id += 1;
-        try self.actions.put(self.allocator, id, .{
-            .context = context,
-            .invoke = invoke,
-            .destroy = destroy_fn,
-        });
-        return id;
-    }
-
-    fn createNode(self: *Runtime, kind: NodeKind) std.mem.Allocator.Error!NodeId {
-        const id: NodeId = @enumFromInt(self.next_node_id);
-        self.next_node_id += 1;
-        try self.nodes.put(self.allocator, id, .{ .kind = kind });
-        try self.encoder.writeCreateNode(id, kind);
-        return id;
-    }
-
-    fn readSignal(self: *Runtime, id: SignalId, track: bool) Value {
-        if (self.signals.get(id)) |sig| {
-            if (sig.owner_comp != .none) {
-                if (self.computations.get(sig.owner_comp)) |comp| {
-                    if (comp.alive and comp.state == .dirty) {
-                        self.evaluateComputation(sig.owner_comp, true) catch {};
-                    }
-                }
+    fn unsubscribe(self: *Runtime, id: ComputationId) void {
+        const computation = self.computations.getPtr(id) orelse return;
+        for (computation.sources.items) |source| {
+            const record = self.signals.getPtr(source.signal) orelse continue;
+            for (record.subscribers.items, 0..) |subscriber, index| {
+                if (subscriber != id) continue;
+                _ = record.subscribers.swapRemove(index);
+                break;
             }
         }
-        const sig = self.signals.getPtr(id) orelse @panic("Attempted to read destroyed signal");
-        if (track and self.tracking_stack.items.len > 0) {
-            const active = self.tracking_stack.items[self.tracking_stack.items.len - 1];
-            self.recordDependency(active, id, sig.version) catch {};
-        }
-        return sig.value;
-    }
-
-    fn recordDependency(self: *Runtime, comp_id: ComputationId, sig_id: SignalId, version: u64) std.mem.Allocator.Error!void {
-        const comp = self.computations.getPtr(comp_id) orelse return;
-        for (comp.sources.items) |dep| {
-            if (dep.signal == sig_id) return;
-        }
-        try comp.sources.append(self.allocator, .{ .signal = sig_id, .version = version });
-        if (self.signals.getPtr(sig_id)) |sig| {
-            for (sig.subscribers.items) |sub| {
-                if (sub == comp_id) return;
-            }
-            try sig.subscribers.append(self.allocator, comp_id);
-        }
-    }
-
-    fn writeSignal(self: *Runtime, id: SignalId, new_val: Value) std.mem.Allocator.Error!void {
-        const sig = self.signals.getPtr(id) orelse return;
-        if (!sig.alive) return;
-        if (sig.value.eql(new_val)) return;
-
-        const owned = try cloneValue(self.allocator, new_val);
-        freeOwnedValue(self.allocator, sig.value);
-        sig.value = owned;
-        sig.version += 1;
-        try self.encoder.writeSetSignal(id, owned);
-
-        try self.markDependentsDirty(id);
-        if (self.batch_depth == 0 and !self.flushing) {
-            try self.flush();
-        }
-    }
-
-    fn markDependentsDirty(self: *Runtime, sig_id: SignalId) std.mem.Allocator.Error!void {
-        const sig = self.signals.get(sig_id) orelse return;
-        for (sig.subscribers.items) |comp_id| {
-            const comp = self.computations.getPtr(comp_id) orelse continue;
-            if (!comp.alive or comp.state == .dirty) continue;
-            comp.state = .dirty;
-            try self.dirty_queue.append(self.allocator, comp_id);
-            try self.markDependentsDirty(comp.output_signal);
-        }
-    }
-
-    fn flush(self: *Runtime) std.mem.Allocator.Error!void {
-        if (self.flushing) return;
-        self.flushing = true;
-        defer self.flushing = false;
-
-        var i: usize = 0;
-        while (i < self.dirty_queue.items.len) : (i += 1) {
-            const comp_id = self.dirty_queue.items[i];
-            const comp = self.computations.get(comp_id) orelse continue;
-            if (!comp.alive or comp.state != .dirty) continue;
-            try self.evaluateComputation(comp_id, true);
-        }
-        self.dirty_queue.clearRetainingCapacity();
-    }
-
-    fn evaluateComputation(self: *Runtime, comp_id: ComputationId, emit_update: bool) std.mem.Allocator.Error!void {
-        const comp_init = self.computations.getPtr(comp_id) orelse return;
-        if (!comp_init.alive) return;
-        if (comp_init.state == .evaluating) @panic("Cycle detected in reactive computed graph");
-
-        // Skip re-execution if every recorded upstream dependency kept its exact version.
-        if (comp_init.initialized) {
-            var any_changed = false;
-            var idx: usize = 0;
-            while (idx < self.computations.get(comp_id).?.sources.items.len) : (idx += 1) {
-                const dep = self.computations.get(comp_id).?.sources.items[idx];
-                if (self.signals.get(dep.signal)) |src_sig| {
-                    if (src_sig.owner_comp != .none) {
-                        if (self.computations.get(src_sig.owner_comp)) |src_comp| {
-                            if (src_comp.alive and src_comp.state == .dirty) {
-                                try self.evaluateComputation(src_sig.owner_comp, emit_update);
-                            }
-                        }
-                    }
-                    if (self.signals.get(dep.signal)) |fresh| {
-                        if (!fresh.alive or fresh.version != dep.version) {
-                            any_changed = true;
-                        }
-                    }
-                } else {
-                    any_changed = true;
-                }
-            }
-            if (!any_changed) {
-                self.computations.getPtr(comp_id).?.state = .clean;
-                return;
-            }
-        }
-
-        // Detach stale subscriptions before re-evaluating so conditional branches stay minimal.
-        self.clearComputationSources(comp_id);
-
-        const comp = self.computations.getPtr(comp_id).?;
-        comp.state = .evaluating;
-        const eval_fn = comp.evaluate;
-        const ctx = comp.context;
-        const output_signal = comp.output_signal;
-
-        try self.tracking_stack.append(self.allocator, comp_id);
-        var scratch = std.heap.ArenaAllocator.init(self.allocator);
-        defer scratch.deinit();
-
-        const result = eval_fn(ctx, self, scratch.allocator()) catch |err| {
-            _ = self.tracking_stack.pop();
-            if (self.computations.getPtr(comp_id)) |c| c.state = .dirty;
-            return err;
-        };
-        _ = self.tracking_stack.pop();
-
-        const comp_after = self.computations.getPtr(comp_id).?;
-        const was_initialized = comp_after.initialized;
-        comp_after.initialized = true;
-        comp_after.state = .clean;
-
-        const out_sig = self.signals.getPtr(output_signal).?;
-        if (!was_initialized or !out_sig.value.eql(result)) {
-            const owned = try cloneValue(self.allocator, result);
-            freeOwnedValue(self.allocator, out_sig.value);
-            out_sig.value = owned;
-            if (was_initialized) {
-                out_sig.version += 1;
-                if (emit_update) {
-                    try self.encoder.writeSetSignal(output_signal, owned);
-                }
-            }
-        }
-    }
-
-    fn clearComputationSources(self: *Runtime, comp_id: ComputationId) void {
-        const comp = self.computations.getPtr(comp_id) orelse return;
-        for (comp.sources.items) |dep| {
-            if (self.signals.getPtr(dep.signal)) |sig| {
-                var i: usize = 0;
-                while (i < sig.subscribers.items.len) {
-                    if (sig.subscribers.items[i] == comp_id) {
-                        _ = sig.subscribers.swapRemove(i);
-                    } else {
-                        i += 1;
-                    }
-                }
-            }
-        }
-        comp.sources.clearRetainingCapacity();
-    }
-
-    fn destroyComputation(self: *Runtime, id: ComputationId) void {
-        self.clearComputationSources(id);
-        const comp = self.computations.getPtr(id) orelse return;
-        if (!comp.alive) return;
-        comp.alive = false;
-        if (comp.destroy) |d| d(comp.context, self.allocator);
-    }
-
-    fn destroyAction(self: *Runtime, id: ActionId) void {
-        const act = self.actions.getPtr(id) orelse return;
-        if (!act.alive) return;
-        act.alive = false;
-        if (act.destroy) |d| d(act.context, self.allocator);
+        computation.sources.clearRetainingCapacity();
     }
 
     fn destroySignal(self: *Runtime, id: SignalId) void {
-        const sig = self.signals.getPtr(id) orelse return;
-        if (!sig.alive) return;
-        sig.alive = false;
-        self.encoder.writeDestroySignal(id) catch {};
+        var entry = self.signals.fetchRemove(id) orelse return;
+        free(self.allocator, entry.value.value);
+        entry.value.subscribers.deinit(self.allocator);
+        self.emit(.{ .destroy_signal = id });
     }
 
-    fn destroyNode(self: *Runtime, id: NodeId) void {
-        const node = self.nodes.getPtr(id) orelse return;
-        if (!node.alive) return;
-        node.alive = false;
-        if (self.root_node == id) self.root_node = .none;
-        self.encoder.writeDestroyNode(id) catch {};
+    fn destroyComputation(self: *Runtime, id: ComputationId) void {
+        self.unsubscribe(id);
+        var entry = self.computations.fetchRemove(id) orelse return;
+        entry.value.sources.deinit(self.allocator);
     }
 };
 
-fn validateSignalType(comptime T: type) void {
-    if (T != bool and T != i64 and T != f64 and T != []const u8 and T != Bytes) {
-        @compileError("Signal/Computed type must be bool, i64, f64, []const u8, or Bytes; got " ++ @typeName(T));
-    }
+fn checkValueType(comptime T: type) void {
+    if (T == bool or T == i64 or T == f64 or T == []const u8 or T == Bytes or T == protocol.Color) return;
+    if (@typeInfo(T) == .@"enum" and @typeInfo(T).@"enum".tag_type == i64) return;
+    @compileError("a signal holds bool, i64, f64, []const u8, Bytes, Color or an enum(i64); got " ++ @typeName(T));
 }
 
-fn defaultValue(comptime T: type) Value {
+pub fn wrap(comptime T: type, value: T) Value {
     return switch (T) {
-        bool => .{ .bool = false },
-        i64 => .{ .i64 = 0 },
-        f64 => .{ .f64 = 0 },
-        []const u8 => .{ .string = "" },
-        Bytes => .{ .bytes = &.{} },
-        else => unreachable,
+        bool => .{ .bool = value },
+        i64 => .{ .i64 = value },
+        f64 => .{ .f64 = value },
+        []const u8 => .{ .string = value },
+        Bytes => .{ .bytes = value.data },
+        protocol.Color => .{ .color = value },
+        else => .{ .i64 = @backingInt(value) },
     };
 }
 
-pub fn wrapValue(comptime T: type, v: T) Value {
+fn unwrap(comptime T: type, value: Value) T {
     return switch (T) {
-        bool => .{ .bool = v },
-        i64 => .{ .i64 = v },
-        f64 => .{ .f64 = v },
-        []const u8 => .{ .string = v },
-        Bytes => .{ .bytes = v.data },
-        else => @compileError("Unsupported value type: " ++ @typeName(T)),
+        bool => value.bool,
+        i64 => value.i64,
+        f64 => value.f64,
+        []const u8 => value.string,
+        Bytes => .{ .data = value.bytes },
+        protocol.Color => value.color,
+        else => @fromBackingInt(value.i64),
     };
 }
 
-fn unwrapValue(comptime T: type, v: Value) T {
-    return switch (T) {
-        bool => v.bool,
-        i64 => v.i64,
-        f64 => v.f64,
-        []const u8 => v.string,
-        Bytes => .{ .data = v.bytes },
-        else => unreachable,
-    };
-}
-
-fn cloneValue(allocator: std.mem.Allocator, value: Value) std.mem.Allocator.Error!Value {
+fn clone(allocator: std.mem.Allocator, value: Value) Value {
     return switch (value) {
-        .string => |s| .{ .string = try allocator.dupe(u8, s) },
-        .bytes => |b| .{ .bytes = try allocator.dupe(u8, b) },
+        .string => |text| .{ .string = allocator.dupe(u8, text) catch oom() },
+        .bytes => |data| .{ .bytes = allocator.dupe(u8, data) catch oom() },
         else => value,
     };
 }
 
-fn freeOwnedValue(allocator: std.mem.Allocator, value: Value) void {
+fn free(allocator: std.mem.Allocator, value: Value) void {
     switch (value) {
-        .string, .bytes => |s| allocator.free(s),
+        .string, .bytes => |data| allocator.free(data),
         else => {},
     }
 }

@@ -182,11 +182,11 @@ test "AppKit window palette and live WebKit tab identity" {
     const editor = send(w.input, "currentEditor", Id, .{});
     try std.testing.expect(editor != null);
     const host_view = w.palette_ui.?.view();
-    const node_count = w.palette_ui.?.runtime().nodes.count();
+    const node_count = w.palette_ui.?.host.runtime.next_id;
     ui.native.textField(w.input).setText("no-such-result");
     try w.search();
     try std.testing.expect(w.input == palette_input and w.palette_ui.?.view() == host_view);
-    try std.testing.expectEqual(node_count, w.palette_ui.?.runtime().nodes.count());
+    try std.testing.expectEqual(node_count, w.palette_ui.?.host.runtime.next_id);
     try std.testing.expect(send(w.input, "currentEditor", Id, .{}) == editor);
     try std.testing.expectEqualStrings("Search Web", w.palette_ui.?.primaryTitle());
     ui.native.textField(w.input).selectAll();
@@ -318,7 +318,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try w.presentPalette(false);
     // Keyboard selection changes the action and URL-only hints in place.
     const modal_host_view = w.palette_ui.?.view();
-    const modal_node_count = w.palette_ui.?.runtime().nodes.count();
+    const modal_node_count = w.palette_ui.?.host.runtime.next_id;
     try std.testing.expectEqualStrings("Switch to Tab", w.palette_ui.?.primaryTitle());
     try std.testing.expect(!w.palette_ui.?.hasAddress());
     for (w.results.items) |result| {
@@ -327,7 +327,7 @@ test "AppKit window palette and live WebKit tab identity" {
         try std.testing.expectEqual(result.address != null, w.palette_ui.?.hasAddress());
         try std.testing.expect(broder_test_key(w.native, "\u{f701}", 0, 125));
         try std.testing.expectEqual(modal_host_view, w.palette_ui.?.view());
-        try std.testing.expectEqual(modal_node_count, w.palette_ui.?.runtime().nodes.count());
+        try std.testing.expectEqual(modal_node_count, w.palette_ui.?.host.runtime.next_id);
     }
     try std.testing.expectEqual(@as(usize, 0), w.selection);
     w.palette_ui.?.resetScroll();
@@ -638,7 +638,7 @@ fn testPaletteGutter(w: *Window) !void {
     try std.testing.expectEqual(surface_bounds.size.width, host_frame.size.width);
     try std.testing.expectEqual(surface_bounds.size.height - 68, host_frame.size.height);
     try std.testing.expect(@import("palette.zig").gutter_width >= 18);
-    try std.testing.expectEqual(w.results.items.len, palette_ui.count());
+    try std.testing.expectEqual(w.results.items.len, palette_ui.count);
 }
 
 fn testNativeNewTabs() !void {
@@ -2649,7 +2649,7 @@ fn permissionReplied(context: ?*anyopaque, decision: isize) callconv(.c) void {
 }
 fn triggerPermissionButton(w: *Window, title: []const u8) !void {
     if (w.dialog_ui) |*dialog_ui| {
-        if (dialog_ui.trigger(title)) return;
+        if (dialog_ui.click(title)) return;
     }
     return error.PermissionButtonMissing;
 }
@@ -3967,13 +3967,13 @@ fn testDownloadProgressEvents() !void {
         try std.testing.expect(w.downloads_page == page);
         try std.testing.expectEqualStrings(o.text(downloadBytes(try w.store.db.scalar("SELECT received_bytes FROM downloads WHERE id=?", &.{value(id)}), try w.store.db.scalar("SELECT total_bytes FROM downloads WHERE id=?", &.{value(id)}))), updated.label);
         const manager = w.downloadManager().?;
-        try std.testing.expect(page.triggerAction(.cancel, o.text(id)));
+        try std.testing.expect(page.host.click("Cancel"));
         const cancel_deadline = model.now() + 8;
         while (!eqText(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)}), "cancelled") and model.now() < cancel_deadline) pump();
         try std.testing.expectEqualStrings("cancelled", o.text(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)})));
         // Retry from the source so the fixture need not implement HTTP ranges.
         try w.store.db.execute("UPDATE downloads SET resume_data=NULL WHERE id=?", &.{value(id)});
-        try std.testing.expect(page.triggerAction(.retry, o.text(id)));
+        try std.testing.expect(page.host.click("Retry"));
         const retry_deadline = model.now() + 8;
         const previous_bytes = try w.store.db.scalar("SELECT received_bytes FROM downloads WHERE id=?", &.{value(id)});
         while (try w.store.db.scalar("SELECT received_bytes FROM downloads WHERE id=?", &.{value(id)}) == previous_bytes and model.now() < retry_deadline) pump();
@@ -3982,7 +3982,7 @@ fn testDownloadProgressEvents() !void {
         const final_deadline = model.now() + 8;
         while (!eqText(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)}), "cancelled") and model.now() < final_deadline) pump();
         try std.testing.expectEqualStrings("cancelled", o.text(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)})));
-        try std.testing.expect(page.triggerAction(.clear_finished, ""));
+        try std.testing.expect(page.host.click("Clear Finished"));
         try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM downloads", &.{}));
         try std.testing.expect(w.downloads_page == page);
     }
@@ -4001,7 +4001,7 @@ test "rui downloads page and notice dialog work live in Broder" {
     w.showNotice(w.selected().?, "Notice Title", "Notice body");
     try std.testing.expect(w.dialog != null and w.dialog.?.kind == .notice);
     try std.testing.expect(w.dialog_ui != null);
-    try std.testing.expect(w.dialog_ui.?.trigger("OK"));
+    try std.testing.expect(w.dialog_ui.?.click("OK"));
     try std.testing.expect(w.dialog == null);
     try std.testing.expect(w.dialog_ui == null);
 }

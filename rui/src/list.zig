@@ -1,226 +1,147 @@
-//! Keyed reactive collection with stable per-item scopes and incremental ForEach updates.
+//! Keyed reactive collection. Every row is a `Record` in its own scope, so a
+//! row's signals, actions and nodes appear on insert and are destroyed on removal.
 const std = @import("std");
+const protocol = @import("protocol.zig");
 const rt = @import("runtime.zig");
 
-pub fn List(comptime Item: type) type {
+pub fn List(comptime T: type) type {
     return struct {
-        pub const Entry = struct {
-            key: u64,
-            value: Item,
-        };
-
-        const RenderedItem = struct {
-            key: u64,
-            scope: *rt.Scope,
-            node: rt.NodeId,
-        };
-
-        const Observer = struct {
-            list: ?*Self,
-            parent_scope: *rt.Scope,
-            container: rt.NodeId,
-            rendered: std.ArrayList(RenderedItem) = .empty,
-            context: *anyopaque,
-            render_fn: *const fn (*anyopaque, *rt.Scope, u64, *Item) std.mem.Allocator.Error!rt.Node,
-            destroy_ctx: ?*const fn (*anyopaque, std.mem.Allocator) void = null,
-
-            fn renderAt(self: *Observer, index: usize, entry: *Entry) std.mem.Allocator.Error!void {
-                const item_scope = try self.parent_scope.child();
-                errdefer {
-                    item_scope.dispose();
-                    self.parent_scope.runtime.allocator.destroy(item_scope);
-                }
-                const item_node = try self.render_fn(self.context, item_scope, entry.key, &entry.value);
-                try self.rendered.insert(self.parent_scope.runtime.allocator, index, .{
-                    .key = entry.key,
-                    .scope = item_scope,
-                    .node = item_node.id,
-                });
-                try self.parent_scope.runtime.insertChild(self.container, item_node.id, @intCast(index));
-            }
-
-            fn removeAt(self: *Observer, index: usize) void {
-                const removed = self.rendered.orderedRemove(index);
-                self.parent_scope.runtime.removeChild(self.container, removed.node) catch {};
-                removed.scope.dispose();
-                self.parent_scope.runtime.allocator.destroy(removed.scope);
-            }
-
-            fn clearAll(self: *Observer) void {
-                while (self.rendered.items.len > 0) {
-                    self.removeAt(self.rendered.items.len - 1);
-                }
-            }
-
-            fn disposeFromScope(raw: *anyopaque, alloc: std.mem.Allocator) void {
-                const self: *Observer = @ptrCast(@alignCast(raw));
-                if (self.list) |list| {
-                    for (list.observers.items, 0..) |obs, idx| {
-                        if (obs == self) {
-                            _ = list.observers.swapRemove(idx);
-                            break;
-                        }
-                    }
-                }
-                // Child scopes are disposed by parent_scope.dispose(); only free our tracking list.
-                self.rendered.deinit(alloc);
-                if (self.destroy_ctx) |d| d(self.context, alloc);
-                alloc.destroy(self);
-            }
-        };
+        state: *State,
 
         const Self = @This();
 
-        runtime: *rt.Runtime,
-        entries: std.ArrayList(Entry) = .empty,
-        observers: std.ArrayList(*Observer) = .empty,
-        count_signal: rt.Signal(i64),
-        version_signal: rt.Signal(i64),
-        next_key: u64 = 1,
-
-        pub fn init(scope: *rt.Scope) std.mem.Allocator.Error!Self {
-            return .{
-                .runtime = scope.runtime,
-                .count_signal = try scope.signal(i64, 0),
-                .version_signal = try scope.signal(i64, 0),
-            };
-        }
-
-        pub fn deinit(self: *Self) void {
-            for (self.observers.items) |obs| obs.list = null;
-            self.entries.deinit(self.runtime.allocator);
-            self.observers.deinit(self.runtime.allocator);
-        }
-
-        pub fn len(self: *const Self) usize {
-            _ = self.count_signal.get();
-            return self.entries.items.len;
-        }
-
-        pub fn count(self: *const Self) i64 {
-            return self.count_signal.get();
-        }
-
-        pub fn countSignal(self: *const Self) rt.Signal(i64) {
-            return self.count_signal;
-        }
-
-        pub fn items(self: *const Self) []const Entry {
-            _ = self.version_signal.get();
-            return self.entries.items;
-        }
-
-        pub fn itemsMut(self: *Self) []Entry {
-            return self.entries.items;
-        }
-
-        pub fn findByKey(self: *Self, key: u64) ?*Item {
-            for (self.entries.items) |*entry| {
-                if (entry.key == key) return &entry.value;
-            }
-            return null;
-        }
-
-        pub fn append(self: *Self, item: Item) std.mem.Allocator.Error!u64 {
-            return self.insert(self.entries.items.len, item);
-        }
-
-        pub fn insert(self: *Self, index: usize, item: Item) std.mem.Allocator.Error!u64 {
-            const key = self.next_key;
-            self.next_key += 1;
-            try self.entries.insert(self.runtime.allocator, index, .{ .key = key, .value = item });
-
-            self.runtime.beginBatch();
-            errdefer self.runtime.endBatch() catch {};
-
-            const entry_ptr = &self.entries.items[index];
-            for (self.observers.items) |obs| {
-                try obs.renderAt(index, entry_ptr);
-            }
-            try self.bumpSignals();
-            try self.runtime.endBatch();
-            return key;
-        }
-
-        pub fn removeAt(self: *Self, index: usize) ?Item {
-            if (index >= self.entries.items.len) return null;
-            const removed = self.entries.orderedRemove(index);
-
-            self.runtime.beginBatch();
-            for (self.observers.items) |obs| {
-                obs.removeAt(index);
-            }
-            self.bumpSignals() catch {};
-            self.runtime.endBatch() catch {};
-            return removed.value;
-        }
-
-        pub fn removeByKey(self: *Self, key: u64) ?Item {
-            for (self.entries.items, 0..) |entry, idx| {
-                if (entry.key == key) return self.removeAt(idx);
-            }
-            return null;
-        }
-
-        pub fn clear(self: *Self) void {
-            if (self.entries.items.len == 0) return;
-            self.runtime.beginBatch();
-            for (self.observers.items) |obs| {
-                obs.clearAll();
-            }
-            self.entries.clearRetainingCapacity();
-            self.bumpSignals() catch {};
-            self.runtime.endBatch() catch {};
-        }
-
-        pub fn attachForEach(
-            self: *Self,
+        const Row = struct {
+            key: u64,
             scope: *rt.Scope,
-            context: anytype,
-            comptime render_fn: anytype,
-        ) std.mem.Allocator.Error!rt.Node {
-            const Ctx = @TypeOf(context);
-            const Box = struct {
-                ctx: Ctx,
+            record: rt.Record(T),
+            node: protocol.NodeId = .none,
+        };
 
-                fn render(raw: *anyopaque, item_scope: *rt.Scope, key: u64, item: *Item) std.mem.Allocator.Error!rt.Node {
-                    const box: *@This() = @ptrCast(@alignCast(raw));
-                    return render_fn(box.ctx, item_scope, key, item);
-                }
+        const View = struct {
+            container: protocol.NodeId,
+            context: *anyopaque,
+            render: *const fn (*anyopaque, *rt.Scope, u64, rt.Record(T)) rt.Node,
+        };
 
-                fn destroy(raw: *anyopaque, alloc: std.mem.Allocator) void {
-                    alloc.destroy(@as(*@This(), @ptrCast(@alignCast(raw))));
-                }
-            };
+        const State = struct {
+            scope: *rt.Scope,
+            rows: std.ArrayList(Row) = .empty,
+            count: rt.Signal(i64),
+            next_key: u64 = 1,
+            view: ?View = null,
 
-            const container = try scope.createNode(.for_each);
-            const box = try self.runtime.allocator.create(Box);
-            box.* = .{ .ctx = context };
-            errdefer self.runtime.allocator.destroy(box);
-
-            const obs = try self.runtime.allocator.create(Observer);
-            obs.* = .{
-                .list = self,
-                .parent_scope = scope,
-                .container = container.id,
-                .context = box,
-                .render_fn = Box.render,
-                .destroy_ctx = Box.destroy,
-            };
-            errdefer self.runtime.allocator.destroy(obs);
-
-            try self.observers.append(self.runtime.allocator, obs);
-            try scope.onDispose(obs, Observer.disposeFromScope);
-
-            for (self.entries.items, 0..) |*entry, idx| {
-                try obs.renderAt(idx, entry);
+            fn deinit(self: *State) void {
+                self.rows.deinit(self.scope.runtime.allocator);
             }
-            return container;
+
+            fn mount(self: *State, row: *Row, index: usize) void {
+                const view = self.view orelse return;
+                row.node = view.render(view.context, row.scope, row.key, row.record).id;
+                self.scope.runtime.emit(.{ .insert_child = .{ .parent = view.container, .child = row.node, .index = @intCast(index) } });
+            }
+        };
+
+        /// The list lives as long as `scope`.
+        pub fn init(scope: *rt.Scope) Self {
+            const state = scope.create(State);
+            state.* = .{ .scope = scope, .count = scope.signal(i64, 0) };
+            scope.onDispose(state, State.deinit);
+            return .{ .state = state };
         }
 
-        fn bumpSignals(self: *Self) std.mem.Allocator.Error!void {
-            try self.count_signal.set(@intCast(self.entries.items.len));
-            try self.version_signal.set(self.version_signal.peek() + 1);
+        /// A computation that reads the count re-runs when rows are added or removed.
+        pub fn count(self: Self) usize {
+            return @intCast(self.state.count.get());
+        }
+
+        pub fn at(self: Self, index: usize) rt.Record(T) {
+            return self.state.rows.items[index].record;
+        }
+
+        pub fn append(self: Self, value: T) u64 {
+            return self.insert(self.state.rows.items.len, value);
+        }
+
+        /// Returns the new row's key, which stays the same wherever the row moves.
+        pub fn insert(self: Self, index: usize, value: T) u64 {
+            const state = self.state;
+            const runtime = state.scope.runtime;
+            runtime.beginBatch();
+            defer runtime.endBatch();
+            const scope = state.scope.child();
+            var row: Row = .{ .key = state.next_key, .scope = scope, .record = .init(scope, value) };
+            state.next_key += 1;
+            state.mount(&row, index);
+            state.rows.insert(runtime.allocator, index, row) catch rt.oom();
+            state.count.set(@intCast(state.rows.items.len));
+            return row.key;
+        }
+
+        pub fn remove(self: Self, key: u64) void {
+            for (self.state.rows.items, 0..) |row, index| {
+                if (row.key == key) return self.removeAt(index);
+            }
+        }
+
+        pub fn removeAt(self: Self, index: usize) void {
+            const state = self.state;
+            const runtime = state.scope.runtime;
+            runtime.beginBatch();
+            defer runtime.endBatch();
+            const row = state.rows.orderedRemove(index);
+            if (state.view) |view| runtime.emit(.{ .remove_child = .{ .parent = view.container, .child = row.node } });
+            row.scope.dispose();
+            state.count.set(@intCast(state.rows.items.len));
+        }
+
+        /// Makes the list equal to `items`, in order. A row whose `key` field
+        /// matches an item keeps its identity and only has its changed fields set.
+        pub fn reconcile(self: Self, items: []const T, comptime key: std.meta.FieldEnum(T)) void {
+            const state = self.state;
+            const runtime = state.scope.runtime;
+            const Key = @FieldType(T, @tagName(key));
+            runtime.beginBatch();
+            defer runtime.endBatch();
+            for (items, 0..) |item, index| {
+                const wanted = rt.wrap(Key, @field(item, @tagName(key)));
+                const from = for (state.rows.items[index..], index..) |row, candidate| {
+                    if (rt.wrap(Key, row.record.field(key).peek()).eql(wanted)) break candidate;
+                } else {
+                    _ = self.insert(index, item);
+                    continue;
+                };
+                if (from != index) {
+                    const row = state.rows.orderedRemove(from);
+                    state.rows.insertAssumeCapacity(index, row);
+                    if (state.view) |view| {
+                        runtime.emit(.{ .remove_child = .{ .parent = view.container, .child = row.node } });
+                        runtime.emit(.{ .insert_child = .{ .parent = view.container, .child = row.node, .index = @intCast(index) } });
+                    }
+                }
+                state.rows.items[index].record.set(item);
+            }
+            while (state.rows.items.len > items.len) self.removeAt(state.rows.items.len - 1);
+        }
+
+        /// Backs `ForEach`: renders every row, now and as rows arrive, under one
+        /// `for_each` node. `render` is `fn (context, row_scope, key, record) Node`.
+        pub fn attach(self: Self, scope: *rt.Scope, context: anytype, comptime render: anytype) rt.Node {
+            const Box = struct {
+                context: @TypeOf(context),
+
+                fn call(raw: *anyopaque, row_scope: *rt.Scope, key: u64, record: rt.Record(T)) rt.Node {
+                    const box: *@This() = @ptrCast(@alignCast(raw));
+                    return render(box.context, row_scope, key, record);
+                }
+            };
+            const state = self.state;
+            std.debug.assert(state.view == null);
+            const box = scope.create(Box);
+            box.* = .{ .context = context };
+            const container = scope.node(.for_each);
+            state.view = .{ .container = container.id, .context = box, .render = Box.call };
+            for (state.rows.items, 0..) |*row, index| state.mount(row, index);
+            return container;
         }
     };
 }

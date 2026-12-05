@@ -6,7 +6,7 @@ final class RuiHostingView: NSHostingView<ReactiveRootView> {
     let store: ReactiveStore
 
     init(runtime: OpaquePointer) {
-        let store = ReactiveStore(runtime: runtime, ownsRuntime: false)
+        let store = ReactiveStore(runtime: runtime)
         self.store = store
         super.init(rootView: ReactiveRootView(store: store))
         self.sizingOptions = []
@@ -21,33 +21,26 @@ final class RuiHostingView: NSHostingView<ReactiveRootView> {
     required init(rootView: ReactiveRootView) {
         fatalError("init(rootView:) is not supported")
     }
-
-    func sync() {
-        store.drainUpdates()
-    }
-
-    func detach() {
-        store.detach()
-    }
 }
 
+/// Returns a retained NSView that renders `runtime`. The caller keeps owning the runtime.
 @_cdecl("rui_swift_host_create")
 @MainActor
 public func rui_swift_host_create(_ runtime: OpaquePointer) -> UnsafeMutableRawPointer {
-    let view = RuiHostingView(runtime: runtime)
-    return Unmanaged.passRetained(view).toOpaque()
+    Unmanaged.passRetained(RuiHostingView(runtime: runtime)).toOpaque()
 }
 
-@_cdecl("rui_swift_host_sync")
-@MainActor
-public func rui_swift_host_sync(_ host: UnsafeMutableRawPointer) {
-    let view = Unmanaged<RuiHostingView>.fromOpaque(host).takeUnretainedValue()
-    view.sync()
-}
-
+/// Must be called before the runtime is destroyed.
 @_cdecl("rui_swift_host_detach")
 @MainActor
 public func rui_swift_host_detach(_ host: UnsafeMutableRawPointer) {
-    let view = Unmanaged<RuiHostingView>.fromOpaque(host).takeUnretainedValue()
-    view.detach()
+    Unmanaged<RuiHostingView>.fromOpaque(host).takeUnretainedValue().store.detach()
+}
+
+/// For tests: clicks the control labelled with the given UTF-8 text.
+@_cdecl("rui_swift_host_click")
+@MainActor
+public func rui_swift_host_click(_ host: UnsafeMutableRawPointer, _ label: UnsafePointer<UInt8>, _ len: Int) -> Bool {
+    let text = String(decoding: UnsafeBufferPointer(start: label, count: len), as: UTF8.self)
+    return Unmanaged<RuiHostingView>.fromOpaque(host).takeUnretainedValue().store.click(text)
 }

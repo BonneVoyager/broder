@@ -1,16 +1,11 @@
-//! Test-only graph fixture exercising all rui view primitives and bindings for SwiftUI backend tests.
+//! Test-only graph that exercises every rui primitive and binding for renderer tests.
 const std = @import("std");
 const ui = @import("root.zig");
-const c_abi = @import("c_abi.zig");
-
-comptime {
-    _ = c_abi;
-}
+const protocol = ui.protocol;
 
 const Item = struct {
-    title: []u8,
-    initial_done: bool,
-    done: ?ui.Signal(bool) = null,
+    title: []const u8,
+    done: bool,
 };
 
 const RemoveCtx = struct {
@@ -18,201 +13,142 @@ const RemoveCtx = struct {
     key: u64,
 };
 
-const TestFixture = struct {
-    allocator: std.mem.Allocator,
+const RevealCtx = struct {
     runtime: *ui.Runtime,
+    node: ui.Node,
+};
 
+const TestFixture = struct {
     name: ui.Signal([]const u8),
-    secret: ui.Signal([]const u8),
-    notes: ui.Signal([]const u8),
     active: ui.Signal(bool),
     count: ui.Signal(i64),
+    quantity: ui.Signal(f64),
     scale: ui.Signal(f64),
     mode: ui.Signal(i64),
     draft: ui.Signal([]const u8),
     favicon: ui.Signal(ui.Bytes),
     tab_hovered: ui.Signal(bool),
-    scroll_target: ui.Signal(i64),
     items: ui.List(Item),
 
-    greeting: ui.Computed([]const u8),
-    count_label: ui.Computed([]const u8),
-    parity_label: ui.Computed([]const u8),
-    can_decrement: ui.Computed(bool),
-    scale_label: ui.Computed([]const u8),
-    progress_fraction: ui.Computed(f64),
-    mode_label: ui.Computed([]const u8),
-    can_add: ui.Computed(bool),
-    summary: ui.Computed([]const u8),
-
-    fn create(allocator: std.mem.Allocator) !*ui.Runtime {
-        const runtime = try ui.Runtime.create(allocator);
-        errdefer runtime.destroy();
-
-        const fixture = try allocator.create(TestFixture);
-        errdefer allocator.destroy(fixture);
-
+    fn create(allocator: std.mem.Allocator) *ui.Runtime {
+        const runtime = ui.Runtime.create(allocator);
         const scope = runtime.rootScope();
+        const fixture = scope.create(TestFixture);
         fixture.* = .{
-            .allocator = allocator,
-            .runtime = runtime,
-            .name = try scope.signal([]const u8, "Guest"),
-            .secret = try scope.signal([]const u8, ""),
-            .notes = try scope.signal([]const u8, "notes"),
-            .active = try scope.signal(bool, false),
-            .count = try scope.signal(i64, 0),
-            .scale = try scope.signal(f64, 1.0),
-            .mode = try scope.signal(i64, 0),
-            .draft = try scope.signal([]const u8, ""),
-            .favicon = try scope.signal(ui.Bytes, .{}),
-            .tab_hovered = try scope.signal(bool, false),
-            .scroll_target = try scope.signal(i64, 0),
-            .items = try ui.List(Item).init(scope),
-            .greeting = undefined,
-            .count_label = undefined,
-            .parity_label = undefined,
-            .can_decrement = undefined,
-            .scale_label = undefined,
-            .progress_fraction = undefined,
-            .mode_label = undefined,
-            .can_add = undefined,
-            .summary = undefined,
+            .name = scope.signal([]const u8, "Guest"),
+            .active = scope.signal(bool, false),
+            .count = scope.signal(i64, 0),
+            .quantity = scope.signal(f64, 1),
+            .scale = scope.signal(f64, 1.0),
+            .mode = scope.signal(i64, 0),
+            .draft = scope.signal([]const u8, ""),
+            .favicon = scope.signal(ui.Bytes, .{}),
+            .tab_hovered = scope.signal(bool, false),
+            .items = .init(scope),
         };
-        runtime.attachOwner(fixture, TestFixture.deinitOwner);
-
-        fixture.greeting = try scope.computed([]const u8, fixture, computeGreeting);
-        fixture.count_label = try scope.computed([]const u8, fixture, computeCountLabel);
-        fixture.parity_label = try scope.computed([]const u8, fixture, computeParityLabel);
-        fixture.can_decrement = try scope.computed(bool, fixture, computeCanDecrement);
-        fixture.scale_label = try scope.computed([]const u8, fixture, computeScaleLabel);
-        fixture.progress_fraction = try scope.computed(f64, fixture, computeProgressFraction);
-        fixture.mode_label = try scope.computed([]const u8, fixture, computeModeLabel);
-        fixture.can_add = try scope.computed(bool, fixture, computeCanAdd);
-        fixture.summary = try scope.computed([]const u8, fixture, computeSummary);
-
-        const root = try fixture.buildView(scope);
-        try runtime.setRoot(root);
-
-        try fixture.appendItem("first", true);
-        try fixture.appendItem("second", false);
-        try fixture.appendItem("third", false);
-
+        runtime.setRoot(fixture.buildView(scope));
+        for ([_]Item{ .{ .title = "first", .done = true }, .{ .title = "second", .done = false }, .{ .title = "third", .done = false } }) |item| {
+            _ = fixture.items.append(item);
+        }
         return runtime;
     }
 
-    fn deinitOwner(raw: *anyopaque, allocator: std.mem.Allocator) void {
-        const self: *TestFixture = @ptrCast(@alignCast(raw));
-        for (self.items.itemsMut()) |entry| {
-            self.allocator.free(entry.value.title);
-        }
-        self.items.deinit();
-        allocator.destroy(self);
-    }
+    fn buildView(self: *TestFixture, scope: *ui.Scope) ui.Node {
+        const activate_action = scope.action(self, activate);
+        const inc_action = scope.action(self, increment);
+        const add_action = scope.action(self, addDraft);
 
-    fn buildView(self: *TestFixture, scope: *ui.Scope) std.mem.Allocator.Error!ui.Node {
-        const activate_action = try scope.action(self, activate);
-        const deactivate_action = try scope.action(self, deactivate);
-        const inc_action = try scope.action(self, increment);
-        const dec_action = try scope.action(self, decrement);
-        const add_action = try scope.action(self, addDraft);
+        const summary = ui.Column(scope, .{ .spacing = 8, .padding = 12, .background = .control, .corner_radius = 8 }, .{
+            ui.Text(scope, .{ .text = scope.computed([]const u8, self, computeSummary) }),
+            ui.Progress(scope, .{ .fraction = scope.computed(f64, self, computeProgressFraction) }),
+            ui.Row(scope, .{ .spacing = 8 }, .{
+                ui.TextField(scope, .{ .text = self.draft, .placeholder = "New item", .on_submit = add_action }),
+                ui.Button(scope, .{ .text = "Add", .enabled = scope.computed(bool, self, computeCanAdd), .on_click = add_action }, .{}),
+            }),
+            ui.ForEach(scope, self.items, self, renderItem),
+        });
 
-        return try ui.Scroll(scope, .{ .axis = .vertical, .scroll_to = self.scroll_target.bind() }, .{
-            try ui.Column(scope, .{ .spacing = 12, .padding = 16 }, .{
-                try ui.Card(scope, .{ .spacing = 8, .padding = 12, .anchor_id = 1 }, .{
-                    try ui.Label(scope, .{ .text = "fixture", .icon = "sparkles" }),
-                    try ui.ContextMenu(scope, .{}, try ui.ButtonContent(scope, .{
+        return ui.Scroll(scope, .{ .axis = .vertical }, .{
+            ui.Column(scope, .{ .spacing = 12, .padding = 16 }, .{
+                ui.Column(scope, .{ .spacing = 8, .padding = 12 }, .{
+                    ui.Stack(scope, .{ .alignment = .leading }, .{
+                        ui.Label(scope, .{ .text = "fixture", .icon = "sparkles" }),
+                    }),
+                    ui.ContextMenu(scope, .{}, ui.Button(scope, .{
                         .style = .plain,
                         .spacing = 6,
                         .padding_h = 8,
                         .padding_v = 4,
-                        .background = .glass,
+                        .background = ui.Color.adaptive(ui.Color.window.mix(.primary, 0.18), ui.Color.window.mix(.primary, 0.22)),
+                        .border_color = ui.Color.hex(0x1F66DB).opacity(0.5),
                         .corner_radius = 12,
-                        .hovered = self.tab_hovered.bind(),
+                        .hovered = self.tab_hovered,
                         .on_click = inc_action,
                     }, .{
-                        try ui.Image(scope, .{ .bytes = self.favicon.bind(), .fallback_icon = "globe", .size = 16, .clip_circle = true }),
-                        try ui.Progress(scope, .{ .indeterminate = true, .style = .ring, .width = 16, .height = 16 }),
-                        try ui.Text(scope, .{ .text = self.greeting.bind() }),
+                        ui.Image(scope, .{ .bytes = self.favicon, .icon = "globe", .size = 16, .clip_circle = true }),
+                        ui.Progress(scope, .{ .indeterminate = true, .style = .ring, .width = 16, .height = 16 }),
+                        ui.Text(scope, .{ .text = scope.computed([]const u8, self, computeGreeting) }),
                     }), .{
-                        try ui.MenuItem(scope, .{ .text = "Increment", .icon = "plus", .on_click = inc_action }),
+                        ui.MenuItem(scope, .{ .text = "Increment", .icon = "plus", .on_click = inc_action }),
                     }),
-                    try ui.Divider(scope),
-                    try ui.If(scope, self.active.bind(), .{
-                        .then = try ui.Row(scope, .{ .spacing = 8 }, .{
-                            try ui.Icon(scope, .{ .name = "checkmark.circle" }),
-                            try ui.Button(scope, .{ .text = "Deactivate", .on_click = deactivate_action }),
+                    ui.Divider(scope),
+                    ui.If(scope, self.active, .{
+                        .then = ui.Row(scope, .{ .spacing = 8 }, .{
+                            ui.Icon(scope, .{ .icon = "checkmark.circle" }),
+                            ui.Button(scope, .{ .text = "Deactivate", .on_click = scope.action(self, deactivate) }, .{}),
                         }),
-                        .otherwise = try ui.Column(scope, .{ .spacing = 8 }, .{
-                            try ui.TextField(scope, .{
-                                .text = self.name.bind(),
-                                .placeholder = "Name",
-                                .on_submit = activate_action,
-                            }),
-                            try ui.SecureField(scope, .{
-                                .text = self.secret.bind(),
-                                .placeholder = "Secret",
-                            }),
-                            try ui.Button(scope, .{ .text = "Activate", .on_click = activate_action }),
+                        .otherwise = ui.Column(scope, .{ .spacing = 8 }, .{
+                            ui.TextField(scope, .{ .text = self.name, .placeholder = "Name", .on_submit = activate_action }),
+                            ui.Button(scope, .{ .text = "Activate", .on_click = activate_action }, .{}),
                         }),
                     }),
                 }),
-                try ui.Section(scope, .{ .title = "Controls", .expanded = true }, .{
-                    try ui.Row(scope, .{ .spacing = 8 }, .{
-                        try ui.Button(scope, .{ .text = "-", .enabled = self.can_decrement.bind(), .on_click = dec_action }),
-                        try ui.Text(scope, .{ .text = self.count_label.bind() }),
-                        try ui.Badge(scope, .{ .text = self.parity_label.bind() }),
-                        try ui.Button(scope, .{ .text = "+", .on_click = inc_action }),
-                        try ui.Stepper(scope, .{ .text = "Count", .value = self.count.bind(), .min = 0, .max = 100 }),
+                ui.Column(scope, .{ .spacing = 8 }, .{
+                    ui.Text(scope, .{ .text = "Controls", .weight = .semibold, .color = .secondary }),
+                    ui.Row(scope, .{ .spacing = 8 }, .{
+                        ui.Button(scope, .{ .text = "-", .enabled = scope.computed(bool, self, computeCanDecrement), .on_click = scope.action(self, decrement) }, .{}),
+                        ui.Text(scope, .{ .text = scope.computed([]const u8, self, computeCountLabel) }),
+                        ui.Badge(scope, .{ .text = scope.computed([]const u8, self, computeParityLabel) }),
+                        ui.Button(scope, .{ .text = "+", .on_click = inc_action }, .{}),
+                        ui.Stepper(scope, .{ .text = "Quantity", .value = self.quantity, .min = 0, .max = 100 }),
                     }),
-                    try ui.Grid(scope, .{ .columns = 2, .spacing = 8 }, .{
-                        try ui.Text(scope, .{ .text = self.scale_label.bind() }),
-                        try ui.Slider(scope, .{ .value = self.scale.bind(), .min = 0.5, .max = 2.0, .step = 0.25 }),
-                        try ui.Badge(scope, .{ .text = self.mode_label.bind() }),
-                        try ui.Picker(scope, .{ .text = "Mode", .selection = self.mode.bind() }, .{
-                            try ui.PickerOption(scope, .{ .text = "Alpha", .tag = 0 }),
-                            try ui.PickerOption(scope, .{ .text = "Beta", .tag = 1 }),
+                    ui.Row(scope, .{ .spacing = 8 }, .{
+                        ui.Text(scope, .{ .text = scope.computed([]const u8, self, computeScaleLabel) }),
+                        ui.Slider(scope, .{ .value = self.scale, .min = 0.5, .max = 2.0, .step = 0.25 }),
+                        ui.Badge(scope, .{ .text = scope.computed([]const u8, self, computeModeLabel) }),
+                        ui.Picker(scope, .{ .text = "Mode", .selection = self.mode }, .{
+                            ui.PickerOption(scope, .{ .text = "Alpha", .tag = 0 }),
+                            ui.PickerOption(scope, .{ .text = "Beta", .tag = 1 }),
                         }),
                     }),
-                    try ui.TextEditor(scope, .{ .text = self.notes.bind(), .height = 48 }),
-                    try ui.Link(scope, .{ .text = "Link", .url = "https://example.test" }),
+                    ui.Link(scope, .{ .text = "Link", .url = "https://example.test" }),
+                    ui.Button(scope, .{ .text = "Reveal Summary", .on_click = scope.action(RevealCtx{ .runtime = scope.runtime, .node = summary }, revealNode) }, .{}),
                 }),
-                try ui.Card(scope, .{ .spacing = 8, .padding = 12, .anchor_id = 2 }, .{
-                    try ui.Text(scope, .{ .text = self.summary.bind() }),
-                    try ui.Progress(scope, .{ .fraction = self.progress_fraction.bind() }),
-                    try ui.Row(scope, .{ .spacing = 8 }, .{
-                        try ui.TextField(scope, .{ .text = self.draft.bind(), .placeholder = "New item", .on_submit = add_action }),
-                        try ui.Button(scope, .{ .text = "Add", .enabled = self.can_add.bind(), .on_click = add_action }),
-                    }),
-                    try ui.ForEach(scope, &self.items, self, renderItem),
-                }),
+                summary,
             }),
         });
     }
 
-    fn renderItem(self: *TestFixture, item_scope: *ui.Scope, key: u64, item: *Item) std.mem.Allocator.Error!ui.Node {
-        const done = try item_scope.signal(bool, item.initial_done);
-        item.done = done;
-        const remove_action = try item_scope.action(RemoveCtx{ .fixture = self, .key = key }, removeItem);
-        return try ui.Row(item_scope, .{ .spacing = 8 }, .{
-            try ui.Toggle(item_scope, .{ .text = item.title, .checked = done.bind() }),
-            try ui.Spacer(item_scope),
-            try ui.Button(item_scope, .{ .text = "Remove", .on_click = remove_action }),
+    fn renderItem(self: *TestFixture, scope: *ui.Scope, key: u64, item: ui.Record(Item)) ui.Node {
+        return ui.Row(scope, .{ .spacing = 8 }, .{
+            ui.Toggle(scope, .{ .text = item.field(.title), .checked = item.field(.done) }),
+            ui.Spacer(scope),
+            ui.Button(scope, .{ .text = "Remove", .on_click = scope.action(RemoveCtx{ .fixture = self, .key = key }, removeItem) }, .{}),
         });
     }
 
-    fn appendItem(self: *TestFixture, title: []const u8, done: bool) std.mem.Allocator.Error!void {
-        const owned = try self.allocator.dupe(u8, title);
-        errdefer self.allocator.free(owned);
-        _ = try self.items.append(.{ .title = owned, .initial_done = done });
+    fn doneCount(self: *TestFixture) usize {
+        var done: usize = 0;
+        for (0..self.items.count()) |index| done += @intFromBool(self.items.at(index).field(.done).get());
+        return done;
     }
 
-    fn computeGreeting(self: *TestFixture, alloc: std.mem.Allocator) std.mem.Allocator.Error![]const u8 {
-        if (self.active.get()) return std.fmt.allocPrint(alloc, "Active: {s}", .{self.name.get()});
-        return std.fmt.allocPrint(alloc, "Idle: {s}", .{self.name.get()});
+    fn computeGreeting(self: *TestFixture, arena: std.mem.Allocator) ![]const u8 {
+        return std.fmt.allocPrint(arena, "{s}: {s}", .{ if (self.active.get()) "Active" else "Idle", self.name.get() });
     }
 
-    fn computeCountLabel(self: *TestFixture, alloc: std.mem.Allocator) std.mem.Allocator.Error![]const u8 {
-        return std.fmt.allocPrint(alloc, "{d}", .{self.count.get()});
+    fn computeCountLabel(self: *TestFixture, arena: std.mem.Allocator) ![]const u8 {
+        return std.fmt.allocPrint(arena, "{d}", .{self.count.get()});
     }
 
     fn computeParityLabel(self: *TestFixture) []const u8 {
@@ -223,21 +159,14 @@ const TestFixture = struct {
         return self.count.get() > 0;
     }
 
-    fn computeScaleLabel(self: *TestFixture, alloc: std.mem.Allocator) std.mem.Allocator.Error![]const u8 {
-        const pct: i64 = @intFromFloat(@round(self.scale.get() * 100.0));
-        return std.fmt.allocPrint(alloc, "{d}%", .{pct});
+    fn computeScaleLabel(self: *TestFixture, arena: std.mem.Allocator) ![]const u8 {
+        return std.fmt.allocPrint(arena, "{d}%", .{@as(i64, @intFromFloat(@round(self.scale.get() * 100.0)))});
     }
 
     fn computeProgressFraction(self: *TestFixture) f64 {
         const total = self.items.count();
-        if (total == 0) return 0.0;
-        var done_count: usize = 0;
-        for (self.items.entries.items) |entry| {
-            if (entry.value.done) |sig| if (sig.get()) {
-                done_count += 1;
-            };
-        }
-        return @as(f64, @floatFromInt(done_count)) / @as(f64, @floatFromInt(total));
+        if (total == 0) return 0;
+        return @as(f64, @floatFromInt(self.doneCount())) / @as(f64, @floatFromInt(total));
     }
 
     fn computeModeLabel(self: *TestFixture) []const u8 {
@@ -252,48 +181,60 @@ const TestFixture = struct {
         return std.mem.trim(u8, self.draft.get(), " \t\r\n").len > 0;
     }
 
-    fn computeSummary(self: *TestFixture, alloc: std.mem.Allocator) std.mem.Allocator.Error![]const u8 {
-        const total = self.items.count();
-        var done_count: usize = 0;
-        for (self.items.entries.items) |entry| {
-            if (entry.value.done) |sig| if (sig.get()) {
-                done_count += 1;
-            };
-        }
-        return std.fmt.allocPrint(alloc, "{d}/{d}", .{ done_count, total });
+    fn computeSummary(self: *TestFixture, arena: std.mem.Allocator) ![]const u8 {
+        return std.fmt.allocPrint(arena, "{d}/{d}", .{ self.doneCount(), self.items.count() });
     }
 
     fn activate(self: *TestFixture) void {
-        self.active.set(true) catch {};
+        self.active.set(true);
     }
 
     fn deactivate(self: *TestFixture) void {
-        self.active.set(false) catch {};
+        self.active.set(false);
     }
 
     fn increment(self: *TestFixture) void {
-        self.count.set(self.count.get() + 1) catch {};
+        self.count.set(self.count.get() + 1);
     }
 
     fn decrement(self: *TestFixture) void {
-        const cur = self.count.get();
-        if (cur > 0) self.count.set(cur - 1) catch {};
+        if (self.count.get() > 0) self.count.set(self.count.get() - 1);
     }
 
     fn addDraft(self: *TestFixture) void {
-        const trimmed = std.mem.trim(u8, self.draft.get(), " \t\r\n");
-        if (trimmed.len == 0) return;
-        self.appendItem(trimmed, false) catch return;
-        self.draft.set("") catch {};
+        const title = std.mem.trim(u8, self.draft.get(), " \t\r\n");
+        if (title.len == 0) return;
+        _ = self.items.append(.{ .title = title, .done = false });
+        self.draft.set("");
     }
 
     fn removeItem(ctx: RemoveCtx) void {
-        if (ctx.fixture.items.removeByKey(ctx.key)) |removed| {
-            ctx.fixture.allocator.free(removed.title);
-        }
+        ctx.fixture.items.remove(ctx.key);
+    }
+
+    fn revealNode(ctx: RevealCtx) void {
+        ctx.runtime.reveal(ctx.node);
     }
 };
 
-pub export fn rui_test_fixture_create() callconv(.c) ?*ui.Runtime {
-    return TestFixture.create(std.heap.c_allocator) catch null;
+/// Every protocol enum as `Name: tag=value ...` lines, so a renderer's test can
+/// prove its own copy of the enums matches.
+const schema = blk: {
+    @setEvalBranchQuota(100_000);
+    var text: []const u8 = "";
+    for (.{ protocol.Op, protocol.ValueType, protocol.NodeKind, protocol.Prop, protocol.Event, protocol.Alignment, protocol.FontWeight, protocol.Axis, protocol.ControlStyle, protocol.SystemColor }) |E| {
+        text = text ++ @typeName(E)[std.mem.findScalarLast(u8, @typeName(E), '.').? + 1 ..] ++ ":";
+        for (std.meta.fieldNames(E)) |name| text = text ++ std.fmt.comptimePrint(" {s}={d}", .{ name, @backingInt(@field(E, name)) });
+        text = text ++ "\n";
+    }
+    break :blk text;
+};
+
+export fn rui_test_fixture_create() callconv(.c) *ui.Runtime {
+    return TestFixture.create(std.heap.c_allocator);
+}
+
+export fn rui_test_schema(len: *usize) callconv(.c) [*]const u8 {
+    len.* = schema.len;
+    return schema.ptr;
 }

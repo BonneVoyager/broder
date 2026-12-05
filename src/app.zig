@@ -45,6 +45,7 @@ const navigation = @import("navigation.zig");
 const menus = @import("menus.zig");
 const downloads_page = @import("downloads_page.zig");
 const rui_dialogs = @import("rui_dialogs.zig");
+const rui_host = @import("rui_host.zig");
 pub var blocker: ?adblock.Blocker = null;
 pub var download_manager: ?downloads.Manager = null;
 pub var extension_manager: Id = null;
@@ -341,7 +342,7 @@ pub const Window = struct {
     content: Id,
     native_page: Id = null,
     downloads_page: ?*downloads_page.DownloadsPage = null,
-    dialog_ui: ?rui_dialogs.DialogView = null,
+    dialog_ui: ?rui_host.Host = null,
     store: model.Store,
     tabs: std.ArrayList(*Tab) = .empty,
     overlay: Id = null,
@@ -1043,7 +1044,7 @@ pub const Window = struct {
             self.palette_escape = ui.native.id(self.ui_scope.button(v(contents), .{ .frame = o.rect(w - 50, 23, 30, 22), .accessibility_label = "Dismiss Command Palette", .tooltip = "Dismiss Command Palette", .on_click = ui.onClick(self, dismissCallback) }));
             _ = palette_chrome.Keycap.init(v(self.palette_escape), .{ .text = "esc" });
         }
-        var palette_ui = try palette.View.init(alloc, self, resultCallback, backgroundCallback, submitCallback);
+        var palette_ui = palette.View.init(alloc, self, resultCallback, backgroundCallback, submitCallback);
         palette_ui.setFrame(o.rect(0, 68, w, h - 68));
         native_ui.add(contents, palette_ui.view());
         self.palette_ui = palette_ui;
@@ -1204,12 +1205,12 @@ pub const Window = struct {
                 .tall = r.address != null or r.tab != null,
             };
         }
-        const footer = self.computeFooterState(palette_ui.footerState());
+        const footer = self.computeFooterState(palette_ui.footer_state);
         palette_ui.update(entries[0..self.results.items.len], self.selection, footer);
     }
     fn updatePaletteActions(self: *Window) void {
         const palette_ui = if (self.palette_ui) |*ui_view| ui_view else return;
-        const footer = self.computeFooterState(palette_ui.footerState());
+        const footer = self.computeFooterState(palette_ui.footer_state);
         palette_ui.updateFooter(footer);
     }
     pub fn activateResult(self: *Window, modifiers: usize) !void {
@@ -1365,10 +1366,7 @@ pub const Window = struct {
                 .permission => .permission,
                 else => unreachable,
             };
-            const dialog_ui = rui_dialogs.createWebDialog(self, dialog_kind, o.text(message), o.text(if (kind == .permission) origin else tab.url)) catch |e| {
-                report(e);
-                return;
-            };
+            const dialog_ui = rui_dialogs.webDialog(self, dialog_kind, o.text(message), o.text(if (kind == .permission) origin else tab.url));
             dialog_ui.setFrame(native_ui.bounds(panel));
             native_ui.add(panel, dialog_ui.view());
             self.dialog_ui = dialog_ui;
@@ -1386,10 +1384,7 @@ pub const Window = struct {
     }
     pub fn showNotice(self: *Window, tab: *Tab, title: []const u8, message: []const u8) void {
         const surface = self.presentDialog(.{ .tab = tab, .block = null, .kind = .notice }, 170);
-        const dialog_ui = rui_dialogs.createNotice(self, title, message) catch |e| {
-            report(e);
-            return;
-        };
+        const dialog_ui = rui_dialogs.notice(self, title, message);
         dialog_ui.setFrame(native_ui.bounds(surface.panel));
         native_ui.add(surface.panel, dialog_ui.view());
         self.dialog_ui = dialog_ui;
