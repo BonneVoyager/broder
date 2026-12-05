@@ -7,7 +7,12 @@ pub fn build(b: *std.Build) void {
     const llvm = b.option(bool, "llvm", "Use LLVM code generation (false is experimental on macOS ARM64)");
     const sdk = std.mem.trim(u8, b.run(&.{ "xcrun", "--sdk", "macosx", "--show-sdk-path" }), "\r\n ");
 
-    const app = b.addExecutable(.{ .name = "broder", .root_module = nativeModule(b, target, optimize, sdk, "src/main.zig") });
+    const rui_module = b.addModule("rui", .{
+        .root_source_file = b.path("rui/src/root.zig"),
+    });
+    const rui_swift_lib = addSwiftStaticLibrary(b, sdk, optimize);
+
+    const app = b.addExecutable(.{ .name = "broder", .root_module = nativeModule(b, target, optimize, sdk, rui_module, rui_swift_lib, "src/main.zig") });
     app.root_module.strip = strip;
     app.use_llvm = llvm;
     const bundle = addBundle(b, app);
@@ -21,7 +26,7 @@ pub fn build(b: *std.Build) void {
     run.step.dependOn(&bundle.install.step);
     b.step("run", "Install and open Broder.app").dependOn(&run.step);
     const filter = b.option([]const u8, "test-filter", "Run native tests matching this name");
-    const tests = b.addTest(.{ .root_module = nativeModule(b, target, optimize, sdk, "src/tests.zig"), .filters = if (filter) |f| &.{f} else &.{} });
+    const tests = b.addTest(.{ .root_module = nativeModule(b, target, optimize, sdk, rui_module, rui_swift_lib, "src/tests.zig"), .filters = if (filter) |f| &.{f} else &.{} });
     tests.root_module.addAnonymousImport("fido_vectors", .{ .root_source_file = b.path("test/fido_vectors.zig") });
     tests.root_module.strip = strip;
     tests.use_llvm = llvm;
@@ -115,7 +120,7 @@ pub fn build(b: *std.Build) void {
         .{ "test-agent", "Run agent server, HTTP bridge and chat tab tests", &.{"agent"} },
     };
     inline for (lanes) |lane| {
-        const selected = b.addTest(.{ .root_module = nativeModule(b, target, optimize, sdk, "src/tests.zig"), .filters = lane[2] });
+        const selected = b.addTest(.{ .root_module = nativeModule(b, target, optimize, sdk, rui_module, rui_swift_lib, "src/tests.zig"), .filters = lane[2] });
         selected.use_llvm = llvm;
         selected.root_module.strip = strip;
         selected.root_module.addAnonymousImport("fido_vectors", .{ .root_source_file = b.path("test/fido_vectors.zig") });
@@ -138,6 +143,7 @@ pub fn build(b: *std.Build) void {
         if (comptime std.mem.eql(u8, lane[0], "test-agent")) lane_step.dependOn(&agent_checks.step);
     }
     addUpdateTlds(b);
+    addReactiveUi(b, target, optimize, sdk, llvm, strip);
     // Without requesting an emitted binary, this checks semantics without LLVM code generation.
     const check = b.addExecutable(.{ .name = "broder-check", .root_module = app.root_module });
     check.use_llvm = llvm;
@@ -158,12 +164,24 @@ fn optimizeOption(b: *std.Build) std.builtin.Optimize {
     };
 }
 
-fn nativeModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize, sdk: []const u8, source: []const u8) *std.Build.Module {
+fn nativeModule(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.Optimize,
+    sdk: []const u8,
+    rui_module: *std.Build.Module,
+    rui_swift_lib: std.Build.LazyPath,
+    source: []const u8,
+) *std.Build.Module {
     const m = b.createModule(.{ .root_source_file = b.path(source), .target = target, .optimize = optimize, .link_libc = true });
+    m.addImport("rui", rui_module);
+    m.addObjectFile(rui_swift_lib);
     m.addSystemIncludePath(.{ .cwd_relative = b.fmt("{s}/usr/include", .{sdk}) });
     m.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/usr/lib", .{sdk}) });
+    m.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/usr/lib/swift", .{sdk}) });
     m.addFrameworkPath(.{ .cwd_relative = b.fmt("{s}/System/Library/Frameworks", .{sdk}) });
     m.linkFramework("AppKit", .{});
+    m.linkFramework("SwiftUI", .{});
     m.linkFramework("Foundation", .{});
     m.linkFramework("WebKit", .{});
     m.linkFramework("QuartzCore", .{});
@@ -178,6 +196,26 @@ fn nativeModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     m.linkSystemLibrary("z", .{});
     m.linkSystemLibrary("objc", .{});
     m.linkSystemLibrary("sqlite3", .{});
+    for ([_][]const u8{
+        "swiftCore",
+        "swiftCoreAudio",
+        "swiftCoreFoundation",
+        "swiftCoreImage",
+        "swiftDispatch",
+        "swiftIOKit",
+        "swiftMetal",
+        "swiftOSLog",
+        "swiftObjectiveC",
+        "swiftObservation",
+        "swiftQuartzCore",
+        "swiftSpatial",
+        "swiftUniformTypeIdentifiers",
+        "swiftXPC",
+        "swift_Builtin_float",
+        "swift_Concurrency",
+        "swiftos",
+        "swiftsimd",
+    }) |lib| m.linkSystemLibrary(lib, .{});
     m.addAnonymousImport("internal_assets", .{ .root_source_file = b.path("resources/internal/assets.zig") });
     m.addAnonymousImport("agent_assets", .{ .root_source_file = b.path("resources/agent/assets.zig") });
     m.addCSourceFile(.{ .file = b.path("src/agent_native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
@@ -286,3 +324,110 @@ fn defaultIdentity(b: *std.Build) []const u8 {
     }
     return "-";
 }
+
+fn addReactiveUi(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.Optimize,
+    sdk: []const u8,
+    llvm: ?bool,
+    strip: bool,
+) void {
+    const core_tests = b.addTest(.{
+        .name = "rui-tests",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("rui/src/tests.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    core_tests.use_llvm = llvm;
+    core_tests.root_module.strip = strip;
+    const run_core_tests = b.addRunArtifact(core_tests);
+
+    const test_fixture_lib = b.addLibrary(.{
+        .linkage = .static,
+        .name = "rui_test_fixture",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("rui/src/test_fixture.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
+    });
+    test_fixture_lib.use_llvm = llvm;
+    test_fixture_lib.root_module.strip = strip;
+
+    const swift_tests_bin = addSwiftBinary(
+        b,
+        sdk,
+        test_fixture_lib,
+        "rui-swift-tests",
+        "rui/swift/TestsMain.swift",
+    );
+    const run_swift_tests = std.Build.Step.Run.create(b, "run rui-swift-tests");
+    run_swift_tests.addFileArg(swift_tests_bin);
+
+    const test_step = b.step("test-rui", "Run Zig rui unit tests and headless SwiftUI backend integration tests");
+    test_step.dependOn(&run_core_tests.step);
+    test_step.dependOn(&run_swift_tests.step);
+}
+
+fn addSwiftStaticLibrary(
+    b: *std.Build,
+    sdk: []const u8,
+    optimize: std.builtin.Optimize,
+) std.Build.LazyPath {
+    const swiftc = b.addSystemCommand(&.{
+        "xcrun",
+        "swiftc",
+        "-parse-as-library",
+        "-module-name",
+        "RuiSwift",
+        "-swift-version",
+        "6",
+        "-enable-experimental-feature",
+        "Extern",
+        "-sdk",
+        sdk,
+        "-emit-library",
+        "-static",
+    });
+    if (optimize != .debug) swiftc.addArg("-O");
+    swiftc.addFileArg(b.path("rui/swift/ReactiveBridge.swift"));
+    swiftc.addFileArg(b.path("rui/swift/RendererView.swift"));
+    swiftc.addFileArg(b.path("rui/swift/AppHost.swift"));
+    swiftc.addArg("-o");
+    return swiftc.addOutputFileArg("librui_swift.a");
+}
+
+fn addSwiftBinary(
+    b: *std.Build,
+    sdk: []const u8,
+    static_lib: *std.Build.Step.Compile,
+    output_name: []const u8,
+    entry_source: []const u8,
+) std.Build.LazyPath {
+    const swiftc = b.addSystemCommand(&.{
+        "xcrun",
+        "swiftc",
+        "-parse-as-library",
+        "-swift-version",
+        "6",
+        "-enable-experimental-feature",
+        "Extern",
+        "-sdk",
+        sdk,
+        "-framework",
+        "SwiftUI",
+        "-framework",
+        "AppKit",
+    });
+    swiftc.addFileArg(b.path("rui/swift/ReactiveBridge.swift"));
+    swiftc.addFileArg(b.path("rui/swift/RendererView.swift"));
+    swiftc.addFileArg(b.path(entry_source));
+    swiftc.addFileArg(static_lib.getEmittedBin());
+    swiftc.addArg("-o");
+    return swiftc.addOutputFileArg(output_name);
+}
+

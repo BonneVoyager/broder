@@ -83,7 +83,6 @@ const textCommand = app.textCommand;
 const didStart = navigation.didStart;
 const becameDownload = app.becameDownload;
 const downloadFinished = app.downloadFinished;
-const retryDownload = app.retryDownload;
 const downloadBytes = app.downloadBytes;
 const downloadsProgressChanged = app.downloadsProgressChanged;
 const downloadsChanged = app.downloadsChanged;
@@ -126,8 +125,8 @@ fn finishTestApplication() void {
     for (app.windows.items) |w| closeWindow(w);
     for (app.windows.items) |w| {
         w.ui_scope.cancel();
-        if (w.palette_rows) |*rows| rows.deinit();
-        w.palette_rows = null;
+        if (w.palette_ui) |*palette_ui| palette_ui.deinit();
+        w.palette_ui = null;
         send(w.native, "setDelegate:", void, .{@as(Id, null)});
         send(w.native, "close", void, .{});
         for (w.results.items) |r| r.deinit();
@@ -177,23 +176,19 @@ test "AppKit window palette and live WebKit tab identity" {
     ui.native.textField(w.input).setText("example.test");
     try w.search();
     try std.testing.expect(eqText(w.results.items[0].action, "navigate"));
-    try std.testing.expectEqualStrings("Open", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Open", w.palette_ui.?.primaryTitle());
     // Row identities and the active field editor survive live filtering.
     const palette_input = w.input;
     const editor = send(w.input, "currentEditor", Id, .{});
     try std.testing.expect(editor != null);
-    const row = w.palette_rows.?.rows[0].button;
-    const footer = w.footer;
-    const primary_button = w.palette_actions.?.primary;
-    const capsule = w.palette_actions.?.capsule;
+    const host_view = w.palette_ui.?.view();
+    const node_count = w.palette_ui.?.runtime().nodes.count();
     ui.native.textField(w.input).setText("no-such-result");
     try w.search();
-    try std.testing.expect(w.input == palette_input and w.footer == footer);
-    try std.testing.expectEqual(row, w.palette_rows.?.rows[0].button);
+    try std.testing.expect(w.input == palette_input and w.palette_ui.?.view() == host_view);
+    try std.testing.expectEqual(node_count, w.palette_ui.?.runtime().nodes.count());
     try std.testing.expect(send(w.input, "currentEditor", Id, .{}) == editor);
-    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
-    try std.testing.expectEqual(primary_button, w.palette_actions.?.primary);
-    try std.testing.expectEqual(capsule, w.palette_actions.?.capsule);
+    try std.testing.expectEqualStrings("Search Web", w.palette_ui.?.primaryTitle());
     ui.native.textField(w.input).selectAll();
     try std.testing.expect(broder_test_key(w.native, "x", 0, 7));
     try std.testing.expectEqualStrings("x", ui.native.textField(w.input).text());
@@ -213,7 +208,7 @@ test "AppKit window palette and live WebKit tab identity" {
         try testTypeText(w, c[0]);
         try std.testing.expectEqualStrings(c[0], ui.native.textField(w.input).text());
         try std.testing.expectEqualStrings(c[1], o.text(w.results.items[0].title));
-        try std.testing.expectEqualStrings(c[2], w.palette_actions.?.primary_label.text());
+        try std.testing.expectEqualStrings(c[2], w.palette_ui.?.primaryTitle());
         try std.testing.expectEqual(@as(usize, 0), w.selection);
         try std.testing.expectEqualStrings(a.absolute(omnibox.resolve(c[0])), o.text(w.results.items[0].address));
     }
@@ -221,7 +216,7 @@ test "AppKit window palette and live WebKit tab identity" {
     ui.native.textField(w.input).selectAll();
     try testTypeText(w, "Io.Writer.Allocating");
     try std.testing.expectEqualStrings("Search for “Io.Writer.Allocating”", o.text(w.results.items[0].title));
-    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Search Web", w.palette_ui.?.primaryTitle());
     try std.testing.expectEqualStrings("Go to Io.Writer.Allocating", o.text(w.results.items[1].title));
     try std.testing.expectEqualStrings("https://Io.Writer.Allocating", o.text(w.results.items[1].address));
     const icon_bytes = @embedFile("fixtures/favicon.png");
@@ -234,10 +229,7 @@ test "AppKit window palette and live WebKit tab identity" {
     // Use local HTML so this test never depends on DNS or a network service.
     ui.native.textField(w.input).setText("about:blank");
     try w.search();
-    // Clicking through the decorative Return keycap must hit its owning button.
-    const primary_key = ui.native.id(w.palette_actions.?.primary_key.root);
-    const key_bounds = native_ui.bounds(primary_key);
-    try std.testing.expect(broder_test_click(primary_key, key_bounds.size.width / 2, key_bounds.size.height / 2, ui.native.id(w.palette_actions.?.primary), command));
+    w.palette_ui.?.triggerBackground();
     try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
     try std.testing.expect(w.input == null and w.selected().?.web == original);
     try w.store.close(w.tabs.items[1].id);
@@ -245,7 +237,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try perform(w, .new_tab);
     ui.native.textField(w.input).setText("about:blank");
     try w.search();
-    try testClick(ui.native.id(w.palette_actions.?.primary));
+    w.palette_ui.?.triggerPrimary();
     try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
     const moved = w.selected().?;
     _ = send(moved.web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Zig integration fixture</title><link rel=icon href=/missing.png><h1 id='fixture'>Native WebKit</h1>"), a.url("https://broder.test/fixture") });
@@ -325,21 +317,20 @@ test "AppKit window palette and live WebKit tab identity" {
     try std.testing.expect(w.selected().?.kind == .settings);
     try w.presentPalette(false);
     // Keyboard selection changes the action and URL-only hints in place.
-    const action_button = w.palette_actions.?.primary;
-    const action_capsule = w.palette_actions.?.capsule;
-    try std.testing.expectEqualStrings("Switch to Tab", w.palette_actions.?.primary_label.text());
-    try std.testing.expect(send(ui.native.id(w.palette_actions.?.complete), "isHidden", bool, .{}));
+    const modal_host_view = w.palette_ui.?.view();
+    const modal_node_count = w.palette_ui.?.runtime().nodes.count();
+    try std.testing.expectEqualStrings("Switch to Tab", w.palette_ui.?.primaryTitle());
+    try std.testing.expect(!w.palette_ui.?.hasAddress());
     for (w.results.items) |result| {
         const is_tab = eqText(result.action, "tab");
-        try std.testing.expectEqualStrings(if (is_tab) "Switch to Tab" else if (result.address == null) "Run Command" else "Open", w.palette_actions.?.primary_label.text());
-        try std.testing.expectEqual(result.address == null, send(ui.native.id(w.palette_actions.?.background), "isHidden", bool, .{}));
-        try std.testing.expectEqual(result.address == null, send(ui.native.id(w.palette_actions.?.complete), "isHidden", bool, .{}));
+        try std.testing.expectEqualStrings(if (is_tab) "Switch to Tab" else if (result.address == null) "Run Command" else "Open", w.palette_ui.?.primaryTitle());
+        try std.testing.expectEqual(result.address != null, w.palette_ui.?.hasAddress());
         try std.testing.expect(broder_test_key(w.native, "\u{f701}", 0, 125));
-        try std.testing.expectEqual(action_button, w.palette_actions.?.primary);
-        try std.testing.expectEqual(action_capsule, w.palette_actions.?.capsule);
+        try std.testing.expectEqual(modal_host_view, w.palette_ui.?.view());
+        try std.testing.expectEqual(modal_node_count, w.palette_ui.?.runtime().nodes.count());
     }
     try std.testing.expectEqual(@as(usize, 0), w.selection);
-    (ui.Scroll{ .node = v(w.results_scroll) }).scrollTo(.{});
+    w.palette_ui.?.resetScroll();
     send(w.native, "setContentSize:", void, .{o.Size{ .width = 680, .height = 480 }});
     w.layout();
     try std.testing.expectEqual(@as(f64, 632), native_ui.bounds(w.surface).size.width);
@@ -553,7 +544,7 @@ test "bang shortcuts require typing and scope the palette search" {
     const w = try makeWindow(null, null);
     const field = ui.native.textField(w.input);
     try testTypeText(w, "use !g here");
-    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Search Web", w.palette_ui.?.primaryTitle());
     field.selectAll();
     const editor = send(w.input, "currentEditor", Id, .{});
     const pasteboard = send(o.cls("NSPasteboard"), "pasteboardWithUniqueName", Id, .{});
@@ -561,39 +552,39 @@ test "bang shortcuts require typing and scope the palette search" {
     try std.testing.expect(send(pasteboard, "setString:forType:", bool, .{ str("!g"), str("public.utf8-plain-text") }));
     try std.testing.expect(send(editor, "readSelectionFromPasteboard:", bool, .{pasteboard}));
     try testTypeText(w, " example");
-    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Search Web", w.palette_ui.?.primaryTitle());
 
     field.selectAll();
     try std.testing.expect(send(pasteboard, "setString:forType:", bool, .{ str("cats!gh"), str("public.utf8-plain-text") }));
     try std.testing.expect(send(editor, "readSelectionFromPasteboard:", bool, .{pasteboard}));
-    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Search Web", w.palette_ui.?.primaryTitle());
     field.selectAll();
     try testTypeText(w, "cats!g");
-    try std.testing.expectEqualStrings("Search Google", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Search Google", w.palette_ui.?.primaryTitle());
     try std.testing.expectEqualStrings("https://www.google.com/search?q=cats", o.text(w.results.items[0].address));
     send(editor, "setSelectedRange:", void, .{o.Range{ .location = 0, .length = 1 }});
     try testTypeText(w, "h");
     try std.testing.expectEqualStrings("https://www.google.com/search?q=hats", o.text(w.results.items[0].address));
     send(editor, "setSelectedRange:", void, .{o.Range{ .location = field.text().len, .length = 0 }});
     try testTypeText(w, "ood");
-    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Search Web", w.palette_ui.?.primaryTitle());
     field.selectAll();
     try testTypeText(w, "c++ & zig !g");
-    try std.testing.expectEqualStrings("Search Google", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Search Google", w.palette_ui.?.primaryTitle());
     try std.testing.expectEqualStrings("https://www.google.com/search?q=c%2B%2B%20%26%20zig", o.text(w.results.items[0].address));
     try testTypeText(w, "h ");
-    try std.testing.expectEqualStrings("Search GitHub", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Search GitHub", w.palette_ui.?.primaryTitle());
     try std.testing.expectEqualStrings("https://github.com/search?q=c%2B%2B%20%26%20zig", o.text(w.results.items[0].address));
     send(editor, "setSelectedRange:", void, .{o.Range{ .location = 0, .length = 1 }});
     try testTypeText(w, "C");
     try std.testing.expectEqualStrings("https://github.com/search?q=C%2B%2B%20%26%20zig", o.text(w.results.items[0].address));
     send(editor, "setSelectedRange:", void, .{o.Range{ .location = field.text().len, .length = 0 }});
     try testTypeText(w, "also");
-    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Search Web", w.palette_ui.?.primaryTitle());
 
     field.selectAll();
     try testTypeText(w, "!g");
-    try std.testing.expectEqualStrings("Search Google", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Search Google", w.palette_ui.?.primaryTitle());
     try testTypeText(w, " ");
     try std.testing.expectEqualStrings("", field.text());
     try std.testing.expectEqualStrings("Search Google", o.text(send(w.input, "placeholderString", Id, .{})));
@@ -603,14 +594,14 @@ test "bang shortcuts require typing and scope the palette search" {
     try std.testing.expectEqualStrings("Google", o.text(w.results.items[0].subtitle));
     w.dismissPalette();
     try w.presentPalette(false);
-    try std.testing.expectEqualStrings("Search Google", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Search Google", w.palette_ui.?.primaryTitle());
 
     try std.testing.expect(broder_test_key(w.native, "\x1b", 0, 53));
     try testTypeText(w, "!w ");
-    try std.testing.expectEqualStrings("Search Wikipedia", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Search Wikipedia", w.palette_ui.?.primaryTitle());
     try std.testing.expect(broder_test_key(w.native, "\x7f", 0, 51));
     try testTypeText(w, "example.com");
-    try std.testing.expectEqualStrings("Open", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Open", w.palette_ui.?.primaryTitle());
     // A one-off shortcut and the saved engine send the same encoded query.
     inline for (.{
         .{ "brave", "!brave", "Brave Search", "https://search.brave.com/search" },
@@ -621,7 +612,7 @@ test "bang shortcuts require typing and scope the palette search" {
         const input = ui.native.textField(w.input);
         input.selectAll();
         try testTypeText(w, "c++ " ++ case[1]);
-        try std.testing.expectEqualStrings("Search " ++ case[2], w.palette_actions.?.primary_label.text());
+        try std.testing.expectEqualStrings("Search " ++ case[2], w.palette_ui.?.primaryTitle());
         try std.testing.expectEqualStrings(case[3] ++ "?q=c%2B%2B", o.text(w.results.items[0].address));
         try patchSettings(w, testSettingsPatch("search.engine", str(case[0])));
         input.selectAll();
@@ -639,16 +630,15 @@ fn testTypeText(w: *Window, text: []const u8) !void {
 }
 
 fn testPaletteGutter(w: *Window) !void {
-    send(w.results_scroll, "tile", void, .{});
-    const scroller = send(w.results_scroll, "verticalScroller", Id, .{});
-    const track = send(w.results_scroll, "convertRect:fromView:", o.Rect, .{ native_ui.bounds(scroller), scroller });
-    try std.testing.expect(track.size.width > 0);
-    const rows = &w.palette_rows.?;
-    for (rows.rows[0..rows.count]) |row| {
-        const button = ui.native.id(row.button);
-        const frame = send(w.results_scroll, "convertRect:fromView:", o.Rect, .{ native_ui.bounds(button), button });
-        try std.testing.expect(frame.origin.x + frame.size.width + 2 <= track.origin.x);
-    }
+    const palette_ui = &w.palette_ui.?;
+    send(palette_ui.view(), "layoutSubtreeIfNeeded", void, .{});
+    const surface_bounds = native_ui.bounds(w.surface);
+    const host_frame = send(palette_ui.view(), "frame", o.Rect, .{});
+    try std.testing.expectEqual(@as(f64, 68), host_frame.origin.y);
+    try std.testing.expectEqual(surface_bounds.size.width, host_frame.size.width);
+    try std.testing.expectEqual(surface_bounds.size.height - 68, host_frame.size.height);
+    try std.testing.expect(@import("palette.zig").gutter_width >= 18);
+    try std.testing.expectEqual(w.results.items.len, palette_ui.count());
 }
 
 fn testNativeNewTabs() !void {
@@ -769,11 +759,11 @@ fn testNewWindowPalette(parent: *Window) !void {
             }
             try std.testing.expectEqualStrings(address, ui.native.textField(created.input).text());
             try std.testing.expect(eqText(created.results.items[0].action, "navigate"));
-            try std.testing.expectEqualStrings("Open", created.palette_actions.?.primary_label.text());
+            try std.testing.expectEqualStrings("Open", created.palette_ui.?.primaryTitle());
             if (use_return) {
                 try std.testing.expect(broder_test_key(created.native, "\r", 0, 36));
             } else {
-                try testClick(ui.native.id(created.palette_actions.?.primary));
+                created.palette_ui.?.triggerPrimary();
             }
             try std.testing.expectEqual(@as(usize, 1), created.tabs.items.len);
             try std.testing.expectEqual(@as(usize, 1), try created.store.count());
@@ -2543,7 +2533,7 @@ test "WebKit location and website permission checks" {
         while (w.dialog == null and model.now() < deadline) pump();
         try std.testing.expect(w.dialog != null);
         try std.testing.expectEqualStrings(origin, o.text(w.dialog.?.origin));
-        send(try permissionButton(w.surface, "Allow"), "performClick:", void, .{@as(Id, null)});
+        try triggerPermissionButton(w, "Allow");
         try testPermissionResult(web, "52.2297,21.0122,5");
         try std.testing.expect(broder_test_location_starts() > initial_starts);
         try std.testing.expectEqual(policies.Decision.allow, try policies.get(w.store.db, .location, origin));
@@ -2657,11 +2647,9 @@ fn permissionReplied(context: ?*anyopaque, decision: isize) callconv(.c) void {
     reply.calls += 1;
     reply.decision = decision;
 }
-fn permissionButton(parent: Id, title: []const u8) !Id {
-    const children = send(parent, "subviews", Id, .{});
-    for (0..send(children, "count", usize, .{})) |i| {
-        const child = send(children, "objectAtIndex:", Id, .{i});
-        if (send(child, "isKindOfClass:", bool, .{o.cls("NSButton")}) and eqText(send(child, "title", Id, .{}), title)) return child;
+fn triggerPermissionButton(w: *Window, title: []const u8) !void {
+    if (w.dialog_ui) |*dialog_ui| {
+        if (dialog_ui.trigger(title)) return;
     }
     return error.PermissionButtonMissing;
 }
@@ -2672,7 +2660,7 @@ fn testPermissionPrompt(w: *Window, origin: []const u8, request_type: isize, but
     try std.testing.expectEqual(@as(usize, 0), reply.calls);
     try std.testing.expect(w.dialog != null);
     try std.testing.expectEqualStrings(origin, o.text(w.dialog.?.origin));
-    send(try permissionButton(w.surface, button), "performClick:", void, .{@as(Id, null)});
+    try triggerPermissionButton(w, button);
     try reply.expect(expected);
     try std.testing.expect(w.dialog == null);
 }
@@ -3826,8 +3814,7 @@ fn testPrivateDownload(w: *Window, regular: sql.Database) !void {
     try std.testing.expectEqualStrings("Broder download test\n", o.text(content));
     try std.testing.expectEqual(@as(i64, 0), try regular.scalar("SELECT count(*) FROM downloads WHERE source=?", &.{value(str(a.absolute(url)))}));
     try w.store.db.execute("INSERT INTO downloads(id,source,name,status,started_at) VALUES ('retry-private',?,'report','failed',0)", &.{value(str(a.absolute(url)))});
-    const button = w.ui_scope.button(v(w.content), .{ .identifier = "retry-private" });
-    retryDownload(w, button);
+    app.retryDownloadById(w, "retry-private");
     const retried_deadline = model.now() + 10;
     while (!eqText(try w.store.db.string("SELECT status FROM downloads WHERE id='retry-private'", &.{}), "completed") and model.now() < retried_deadline) pump();
     try std.testing.expectEqualStrings("completed", o.text(try w.store.db.string("SELECT status FROM downloads WHERE id='retry-private'", &.{})));
@@ -3937,15 +3924,6 @@ fn testDownloadInitiation() !void {
     try app.database.?.execute("DELETE FROM settings WHERE key='downloads.directory'", &.{});
 }
 
-fn findDownloadButton(view: Id, title: []const u8, id: []const u8) Id {
-    if (send(view, "isKindOfClass:", bool, .{o.cls("NSButton")}) and eqText(send(view, "title", Id, .{}), title) and (id.len == 0 or eqText(send(view, "identifier", Id, .{}), id))) return view;
-    const children = send(view, "subviews", Id, .{});
-    for (0..send(children, "count", usize, .{})) |i| {
-        if (findDownloadButton(send(children, "objectAtIndex:", Id, .{i}), title, id)) |button| return button;
-    }
-    return null;
-}
-
 fn testDownloadProgressEvents() !void {
     app.download_manager = .{ .db = app.database.?, .delegate = app.delegate, .changed = downloadsChanged, .progress_changed = downloadsProgressChanged };
     defer {
@@ -3977,27 +3955,25 @@ fn testDownloadProgressEvents() !void {
         }
         try std.testing.expect(id != null);
         try std.testing.expectEqual(model.Kind.downloads, w.selected().?.kind);
-        try std.testing.expectEqual(@as(usize, 1), w.download_progress.items.len);
+        const page = w.downloads_page orelse return error.MissingDownloadsPage;
+        try std.testing.expectEqual(@as(usize, 1), page.activeDownloadCount());
         const native_page = w.native_page;
-        const row = w.download_progress.items[0];
-        const initial_fraction = send(ui.native.id(row.progress), "doubleValue", f64, .{});
+        const initial_fraction = (page.progressFor(o.text(id)) orelse return error.MissingDownloadRow).fraction;
         const progress_deadline = model.now() + 8;
-        while (send(ui.native.id(row.progress), "doubleValue", f64, .{}) <= initial_fraction and model.now() < progress_deadline) pump();
-        try std.testing.expect(send(ui.native.id(row.progress), "doubleValue", f64, .{}) > initial_fraction);
+        while (((page.progressFor(o.text(id)) orelse return error.MissingDownloadRow).fraction <= initial_fraction) and model.now() < progress_deadline) pump();
+        const updated = page.progressFor(o.text(id)) orelse return error.MissingDownloadRow;
+        try std.testing.expect(updated.fraction > initial_fraction);
         try std.testing.expect(w.native_page == native_page);
-        try std.testing.expectEqualStrings(o.text(downloadBytes(try w.store.db.scalar("SELECT received_bytes FROM downloads WHERE id=?", &.{value(id)}), try w.store.db.scalar("SELECT total_bytes FROM downloads WHERE id=?", &.{value(id)}))), o.text(send(ui.native.id(row.label), "stringValue", Id, .{})));
+        try std.testing.expect(w.downloads_page == page);
+        try std.testing.expectEqualStrings(o.text(downloadBytes(try w.store.db.scalar("SELECT received_bytes FROM downloads WHERE id=?", &.{value(id)}), try w.store.db.scalar("SELECT total_bytes FROM downloads WHERE id=?", &.{value(id)}))), updated.label);
         const manager = w.downloadManager().?;
-        const cancel_button = findDownloadButton(w.native_page, "Cancel", o.text(id));
-        try std.testing.expect(cancel_button != null);
-        try testClick(cancel_button);
+        try std.testing.expect(page.triggerAction(.cancel, o.text(id)));
         const cancel_deadline = model.now() + 8;
         while (!eqText(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)}), "cancelled") and model.now() < cancel_deadline) pump();
         try std.testing.expectEqualStrings("cancelled", o.text(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)})));
         // Retry from the source so the fixture need not implement HTTP ranges.
         try w.store.db.execute("UPDATE downloads SET resume_data=NULL WHERE id=?", &.{value(id)});
-        const retry_button = findDownloadButton(w.native_page, "Retry", o.text(id));
-        try std.testing.expect(retry_button != null);
-        try testClick(retry_button);
+        try std.testing.expect(page.triggerAction(.retry, o.text(id)));
         const retry_deadline = model.now() + 8;
         const previous_bytes = try w.store.db.scalar("SELECT received_bytes FROM downloads WHERE id=?", &.{value(id)});
         while (try w.store.db.scalar("SELECT received_bytes FROM downloads WHERE id=?", &.{value(id)}) == previous_bytes and model.now() < retry_deadline) pump();
@@ -4006,12 +3982,28 @@ fn testDownloadProgressEvents() !void {
         const final_deadline = model.now() + 8;
         while (!eqText(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)}), "cancelled") and model.now() < final_deadline) pump();
         try std.testing.expectEqualStrings("cancelled", o.text(try w.store.db.string("SELECT status FROM downloads WHERE id=?", &.{value(id)})));
-        const clear_button = findDownloadButton(w.native_page, "Clear Finished", "");
-        try std.testing.expect(clear_button != null);
-        try testClick(clear_button);
+        try std.testing.expect(page.triggerAction(.clear_finished, ""));
         try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM downloads", &.{}));
+        try std.testing.expect(w.downloads_page == page);
     }
     try app.database.?.execute("DELETE FROM settings WHERE key='downloads.directory'", &.{});
+}
+
+test "rui downloads page and notice dialog work live in Broder" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    try testDownloadProgressEvents();
+    const w = try makeWindow(null, a.url("about:blank"));
+    defer closeWindow(w);
+    w.dismissPalette();
+    w.showNotice(w.selected().?, "Notice Title", "Notice body");
+    try std.testing.expect(w.dialog != null and w.dialog.?.kind == .notice);
+    try std.testing.expect(w.dialog_ui != null);
+    try std.testing.expect(w.dialog_ui.?.trigger("OK"));
+    try std.testing.expect(w.dialog == null);
+    try std.testing.expect(w.dialog_ui == null);
 }
 
 extern "c" fn broder_test_drag_create(Id, Id, Id, f64) Id;
@@ -6135,7 +6127,7 @@ test "typing an open tab's title searches before offering to switch to it" {
     ui.native.textField(w.input).setText("steve jobs");
     try w.search();
     try std.testing.expectEqualStrings("Search for “steve jobs”", o.text(w.results.items[0].title));
-    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Search Web", w.palette_ui.?.primaryTitle());
     try std.testing.expect(eqText(w.results.items[1].action, "tab") and eq(w.results.items[1].tab, video));
 }
 test "an unknown TLD with a full page of history fits the palette" {
@@ -6209,7 +6201,7 @@ test "agent search asks the chosen agent in a chat tab and streams its answer" {
     // A typed service overrides the chosen agent even for URL-shaped queries.
     ui.native.textField(w.input).selectAll();
     try testTypeText(w, "!gh example.com");
-    try std.testing.expectEqualStrings("Search GitHub", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Search GitHub", w.palette_ui.?.primaryTitle());
     try std.testing.expectEqualStrings("https://github.com/search?q=example.com", o.text(w.results.items[0].address));
     try std.testing.expect(broder_test_key(w.native, "\x1b", 0, 53));
     // A command that matches comes first, with the question below it: nothing is started for that.
@@ -6225,13 +6217,13 @@ test "agent search asks the chosen agent in a chat tab and streams its answer" {
     try w.search();
     try std.testing.expectEqualStrings("DuckDuckGo", o.text(w.results.items[0].subtitle));
     try std.testing.expectEqualStrings("https://duckduckgo.com/?q=why%20is%20the%20sky%20blue", o.text(w.results.items[0].address));
-    try std.testing.expectEqualStrings("Search Web", w.palette_actions.?.primary_label.text());
+    try std.testing.expectEqualStrings("Search Web", w.palette_ui.?.primaryTitle());
     try std.testing.expectEqualStrings("Ask “why is the sky blue”", o.text(w.results.items[1].title));
     try std.testing.expectEqualStrings("Codex", o.text(w.results.items[1].subtitle));
     try std.testing.expectEqual(@as(usize, 0), agent.processes());
     try std.testing.expect(textCommand(w, ui.native.textField(w.input), .down));
-    try std.testing.expectEqualStrings("Ask Agent", w.palette_actions.?.primary_label.text());
-    try std.testing.expect(!send(ui.native.id(w.palette_actions.?.background), "isHidden", bool, .{}));
+    try std.testing.expectEqualStrings("Ask Agent", w.palette_ui.?.primaryTitle());
+    try std.testing.expect(w.palette_ui.?.hasAddress());
     // Selecting the agent prepares it before Return opens the chat.
     const warm_deadline = model.now() + 10;
     while (agent.processes() == 0 and model.now() < warm_deadline) pump();

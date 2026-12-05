@@ -310,8 +310,7 @@ pub fn updateMetadata(w: *Window, tab: *Tab) !void {
     if (was_empty and url_changed) {
         if (tab == w.selected()) {
             if (w.palette_embedded) w.dismissPalette();
-            native_ui.remove(w.native_page);
-            w.native_page = null;
+            w.clearNativePage();
             w.layout();
         }
         try w.attach();

@@ -6,6 +6,7 @@ comptime {
     _ = @import("tab_drag.zig");
     _ = @import("webauthn.zig");
     _ = @import("passkeys.zig");
+    _ = @import("rui_host.zig");
 }
 
 test {
@@ -36,4 +37,5 @@ test {
     _ = @import("downloads.zig");
     _ = @import("gpu_process.zig");
     _ = @import("passkeys.zig");
+    _ = @import("rui_host.zig");
 }

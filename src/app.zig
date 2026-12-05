@@ -43,6 +43,8 @@ const passkeys = @import("passkeys.zig");
 const internal_requests = @import("internal_requests.zig");
 const navigation = @import("navigation.zig");
 const menus = @import("menus.zig");
+const downloads_page = @import("downloads_page.zig");
+const rui_dialogs = @import("rui_dialogs.zig");
 pub var blocker: ?adblock.Blocker = null;
 pub var download_manager: ?downloads.Manager = null;
 pub var extension_manager: Id = null;
@@ -304,7 +306,6 @@ pub fn v(object: Id) ui.View {
 }
 
 pub const Window = struct {
-    const DownloadProgress = struct { id: Id, progress: ui.Progress, label: ui.Label };
     pub const Mode = enum { regular, private };
     mode: Mode = .regular,
     popup: bool = false,
@@ -337,22 +338,18 @@ pub const Window = struct {
     new_tab_title: ?ui.Label = null,
     new_tab_vertical: ?bool = null,
     new_tab_hover: Id = null,
-    download_progress: std.ArrayList(DownloadProgress) = .empty,
     content: Id,
     native_page: Id = null,
-    native_scroll: ?ui.Scroll = null,
+    downloads_page: ?*downloads_page.DownloadsPage = null,
+    dialog_ui: ?rui_dialogs.DialogView = null,
     store: model.Store,
     tabs: std.ArrayList(*Tab) = .empty,
     overlay: Id = null,
     surface: Id = null,
     input: Id = null,
-    results_view: Id = null,
-    results_scroll: Id = null,
     results: std.ArrayList(Result) = .empty,
     selection: usize = 0,
-    palette_rows: ?palette.Rows = null,
-    palette_actions: ?palette_chrome.Footer = null,
-    footer: Id = null,
+    palette_ui: ?palette.View = null,
     palette_escape: Id = null,
     palette_embedded: bool = false,
     bang_input: bang.Input = .{},
@@ -541,12 +538,7 @@ pub const Window = struct {
                 if (tab == null or d.tab != tab.?) self.finishDialog(false);
             }
             self.dismissPalette();
-            if (self.native_page != null) {
-                native_ui.remove(self.native_page);
-                self.native_page = null;
-                self.native_scroll = null;
-                self.clearDownloadProgress();
-            }
+            self.clearNativePage();
             o.release(self.rendered_tab);
             self.rendered_tab = o.retain(id);
             if (tab) |t| {
@@ -875,19 +867,20 @@ pub const Window = struct {
         if (self.native_page != null) {
             native_ui.frame(self.native_page, native_ui.bounds(self.content));
             native_ui.background(self.native_page, background, 0);
+            if (self.downloads_page) |page| page.setFrame(native_ui.bounds(self.native_page));
         }
         if (self.overlay != null) native_ui.frame(self.overlay, o.rect(0, 0, size.width, size.height));
+        if (self.surface != null and self.dialog != null) {
+            if (self.dialog_ui) |*dialog_ui| dialog_ui.setFrame(native_ui.bounds(self.surface));
+        }
         if (self.surface != null and self.dialog == null) {
             const frame = self.paletteFrame();
             const w = frame.size.width;
             const h = frame.size.height;
-            const changed = native_ui.bounds(self.surface).size.width != w or native_ui.bounds(self.surface).size.height != h;
             native_ui.frame(self.surface, frame);
             native_ui.frame(self.input, o.rect(56, 20, w - 130, 32));
-            native_ui.frame(self.results_scroll, o.rect(8, 68, w - 16, h - 132));
-            native_ui.frame(self.footer, o.rect(16, h - 64, w - 32, 64));
+            if (self.palette_ui) |*palette_ui| palette_ui.setFrame(o.rect(0, 68, w, h - 68));
             native_ui.frame(self.palette_escape, o.rect(w - 50, 23, 30, 22));
-            if (changed and self.results_view != null) self.renderResults();
         }
         if (self.find_panel != null) native_ui.frame(self.find_panel, o.rect(size.width - 404, page_frame.origin.y + 12, 380, 44));
         for (0..3) |i| {
@@ -970,9 +963,8 @@ pub const Window = struct {
     }
     pub fn dismissPalette(self: *Window) void {
         if (self.dialog != null) return;
-        if (self.palette_rows) |*rows| rows.deinit();
-        self.palette_rows = null;
-        self.palette_actions = null;
+        if (self.palette_ui) |*palette_ui| palette_ui.deinit();
+        self.palette_ui = null;
         // Embedded surfaces have no modal overlay to own their lifetime.
         native_ui.remove(self.surface);
         if (self.overlay != null) native_ui.remove(self.overlay);
@@ -980,9 +972,6 @@ pub const Window = struct {
         self.surface = null;
         self.input = null;
         self.bang_input = .{};
-        self.results_view = null;
-        self.results_scroll = null;
-        self.footer = null;
         self.palette_escape = null;
         self.palette_embedded = false;
         self.store.palette = false;
@@ -1054,18 +1043,10 @@ pub const Window = struct {
             self.palette_escape = ui.native.id(self.ui_scope.button(v(contents), .{ .frame = o.rect(w - 50, 23, 30, 22), .accessibility_label = "Dismiss Command Palette", .tooltip = "Dismiss Command Palette", .on_click = ui.onClick(self, dismissCallback) }));
             _ = palette_chrome.Keycap.init(v(self.palette_escape), .{ .text = "esc" });
         }
-        const doc = native_ui.view("BroderView", o.rect(0, 0, w - 16, 0));
-        self.results_view = doc;
-        self.results_scroll = ui.native.id(ui.scroll(v(contents), v(doc), .{ .frame = o.rect(8, 68, w - 16, h - 132) }));
-        send(self.results_scroll, "setScrollerStyle:", void, .{@as(isize, 1)}); // Native overlay thumb, without a permanent track.
-        send(self.results_scroll, "setAutohidesScrollers:", void, .{true});
-        send(send(self.results_scroll, "verticalScroller", Id, .{}), "setControlSize:", void, .{@as(usize, 1)});
-        o.release(doc);
-        self.footer = native_ui.view("BroderView", o.rect(16, h - 64, w - 32, 64));
-        native_ui.add(contents, self.footer);
-        o.release(self.footer);
-        self.palette_rows = palette.Rows.init(&self.ui_scope, v(doc), self, resultCallback);
-        self.palette_actions = palette_chrome.Footer.init(&self.ui_scope, v(self.footer), self, backgroundCallback, submitCallback);
+        var palette_ui = try palette.View.init(alloc, self, resultCallback, backgroundCallback, submitCallback);
+        palette_ui.setFrame(o.rect(0, 68, w, h - 68));
+        native_ui.add(contents, palette_ui.view());
+        self.palette_ui = palette_ui;
         try self.search();
         _ = send(self.native, "makeFirstResponder:", bool, .{self.input});
         ui.native.textField(self.input).selectAll();
@@ -1117,7 +1098,7 @@ pub const Window = struct {
     pub fn search(self: *Window) !void {
         try self.filterResults();
         self.renderResults();
-        (ui.Scroll{ .node = v(self.results_scroll) }).scrollTo(.{});
+        if (self.palette_ui) |*palette_ui| palette_ui.resetScroll();
     }
     pub fn filterResults(self: *Window) !void {
         for (self.results.items) |r| r.deinit();
@@ -1193,8 +1174,25 @@ pub const Window = struct {
         if (self.searchAgent()) |harness| if (agent.ask(harness, question)) |chat| return chat;
         return searchEngine().target().url(str(question));
     }
+    fn computeFooterState(self: *Window, previous: ?palette.FooterState) palette.FooterState {
+        var state = palette.FooterState{};
+        if (self.selection < self.results.items.len) {
+            const result = self.results.items[self.selection];
+            if (eqText(result.action, "ask")) if (self.searchAgent()) |harness| agent.warm(harness);
+            state = .{
+                .enabled = true,
+                .has_address = result.address != null,
+                .action = if (eqText(result.action, "tab")) .switch_tab else if (eqText(result.action, "ask")) .ask_agent else if (result.address == null) .run_command else if (eqText(result.symbol, "magnifyingglass")) .search_web else .open,
+            };
+        }
+        if (self.bang_input.match(ui.native.textField(self.input).text())) |m| state.service = m.service;
+        if (previous == null or previous.?.service != state.service) {
+            send(self.input, "setPlaceholderString:", void, .{str(if (state.service) |service| service.prompt() else self.palettePlaceholder())});
+        }
+        return state;
+    }
     pub fn renderResults(self: *Window) void {
-        const rows = if (self.palette_rows) |*rows| rows else return;
+        const palette_ui = if (self.palette_ui) |*ui_view| ui_view else return;
         std.debug.assert(self.results.items.len <= palette.capacity);
         var entries: [palette.capacity]palette.Entry = undefined;
         for (self.results.items, 0..) |r, i| {
@@ -1206,29 +1204,13 @@ pub const Window = struct {
                 .tall = r.address != null or r.tab != null,
             };
         }
-        send(self.results_scroll, "tile", void, .{});
-        const viewport = native_ui.bounds(send(self.results_scroll, "contentView", Id, .{})).size;
-        // Reserve a gutter even while the overlay thumb is hidden or expanded.
-        rows.update(entries[0..self.results.items.len], self.selection, @max(0, viewport.width - 18), viewport.height);
-        self.updatePaletteActions();
+        const footer = self.computeFooterState(palette_ui.footerState());
+        palette_ui.update(entries[0..self.results.items.len], self.selection, footer);
     }
     fn updatePaletteActions(self: *Window) void {
-        const actions = if (self.palette_actions) |*controls| controls else return;
-        var state = palette_chrome.Footer.State{};
-        if (self.selection < self.results.items.len) {
-            const result = self.results.items[self.selection];
-            if (eqText(result.action, "ask")) if (self.searchAgent()) |harness| agent.warm(harness);
-            state = .{
-                .enabled = true,
-                .has_address = result.address != null,
-                .action = if (eqText(result.action, "tab")) .switch_tab else if (eqText(result.action, "ask")) .ask_agent else if (result.address == null) .run_command else if (eqText(result.symbol, "magnifyingglass")) .search_web else .open,
-            };
-        }
-        if (self.bang_input.match(ui.native.textField(self.input).text())) |m| state.service = m.service;
-        if (actions.state == null or actions.state.?.service != state.service) {
-            send(self.input, "setPlaceholderString:", void, .{str(if (state.service) |service| service.prompt() else self.palettePlaceholder())});
-        }
-        actions.update(state, native_ui.bounds(self.footer).size.width);
+        const palette_ui = if (self.palette_ui) |*ui_view| ui_view else return;
+        const footer = self.computeFooterState(palette_ui.footerState());
+        palette_ui.updateFooter(footer);
     }
     pub fn activateResult(self: *Window, modifiers: usize) !void {
         if (self.popup) return;
@@ -1312,76 +1294,44 @@ pub const Window = struct {
         if (o.text(query).len == 0) return;
         broder_find(self.web(), query, backwards, self, findDone);
     }
+    pub fn clearNativePage(self: *Window) void {
+        if (self.downloads_page) |page| {
+            page.destroy();
+            self.downloads_page = null;
+        }
+        if (self.native_page != null) {
+            native_ui.remove(self.native_page);
+            self.native_page = null;
+        }
+    }
+    fn clearDialogUi(self: *Window) void {
+        if (self.dialog_ui) |*dialog_ui| {
+            dialog_ui.deinit();
+            self.dialog_ui = null;
+        }
+    }
     fn renderNative(self: *Window, kind: model.Kind) !void {
-        self.clearDownloadProgress();
-        self.native_scroll = null;
+        self.clearNativePage();
         const page = native_ui.view("BroderView", native_ui.bounds(self.content));
         native_ui.background(page, self.contentBackground(), 0);
         native_ui.add(self.content, page);
         o.release(page);
         self.native_page = page;
+        if (kind == .downloads) {
+            const dl_page = try downloads_page.DownloadsPage.create(self);
+            errdefer dl_page.destroy();
+            dl_page.setFrame(native_ui.bounds(page));
+            native_ui.add(page, dl_page.view());
+            self.downloads_page = dl_page;
+            return;
+        }
         const width = @min(960, native_ui.bounds(page).size.width);
         const left = (native_ui.bounds(page).size.width - width) / 2;
         _ = ui.image(v(page), .{ .symbol = kind.symbol(), .frame = o.rect(left + 24, 25, 24, 24) });
         _ = ui.label(v(page), .{ .text = kind.title(), .frame = o.rect(left + 60, 22, width - 84, 32), .font_size = 22, .color = .primary });
-        if (kind == .downloads) {
-            const directory = if (self.downloadManager()) |m| o.text(send(m.directory(), "path", Id, .{})) else "~/Downloads";
-            _ = ui.label(v(page), .{ .text = directory, .frame = o.rect(left + 24, 74, width - 320, 24), .font_size = 13, .color = .secondary });
-            _ = self.ui_scope.button(v(page), .{ .title = "Show Folder", .frame = o.rect(left + width - 280, 70, 110, 28), .tag = 0, .on_click = ui.onClick(self, downloadFolder) });
-            _ = self.ui_scope.button(v(page), .{ .title = "Clear Finished", .frame = o.rect(left + width - 154, 70, 130, 28), .tag = 0, .on_click = ui.onClick(self, clearDownloads) });
-            const doc = native_ui.view("BroderView", o.rect(0, 0, width, 0));
-            self.native_scroll = ui.scroll(v(page), v(doc), .{ .frame = o.rect(left, 112, width, @max(0, native_ui.bounds(page).size.height - 112)) });
-            o.release(doc);
-            const rows = try self.store.db.query("SELECT id,name,status,destination,error,source,received_bytes,total_bytes,fraction,resume_data FROM downloads ORDER BY started_at DESC", &.{});
-            defer rows.deinit();
-            var y: f64 = 0;
-            while (try rows.next()) {
-                const downloading = std.mem.eql(u8, rows.text(2), "downloading");
-                const completed = std.mem.eql(u8, rows.text(2), "completed");
-                _ = ui.image(v(doc), .{ .symbol = if (completed) "doc" else "arrow.down.doc", .frame = o.rect(24, y + 24, 32, 32) });
-                _ = ui.label(v(doc), .{ .text = rows.text(1), .frame = o.rect(72, y + 18, width - 340, 24), .font_size = 14, .color = .primary });
-                const status = if (rows.isNull(4)) rows.text(2) else rows.text(4);
-                if (downloading) {
-                    const progress = ui.progress(v(doc), .{ .frame = o.rect(72, y + 48, width - 300, 12), .indeterminate = rows.integer(7) <= 0, .fraction = rows.real(8) });
-                    const label = ui.label(v(doc), .{ .text = o.text(downloadBytes(rows.integer(6), rows.integer(7))), .frame = o.rect(72, y + @as(f64, 60), width - 300, 18), .font_size = 12, .color = .secondary });
-                    try self.download_progress.append(alloc, .{ .id = o.retain(str(rows.text(0))), .progress = progress, .label = label });
-                } else _ = ui.label(v(doc), .{ .text = if (completed) "Completed" else if (std.mem.eql(u8, status, "cancelled")) "Cancelled" else if (std.mem.eql(u8, status, "interrupted")) "Interrupted" else status, .frame = o.rect(72, y + 44, width - 300, 20), .font_size = 12, .color = .secondary });
-                _ = ui.label(v(doc), .{ .text = o.text(send(a.url(rows.text(5)), "host", Id, .{})), .frame = o.rect(72, y + 80, width - 300, 18), .font_size = 12, .color = .secondary });
-                if (downloading) {
-                    _ = self.ui_scope.button(v(doc), .{ .title = "Cancel", .frame = o.rect(width - 110, y + 36, 86, 28), .tag = 0, .on_click = ui.onClick(self, cancelDownload), .identifier = rows.text(0) });
-                } else {
-                    if (completed and !rows.isNull(3)) {
-                        _ = self.ui_scope.button(v(doc), .{ .title = "Open", .frame = o.rect(width - 260, y + 36, 80, 28), .tag = 0, .on_click = ui.onClick(self, openDownload), .identifier = rows.text(0) });
-                        _ = self.ui_scope.button(v(doc), .{ .title = "Show in Finder", .frame = o.rect(width - 176, y + 36, 116, 28), .tag = 0, .on_click = ui.onClick(self, revealDownload), .identifier = rows.text(0) });
-                    } else if (!rows.isNull(5) or !rows.isNull(9)) {
-                        _ = self.ui_scope.button(v(doc), .{ .title = "Retry", .frame = o.rect(width - 150, y + 36, 80, 28), .tag = 0, .on_click = ui.onClick(self, retryDownload), .identifier = rows.text(0) });
-                    }
-                    _ = self.ui_scope.button(v(doc), .{ .title = "×", .frame = o.rect(width - 52, y + 36, 28, 28), .tag = 0, .on_click = ui.onClick(self, removeDownload), .identifier = rows.text(0) });
-                }
-                y += 112;
-            }
-            if (y == 0) {
-                _ = ui.image(v(doc), .{ .symbol = "arrow.down.circle", .frame = o.rect(width / 2 - 24, 130, 48, 48) });
-                _ = ui.label(v(doc), .{ .text = "No Downloads", .frame = o.rect(width / 2 - 200, 195, 400, 30), .font_size = 22, .color = .primary, .alignment = .center });
-                _ = ui.label(v(doc), .{ .text = if (self.mode == .private) "Files remain on disk after private browsing ends." else "Files you download will appear here.", .frame = o.rect(width / 2 - 220, 235, 440, 24), .font_size = 13, .color = .secondary, .alignment = .center });
-                y = 330;
-            }
-            native_ui.frame(doc, o.rect(0, 0, width, y));
-        }
-    }
-    fn clearDownloadProgress(self: *Window) void {
-        for (self.download_progress.items) |row| o.release(row.id);
-        self.download_progress.clearRetainingCapacity();
     }
     fn updateDownloadProgress(self: *Window) !void {
-        const rows = try self.store.db.query("SELECT id,received_bytes,total_bytes,fraction FROM downloads WHERE status='downloading'", &.{});
-        defer rows.deinit();
-        while (try rows.next()) for (self.download_progress.items) |row| {
-            if (!eqText(row.id, rows.text(0))) continue;
-            send(ui.native.id(row.progress), "setIndeterminate:", void, .{rows.integer(2) <= 0});
-            row.progress.setFraction(rows.real(3));
-            row.label.setText(o.text(downloadBytes(rows.integer(1), rows.integer(2))));
-        };
+        if (self.downloads_page) |page| try page.updateProgress();
     }
     fn presentDialog(self: *Window, dialog: Dialog, height: f64) struct { panel: Id, width: f64 } {
         self.cancelFilePanel();
@@ -1408,25 +1358,42 @@ pub const Window = struct {
         const surface = self.presentDialog(.{ .tab = tab, .block = broder_block_copy(block), .kind = kind, .origin = o.retain(origin) }, h);
         const panel = surface.panel;
         const w = surface.width;
-        _ = ui.label(v(panel), .{ .text = if (kind == .permission) "Website Permission" else "Website Message", .frame = o.rect(24, 24, w - 48, 26), .font_size = 20, .color = .primary });
-        _ = ui.label(v(panel), .{ .text = o.text(message), .frame = o.rect(24, 66, w - 48, 100), .font_size = 14, .color = .primary });
-        _ = ui.label(v(panel), .{ .text = o.text(if (kind == .permission) origin else tab.url), .frame = o.rect(24, h - 84, w - 48, 18), .font_size = 11, .color = .secondary });
-        if (kind == .prompt) {
-            self.dialog_input = ui.native.id(self.ui_scope.textField(v(panel), .{ .placeholder = "Response", .frame = o.rect(24, 160, w - 48, 28), .on_change = ui.onChange(ui.TextField, self, textChanged), .on_command = ui.onCommand(self, textCommand) }));
-            ui.native.textField(self.dialog_input).setText(o.text(default_text));
+        if (kind == .alert or kind == .confirm or kind == .permission) {
+            const dialog_kind: rui_dialogs.WebDialogKind = switch (kind) {
+                .alert => .alert,
+                .confirm => .confirm,
+                .permission => .permission,
+                else => unreachable,
+            };
+            const dialog_ui = rui_dialogs.createWebDialog(self, dialog_kind, o.text(message), o.text(if (kind == .permission) origin else tab.url)) catch |e| {
+                report(e);
+                return;
+            };
+            dialog_ui.setFrame(native_ui.bounds(panel));
+            native_ui.add(panel, dialog_ui.view());
+            self.dialog_ui = dialog_ui;
+            _ = send(self.native, "makeFirstResponder:", bool, .{dialog_ui.view()});
+            return;
         }
-        if (kind == .permission) _ = self.ui_scope.button(v(panel), .{ .title = "Block", .frame = o.rect(24, h - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, permissionBlock) });
-        if (kind != .alert) _ = self.ui_scope.button(v(panel), .{ .title = if (kind == .permission) "Not Now" else "Cancel", .frame = o.rect(w - 210, h - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, dialogCancel) });
-        const accept = ui.native.id(self.ui_scope.button(v(panel), .{ .title = if (kind == .permission) "Allow" else "OK", .frame = o.rect(w - 112, h - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, dialogAccept), .key = "\r" }));
-        _ = send(self.native, "makeFirstResponder:", bool, .{if (kind == .prompt) self.dialog_input else accept});
+        _ = ui.label(v(panel), .{ .text = "Website Message", .frame = o.rect(24, 24, w - 48, 26), .font_size = 20, .color = .primary });
+        _ = ui.label(v(panel), .{ .text = o.text(message), .frame = o.rect(24, 66, w - 48, 100), .font_size = 14, .color = .primary });
+        _ = ui.label(v(panel), .{ .text = o.text(tab.url), .frame = o.rect(24, h - 84, w - 48, 18), .font_size = 11, .color = .secondary });
+        self.dialog_input = ui.native.id(self.ui_scope.textField(v(panel), .{ .placeholder = "Response", .frame = o.rect(24, 160, w - 48, 28), .on_change = ui.onChange(ui.TextField, self, textChanged), .on_command = ui.onCommand(self, textCommand) }));
+        ui.native.textField(self.dialog_input).setText(o.text(default_text));
+        _ = self.ui_scope.button(v(panel), .{ .title = "Cancel", .frame = o.rect(w - 210, h - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, dialogCancel) });
+        _ = self.ui_scope.button(v(panel), .{ .title = "OK", .frame = o.rect(w - 112, h - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, dialogAccept), .key = "\r" });
+        _ = send(self.native, "makeFirstResponder:", bool, .{self.dialog_input});
     }
     pub fn showNotice(self: *Window, tab: *Tab, title: []const u8, message: []const u8) void {
         const surface = self.presentDialog(.{ .tab = tab, .block = null, .kind = .notice }, 170);
-        const w = surface.width;
-        _ = ui.label(v(surface.panel), .{ .text = title, .frame = o.rect(24, 24, w - 48, 26), .font_size = 20, .color = .primary });
-        _ = ui.label(v(surface.panel), .{ .text = message, .frame = o.rect(24, 62, w - 48, 44), .font_size = 13, .color = .secondary });
-        const accept = ui.native.id(self.ui_scope.button(v(surface.panel), .{ .title = "OK", .frame = o.rect(w - 112, 170 - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, dialogAccept), .key = "\r" }));
-        _ = send(self.native, "makeFirstResponder:", bool, .{accept});
+        const dialog_ui = rui_dialogs.createNotice(self, title, message) catch |e| {
+            report(e);
+            return;
+        };
+        dialog_ui.setFrame(native_ui.bounds(surface.panel));
+        native_ui.add(surface.panel, dialog_ui.view());
+        self.dialog_ui = dialog_ui;
+        _ = send(self.native, "makeFirstResponder:", bool, .{dialog_ui.view()});
     }
     /// Names the selected page's bookmark and picks or types its group. An
     /// existing bookmark is edited and can be removed; Cancel changes nothing.
@@ -1542,6 +1509,7 @@ pub const Window = struct {
         // immediately ask for another permission or navigate this tab.
         self.dialog = null;
         self.dialog_input = null;
+        self.clearDialogUi();
         self.dismissPalette();
         switch (d.kind) {
             .alert => broder_alert_done(d.block),
@@ -1785,10 +1753,7 @@ pub fn load(w: *Window, tab: *Tab, url: Id) !void {
     }
     if (w.native_page != null and tab == w.selected()) {
         if (w.palette_embedded) w.dismissPalette();
-        native_ui.remove(w.native_page);
-        w.native_page = null;
-        w.native_scroll = null;
-        w.clearDownloadProgress();
+        w.clearNativePage();
     }
     if (tab == w.selected()) {
         try w.attach();
@@ -2314,6 +2279,10 @@ fn keyEquivalent(self: Id, _: o.Sel, event: Id) callconv(.c) bool {
             return true;
         }
     }
+    if ((key == 36 or key == 76) and flags == 0 and w.dialog_ui != null) {
+        w.finishDialog(true);
+        return true;
+    }
     if ((key == 36 or key == 76) and flags & command != 0 and w.store.palette) {
         const editor = send(w.input, "currentEditor", Id, .{});
         if (!send(editor, "hasMarkedText", bool, .{})) {
@@ -2630,14 +2599,14 @@ fn currentModifiers() usize {
     // Besides avoiding a release-before-dispatch race, this isolates local test input.
     return send(send(application, "currentEvent", Id, .{}), "modifierFlags", usize, .{});
 }
-fn resultCallback(w: *Window, sender: ui.Button) void {
-    w.selection = @as(usize, @intCast(sender.tag()));
+fn resultCallback(w: *Window, index: usize) void {
+    w.selection = index;
     w.activateResult(currentModifiers()) catch |e| report(e);
 }
-fn submitCallback(w: *Window, _: ui.Button) void {
+fn submitCallback(w: *Window) void {
     w.activateResult(currentModifiers()) catch |e| report(e);
 }
-fn backgroundCallback(w: *Window, _: ui.Button) void {
+fn backgroundCallback(w: *Window) void {
     w.activateResult(command) catch |e| report(e);
 }
 fn dismissCallback(w: *Window, _: ui.Button) void {
@@ -2701,7 +2670,7 @@ pub fn textCommand(w: *Window, field: ui.TextField, key: ui.Command) bool {
             if (w.results.items.len > 0) {
                 const count = w.results.items.len;
                 w.selection = if (key == .down) (w.selection + 1) % count else (w.selection + count - 1) % count;
-                if (w.palette_rows) |*rows| rows.select(w.selection);
+                if (w.palette_ui) |*palette_ui| palette_ui.select(w.selection);
                 w.updatePaletteActions();
             }
             return true;
@@ -2778,18 +2747,22 @@ fn refreshNative(kind: model.Kind) void {
     for (windows.items) |w| {
         if (w.closed) continue;
         if (w.selected()) |tab| if (tab.kind == kind) {
-            const position = if (w.native_scroll) |scroll| scroll.position() else o.Point{};
-            if (w.native_page != null) native_ui.remove(w.native_page);
+            if (kind == .downloads) {
+                if (w.downloads_page) |page| {
+                    page.sync() catch |e| report(e);
+                    continue;
+                }
+            }
+            w.clearNativePage();
             w.renderNative(kind) catch |e| report(e);
-            if (w.native_scroll) |scroll| scroll.scrollTo(position);
         };
     }
 }
 var download_host: Id = null;
-fn cancelDownload(w: *Window, sender: ui.Button) void {
-    if (w.downloadManager()) |m| m.cancel(sender.identifier());
+pub fn cancelDownloadById(w: *Window, id: []const u8) void {
+    if (w.downloadManager()) |m| m.cancel(id);
 }
-pub fn retryDownload(w: *Window, sender: ui.Button) void {
+pub fn retryDownloadById(w: *Window, id: []const u8) void {
     const manager = w.downloadManager() orelse return;
     const host = if (w.session) |owner| blk: {
         if (owner.download_host == null) {
@@ -2808,31 +2781,31 @@ pub fn retryDownload(w: *Window, sender: ui.Button) void {
         }
         break :blk download_host;
     };
-    manager.retry(sender.identifier(), host) catch |e| report(e);
+    manager.retry(id, host) catch |e| report(e);
 }
-fn removeDownload(w: *Window, sender: ui.Button) void {
-    w.store.db.execute("DELETE FROM downloads WHERE id=? AND status!='downloading'", &.{value(str(sender.identifier()))}) catch |e| report(e);
+pub fn removeDownloadById(w: *Window, id: []const u8) void {
+    w.store.db.execute("DELETE FROM downloads WHERE id=? AND status!='downloading'", &.{value(str(id))}) catch |e| report(e);
     downloadsChanged();
 }
-fn clearDownloads(w: *Window, _: ui.Button) void {
+pub fn clearFinishedDownloads(w: *Window) void {
     w.store.db.exec("DELETE FROM downloads WHERE status!='downloading'") catch |e| report(e);
     downloadsChanged();
 }
-fn downloadFolder(w: *Window, _: ui.Button) void {
+pub fn openDownloadFolder(w: *Window) void {
     if (w.downloadManager()) |m| {
         _ = send(send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{}), "openURL:", bool, .{m.directory()});
     }
 }
-fn openDownload(w: *Window, sender: ui.Button) void {
+pub fn openDownloadById(w: *Window, id: []const u8) void {
     const db = w.store.db;
-    const target = db.string("SELECT destination FROM downloads WHERE id=? AND status='completed'", &.{value(str(sender.identifier()))}) catch return;
+    const target = db.string("SELECT destination FROM downloads WHERE id=? AND status='completed'", &.{value(str(id))}) catch return;
     if (target != null) {
         _ = send(send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{}), "openURL:", bool, .{a.url(o.text(target))});
     }
 }
-fn revealDownload(w: *Window, sender: ui.Button) void {
+pub fn revealDownloadById(w: *Window, id: []const u8) void {
     const db = w.store.db;
-    const target = db.string("SELECT destination FROM downloads WHERE id=?", &.{value(str(sender.identifier()))}) catch return;
+    const target = db.string("SELECT destination FROM downloads WHERE id=?", &.{value(str(id))}) catch return;
     if (target != null) send(send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{}), "activateFileViewerSelectingURLs:", void, .{send(o.cls("NSArray"), "arrayWithObject:", Id, .{a.url(o.text(target))})});
 }
 pub fn downloadBytes(received: i64, total: i64) Id {
@@ -2934,7 +2907,7 @@ fn savePermission(w: *Window, d: Dialog, decision: policies.Decision) void {
     }
     if (changed) notifyInternal(.settings, w.store.db);
 }
-fn permissionBlock(w: *Window, _: ui.Button) void {
+pub fn blockPermissionDialog(w: *Window) void {
     if (w.dialog) |d| {
         savePermission(w, d, .block);
         w.finishDialog(false);
@@ -3144,8 +3117,8 @@ pub fn closeWindow(w: *Window) void {
         send(editor, "setString:", void, .{str("")});
     }
     w.ui_scope.cancel();
-    if (w.palette_rows) |*rows| rows.deinit();
-    w.palette_rows = null;
+    if (w.palette_ui) |*palette_ui| palette_ui.deinit();
+    w.palette_ui = null;
     for (w.tabs.items) |tab| endTabActivity(w, tab, if (terminating) .quit else .close);
     w.closed = true;
     syncExtensions();
@@ -3160,10 +3133,9 @@ pub fn closeWindow(w: *Window) void {
         };
         if (!saved) w.store.db.execute("DELETE FROM windows WHERE id=?", &.{value(w.store.window)}) catch |e| report(e);
     } else if (w.mode == .private) w.store.db.execute("DELETE FROM windows WHERE id=?", &.{value(w.store.window)}) catch |e| report(e);
+    w.clearDialogUi();
+    w.clearNativePage();
     native_ui.clear(w.content);
-    w.native_page = null;
-    w.clearDownloadProgress();
-    w.download_progress.deinit(alloc);
     w.releaseStorage();
 }
 fn shouldTerminate(_: Id, _: o.Sel, _: Id) callconv(.c) usize {
