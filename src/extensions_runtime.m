@@ -5,14 +5,23 @@
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #import <CommonCrypto/CommonDigest.h>
+#import <ImageIO/ImageIO.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <CoreAudio/CoreAudio.h>
+#import <CoreAudio/AudioHardwareTapping.h>
+#import <CoreAudio/CATapDescription.h>
+#import <os/lock.h>
+#import <dlfcn.h>
 #import <sys/stat.h>
 
 static NSError *BRError(NSString *message) { return [NSError errorWithDomain:@"BroderExtensions" code:1 userInfo:@{NSLocalizedDescriptionKey:message}]; }
 static id BRValue(id value) { return value == NSNull.null ? nil : value; }
+static double BRBounded(id value, double low, double high, double fallback) { return [value isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)value)!=CFBooleanGetTypeID() && isfinite([value doubleValue]) ? MIN(high,MAX(low,[value doubleValue])) : fallback; }
+static NSString *BROrigin(NSURL *url) { return url ? [NSString stringWithFormat:@"%@://%@:%@",url.scheme.lowercaseString,url.host.lowercaseString ?: @"",url.port ?: @""] : nil; }
 static BOOL BRWebsite(NSURL *url) { return [@[@"http", @"https"] containsObject:url.scheme.lowercaseString] || [[url.absoluteString componentsSeparatedByString:@"#"].firstObject isEqual:@"about:blank"]; }
 static NSSet<NSString *> *BRSupportedPermissions(void) {
     static NSSet *permissions; static dispatch_once_t once;
-    dispatch_once(&once, ^{ permissions=[NSSet setWithArray:@[@"activeTab",@"tabs",@"scripting",@"storage",WKWebExtensionPermissionCookies,@"contextMenus",@"menus",@"sidePanel",@"alarms",@"webNavigation",@"webRequest",@"declarativeNetRequest",@"declarativeNetRequestWithHostAccess",@"declarativeNetRequestFeedback",@"clipboardRead",@"clipboardWrite",@"unlimitedStorage",@"identity",@"offscreen",@"idle",@"system.display",@"notifications"]]; });
+    dispatch_once(&once, ^{ permissions=[NSSet setWithArray:@[@"activeTab",@"tabs",@"scripting",@"storage",WKWebExtensionPermissionCookies,@"contextMenus",@"menus",@"sidePanel",@"alarms",@"webNavigation",@"webRequest",@"declarativeNetRequest",@"declarativeNetRequestWithHostAccess",@"declarativeNetRequestFeedback",@"clipboardRead",@"clipboardWrite",@"unlimitedStorage",@"identity",@"offscreen",@"idle",@"system.display",@"notifications",@"tabCapture"]]; });
     return permissions;
 }
 // An extension installed before Broder used Chromium's scheme keeps WebKit's,
@@ -20,6 +29,7 @@ static NSSet<NSString *> *BRSupportedPermissions(void) {
 // New installs get Chromium's: store extensions build chrome-extension:// addresses
 // themselves, and bundlers find an extension's own files by looking for that scheme.
 static NSArray<NSString *> *BRExtensionSchemes(void) { return @[@"webkit-extension",@"chrome-extension"]; }
+static NSString * const BRCaptureWarning=@"While this extension records the sound of a tab, Broder mutes every other tab: macOS hands Broder the sound of all its tabs as one mix.";
 static BOOL BRKeys(NSDictionary *params, NSArray *keys) { return [params isKindOfClass:NSDictionary.class] && params.count == keys.count && [[NSSet setWithArray:params.allKeys] isEqual:[NSSet setWithArray:keys]]; }
 static NSString *BRIcon(NSImage *image) {
     NSData *tiff = image.TIFFRepresentation;
@@ -109,6 +119,15 @@ static BOOL BRInstallCompat(NSURL *package, NSError **error) {
 @interface WKWebExtensionContext (BroderSidebarSPI)
 - (id<BRSidebarSPI>)sidebarForTab:(id<WKWebExtensionTab>)tab;
 @end
+@interface WKWebView (BroderCloseSPI)
+- (void)_close;
+- (pid_t)_gpuProcessIdentifier;
+- (NSInteger)_mediaMutedState;
+- (void)_setPageMuted:(NSInteger)state;
+@end
+@interface WKWebExtensionContext (BroderBackgroundSPI)
+- (WKWebView *)_backgroundWebView;
+@end
 @protocol BRFeatureSPI <NSObject>
 @property(readonly) NSString *key;
 @end
@@ -154,6 +173,14 @@ static BOOL BRSidebarAvailable(void) {
 @property BOOL restartRequired;
 @property BOOL loading;
 @property(copy) NSString *failure;
+// Tabs the user invoked this extension on, each with the origin it showed
+// then. Chromium lets an extension capture only such a tab.
+@property(strong) NSMutableDictionary<NSString *, NSString *> *invoked;
+// WebKit numbers tabs itself and cannot turn a number back into one of
+// Broder's tabs. While this set exists, a tab WebKit asks for its zoom joins
+// it, so a tabs.getZoom call between two of the compatibility script's
+// messages shows which tab the script means.
+@property(strong) NSMutableSet<NSString *> *zoomAsked;
 @end
 @implementation BREEntry @end
 // The pop-up window behind identity.launchWebAuthFlow. It ends when its page
@@ -168,10 +195,182 @@ static BOOL BRSidebarAvailable(void) {
 // The hidden page behind chrome.offscreen: at most one per extension, as in Chromium.
 @interface BREOffscreen : NSObject
 @property(strong) WKWebView *web;
+// Never shown. A page outside every window starts no audio or video, and
+// playing or recording is what extensions open an offscreen document for.
+@property(strong) NSWindow *window;
+@property(strong) WKNavigation *navigation;
 @property(copy) NSString *identifier;
 @property(copy) void (^loaded)(id,NSError *);
 @end
 @implementation BREOffscreen @end
+// A stream ID from tabCapture.getMediaStreamId: leave for one extension to
+// capture one tab, good for one use and not for long.
+@interface BRECaptureTicket : NSObject
+@property(copy) NSString *extension;
+@property(copy) NSString *tab;
+@property(copy) NSString *origin;
+// The tab as WebKit numbers it, which only the extension's side knows.
+@property(strong) NSNumber *number;
+@property NSTimeInterval expires;
+@end
+@implementation BRECaptureTicket @end
+// Where the sound of captured tabs comes from. The runtime tests put a tone
+// of their own making in its place.
+@protocol BRECaptureSound <NSObject>
+// Runs off the main thread, because macOS can hold a tap back until the user
+// has answered its question about recording system audio.
+- (instancetype)initWithProcess:(pid_t)process;
+@property(readonly) double rate;
+// Whether the sound no longer has the sample rate it started with, as it may
+// when the Mac switches to another output device.
+@property(readonly) BOOL stale;
+// The samples that arrived since the last call: 32-bit floats, left and right in turn.
+- (NSData *)drain;
+- (void)stop;
+@end
+// Listens to everything WebKit's GPU process plays. That one process plays the
+// sound of every page in Broder, already mixed together, and macOS offers no
+// tap on a single page. Listening changes nothing about what the user hears.
+@interface BRETap : NSObject <BRECaptureSound>
+@end
+static double BRTapRate(AudioObjectID tap) {
+    AudioObjectPropertyAddress address={kAudioTapPropertyFormat,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
+    AudioStreamBasicDescription format={0}; UInt32 size=sizeof format;
+    if (AudioObjectGetPropertyData(tap,&address,0,NULL,&size,&format)) return 0;
+    BOOL floats=format.mFormatID==kAudioFormatLinearPCM && (format.mFormatFlags & kAudioFormatFlagIsFloat) && format.mBitsPerChannel==32;
+    return floats && format.mChannelsPerFrame==2 && !(format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) ? format.mSampleRate : 0;
+}
+@implementation BRETap {
+    AudioObjectID _tap;
+    AudioObjectID _device;
+    AudioDeviceIOProcID _reader;
+    os_unfair_lock _lock;
+    // The last second of sound that nobody has collected, as a ring of samples.
+    float *_ring;
+    size_t _size;
+    size_t _start;
+    size_t _count;
+}
+@synthesize rate=_rate;
+- (instancetype)initWithProcess:(pid_t)process {
+    if (!(self=[super init])) return nil;
+    _lock=OS_UNFAIR_LOCK_INIT;
+    AudioObjectPropertyAddress address={kAudioHardwarePropertyTranslatePIDToProcessObject,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
+    AudioObjectID player=kAudioObjectUnknown; UInt32 size=sizeof player;
+    // A process that has played nothing yet is unknown to Core Audio.
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject,&address,sizeof process,&process,&size,&player) || player==kAudioObjectUnknown) return nil;
+    CATapDescription *description=[[CATapDescription alloc] initStereoMixdownOfProcesses:@[@(player)]];
+    description.name=@"Broder tab capture"; description.privateTap=YES; description.muteBehavior=CATapUnmuted;
+    if (AudioHardwareCreateProcessTap(description,&_tap)) { _tap=kAudioObjectUnknown; return nil; }
+    _rate=BRTapRate(_tap);
+    // A tap is read through a device made for it, which nothing else on the Mac can see.
+    NSDictionary *reading=@{@kAudioAggregateDeviceNameKey:description.name,@kAudioAggregateDeviceUIDKey:NSUUID.UUID.UUIDString,@kAudioAggregateDeviceIsPrivateKey:@YES,@kAudioAggregateDeviceIsStackedKey:@NO,@kAudioAggregateDeviceTapAutoStartKey:@YES,@kAudioAggregateDeviceSubDeviceListKey:@[],@kAudioAggregateDeviceTapListKey:@[@{@kAudioSubTapDriftCompensationKey:@NO,@kAudioSubTapUIDKey:description.UUID.UUIDString}]};
+    if (!_rate || AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)reading,&_device)) { _device=kAudioObjectUnknown; [self stop]; return nil; }
+    _size=2*(size_t)_rate; _ring=malloc(_size*sizeof(float));
+    if (!_ring) { [self stop]; return nil; }
+    // The block keeps this object alive until stop takes the block back from Core Audio.
+    OSStatus failure=AudioDeviceCreateIOProcIDWithBlock(&_reader,_device,dispatch_queue_create("org.libred.broder.tabcapture.sound",DISPATCH_QUEUE_SERIAL),^(const AudioTimeStamp *now,const AudioBufferList *input,const AudioTimeStamp *inputTime,AudioBufferList *output,const AudioTimeStamp *outputTime) {
+        if (!input->mNumberBuffers || !input->mBuffers[0].mData) return;
+        const float *arrived=input->mBuffers[0].mData; size_t count=(input->mBuffers[0].mDataByteSize/sizeof(float))&~(size_t)1;
+        if (!count) return;
+        if (count>self->_size) { arrived+=count-self->_size; count=self->_size; }
+        os_unfair_lock_lock(&self->_lock);
+        // When the ring is full, the oldest sound makes room.
+        size_t excess=self->_count+count>self->_size ? self->_count+count-self->_size : 0;
+        self->_start=(self->_start+excess)%self->_size; self->_count-=excess;
+        size_t end=(self->_start+self->_count)%self->_size,first=MIN(count,self->_size-end);
+        memcpy(self->_ring+end,arrived,first*sizeof(float));
+        if (count>first) memcpy(self->_ring,arrived+first,(count-first)*sizeof(float));
+        self->_count+=count;
+        os_unfair_lock_unlock(&self->_lock);
+    });
+    if (failure || AudioDeviceStart(_device,_reader)) { [self stop]; return nil; }
+    return self;
+}
+- (BOOL)stale {
+    AudioObjectPropertyAddress aliveAddress={kAudioDevicePropertyDeviceIsAlive,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
+    UInt32 alive=0,size=sizeof alive;
+    return _device==kAudioObjectUnknown || AudioObjectGetPropertyData(_device,&aliveAddress,0,NULL,&size,&alive) || !alive || BRTapRate(_tap)!=_rate;
+}
+- (NSData *)drain {
+    os_unfair_lock_lock(&_lock); size_t waiting=_count; os_unfair_lock_unlock(&_lock);
+    if (!waiting) return nil;
+    NSMutableData *taken=[NSMutableData dataWithLength:waiting*sizeof(float)]; float *samples=taken.mutableBytes;
+    if (!samples) return nil;
+    // Whatever arrived while that memory was made, the ring still holds at least as much as it did.
+    os_unfair_lock_lock(&_lock);
+    waiting=MIN(waiting,_count);
+    size_t first=MIN(waiting,_size-_start);
+    if (first) memcpy(samples,_ring+_start,first*sizeof(float));
+    if (waiting>first) memcpy(samples+first,_ring,(waiting-first)*sizeof(float));
+    _start=(_start+waiting)%_size; _count-=waiting;
+    os_unfair_lock_unlock(&_lock);
+    taken.length=waiting*sizeof(float);
+    return taken;
+}
+- (void)stop {
+    if (_reader) { AudioDeviceStop(_device,_reader); AudioDeviceDestroyIOProcID(_device,_reader); _reader=NULL; }
+    if (_device!=kAudioObjectUnknown) { AudioHardwareDestroyAggregateDevice(_device); _device=kAudioObjectUnknown; }
+    if (_tap!=kAudioObjectUnknown) { AudioHardwareDestroyProcessTap(_tap); _tap=kAudioObjectUnknown; }
+}
+- (void)dealloc { free(_ring); }
+@end
+// Whether macOS lets Broder record what it plays: 0 yes, 1 no, 2 not asked
+// yet, in which case macOS asks the user when the first tap is made. A tap
+// that may not listen is handed silence and no error. macOS offers apps no
+// way to find out which it is, so this asks its privacy database the way it
+// asks itself, and takes yes for an answer where that way is gone. The answer
+// takes milliseconds. The runtime tests answer in its place.
+static int BRAskSoundPermission(void) {
+    static int (*preflight)(CFStringRef,CFDictionaryRef); static dispatch_once_t once;
+    dispatch_once(&once,^{ void *privacy=dlopen("/System/Library/PrivateFrameworks/TCC.framework/TCC",RTLD_LAZY); preflight=privacy ? dlsym(privacy,"TCCAccessPreflight") : NULL; });
+    return preflight ? preflight(CFSTR("kTCCServiceAudioCapture"),NULL) : 0;
+}
+static int (*BRSoundPermission)(void)=BRAskSoundPermission;
+// Stopping a tap talks to Core Audio, which the main thread should not wait for.
+static void BRStopSound(id<BRECaptureSound> sound) {
+    if (sound) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{ [sound stop]; });
+}
+// A silenced page goes on playing, into nothing, and can do nothing about it.
+// The other things WebKit can mute for a page, its camera and microphone, stay
+// as they are. _WKMediaAudioMuted is 1.
+static void BRSilence(WKWebView *web, BOOL silent) {
+    NSInteger state=[web _mediaMutedState], wanted=silent ? state|1 : state&~(NSInteger)1;
+    if (wanted!=state) [web _setPageMuted:wanted];
+}
+// A tab being captured for the extension page at the other end of the port.
+// Video is a JPEG picture of the tab's page per frame. At most one frame is
+// being made, one waits and one is on its way, so a slow tab, a busy Broder or
+// a busy receiving page lowers the frame rate and never builds a backlog.
+// Sound comes in short pieces, and a page that stops taking them is owed no
+// more than about a second.
+@interface BRECapture : NSObject
+@property(copy) NSString *extension;
+@property(copy) NSString *tab;
+@property(strong) NSNumber *number;
+@property(strong) WKWebExtensionMessagePort *port;
+@property BOOL video;
+@property BOOL audio;
+// Pieces of sound sent that the page has not yet said it took.
+@property NSUInteger unheard;
+@property CGSize limit;
+@property NSTimeInterval interval;
+// Pixels WebKit paints per point of the tab's view, learnt from each snapshot.
+@property double pixelsPerPoint;
+// Counts snapshots, so that an answer to an abandoned one is recognised.
+@property NSUInteger shot;
+@property NSTimeInterval shotAt;
+@property NSTimeInterval earliest;
+@property BOOL shooting;
+@property BOOL waiting;
+@property BOOL sent;
+@property(copy) NSString *held;
+@end
+@implementation BRECapture @end
+// How far the tab's picture shrinks to fit what the extension asked for. It never grows.
+static CGFloat BRCaptureShrink(BRECapture *capture, WKWebView *web) {
+    return MIN(1,MIN(capture.limit.width/(NSWidth(web.bounds)*capture.pixelsPerPoint),capture.limit.height/(NSHeight(web.bounds)*capture.pixelsPerPoint)));
+}
 @interface BREReply : NSObject
 @property void *token;
 @property BroderExtensionsReply callback;
@@ -217,6 +416,36 @@ static BOOL BRSidebarAvailable(void) {
 @property(strong) NSMutableDictionary<NSString *, BREOffscreen *> *offscreen;
 @property(strong) NSMutableArray<NSWindow *> *pages;
 @property(strong) NSMutableDictionary<NSString *, NSMutableOrderedSet<NSString *> *> *notifications;
+@property(strong) NSMutableDictionary<NSString *, BRECaptureTicket *> *captureTickets;
+// Chromium gives a stream ID ten seconds to be used.
+@property NSTimeInterval captureTicketLifetime;
+@property(strong) NSMutableArray<BRECapture *> *captures;
+@property(strong) dispatch_queue_t captureQueue;
+@property(strong) NSTimer *captureWatch;
+// Keeps macOS from slowing Broder's timers while it sits behind other apps,
+// which is where a browser recording a meeting often is.
+@property(strong) id<NSObject> captureActivity;
+@property(strong) Class captureSoundClass;
+// One for all captures: every tab's sound arrives in the same mix.
+@property(strong) id<BRECaptureSound> captureSound;
+@property pid_t captureSoundProcess;
+@property BOOL captureSoundStarting;
+@property NSUInteger captureSoundGeneration;
+@property(strong) NSTimer *captureSoundTimer;
+@property NSUInteger captureSoundTicks;
+// What BRSoundPermission said when the sound was last asked for.
+@property int captureSoundPermission;
+// Tabs the user let sound while another tab's sound is recorded, which puts
+// their sound in the recording too. Forgotten when that recording ends.
+@property(strong) NSMutableSet<NSString *> *captureHeard;
+- (BRECaptureTicket *)takeCaptureTicket:(NSString *)streamId extension:(NSString *)identifier;
+- (void)endCapture:(BRECapture *)capture;
+- (void)silencePages;
+- (NSString *)recorder:(NSString *)extension;
+- (void)reportSoundRefused:(NSString *)extension tab:(NSString *)tab;
+- (int)captureState:(NSString *)tab;
+- (NSString *)captureNote:(NSString *)tab;
+- (void)fillCaptureMenu:(NSMenu *)menu tab:(NSString *)tab;
 - (void)finishAuthFlow:(BREAuthFlow *)flow url:(NSURL *)url failure:(NSString *)failure;
 - (void)closeOffscreen:(NSString *)identifier failure:(NSString *)failure;
 - (NSDictionary *)snapshot;
@@ -303,6 +532,10 @@ static BOOL BRSidebarAvailable(void) {
 - (BOOL)shouldGrantPermissionsOnUserGestureForWebExtensionContext:(WKWebExtensionContext *)context { return [self.manager liveTab:self]; }
 - (BOOL)shouldBypassPermissionsForWebExtensionContext:(WKWebExtensionContext *)context { return NO; }
 - (CGSize)sizeForWebExtensionContext:(WKWebExtensionContext *)context { return self.web.bounds.size; }
+- (double)zoomFactorForWebExtensionContext:(WKWebExtensionContext *)context {
+    [self.manager.entries[context.uniqueIdentifier].zoomAsked addObject:self.identifier];
+    return [self.manager liveTab:self] && self.web ? self.web.pageZoom : 1;
+}
 - (void)loadURL:(NSURL *)url forWebExtensionContext:(WKWebExtensionContext *)context completionHandler:(void (^)(NSError *))completion {
     if (![self.manager liveTab:self] || !BRWebsite(url)) { completion(BRError(@"Only regular HTTP(S) pages and blank tabs can be opened.")); return; }
     void *result = self.manager.navigate(0, (__bridge void *)self.window.native, (__bridge void *)self.identifier, (__bridge void *)url);
@@ -330,6 +563,8 @@ static BOOL BRSidebarAvailable(void) {
 - (CGRect)screenFrameForWebExtensionContext:(WKWebExtensionContext *)context { return self.native.screen.frame; }
 - (void)focusForWebExtensionContext:(WKWebExtensionContext *)context completionHandler:(void (^)(NSError *))completion {
     if (!self.active || ![self.manager liveTab:self.active]) { completion(BRError(@"No accessible tab in this window.")); return; }
+    // Never order hidden test windows.
+    if (self.native.visible) [self.native makeKeyAndOrderFront:nil];
     [self.active activateForWebExtensionContext:context completionHandler:completion];
 }
 @end
@@ -438,7 +673,10 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
 }
 - (void)openSidebar:(NSMenuItem *)sender {
     BREEntry *entry=self.manager.entries[sender.representedObject]; BREWindow *window=[self.manager windowForNative:self.native];
-    if (!BRSidebarAvailable() || ![self.manager liveTab:window.active]) return;
+    if (!BRSidebarAvailable() || !entry.context.loaded || ![self.manager liveTab:window.active]) return;
+    [entry.context userGesturePerformedInTab:window.active];
+    if (!entry.invoked) entry.invoked=[NSMutableDictionary new];
+    entry.invoked[window.active.identifier]=BROrigin(window.active.url);
     NSError *error=[self.manager showSidebar:[entry.context sidebarForTab:window.active] context:entry.context window:window userInteraction:YES];
     if (error) [self.manager reportError:error entry:entry event:@"sidebar"];
 }
@@ -459,6 +697,8 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         _entries=[NSMutableDictionary new]; _windows=[NSMutableDictionary new]; _tabs=[NSMutableDictionary new]; _orderedWindows=@[];
         _sidebars=[NSMutableDictionary new]; _toolbars=[NSMapTable weakToStrongObjectsMapTable]; _replies=[NSMutableSet new]; _options=[NSMutableDictionary new]; _installError=@"";
         _authFlows=[NSMutableArray new]; _offscreen=[NSMutableDictionary new]; _notifications=[NSMutableDictionary new]; _pages=[NSMutableArray new];
+        _captureTickets=[NSMutableDictionary new]; _captureTicketLifetime=10; _captures=[NSMutableArray new]; _captureSoundClass=BRETap.class; _captureHeard=[NSMutableSet new];
+        _captureQueue=dispatch_queue_create("org.libred.broder.tabcapture",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INITIATED,0));
     } return self;
 }
 - (BREWindow *)windowForNative:(NSWindow *)native { for (BREWindow *window in self.orderedWindows) if (window.native==native) return window; return nil; }
@@ -506,6 +746,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     NSArray *permissions=package[@"permissions"] ?: [extension.requestedPermissions.allObjects sortedArrayUsingSelector:@selector(compare:)];
     NSArray *origins=package[@"grantableHostPermissions"] ?: @[];
     if (!BRSidebarAvailable() && ([permissions containsObject:@"sidePanel"] || extension.manifest[@"side_panel"] || extension.manifest[@"sidebar_action"])) [warnings addObject:@"This installed WebKit build does not implement sidebarAction / sidePanel. Extension sidebars cannot open on this system."];
+    if ([permissions containsObject:@"tabCapture"]) [warnings addObject:BRCaptureWarning];
     NSMutableArray *denied=[NSMutableArray new]; for (NSString *permission in permissions) if (![BRSupportedPermissions() containsObject:permission]) [denied addObject:permission];
     if (denied.count) [warnings addObject:[@"Requested permissions unavailable in Broder: " stringByAppendingString:[denied componentsJoinedByString:@", "]]];
     if ([package[@"optionalPermissions"] count] || [package[@"optionalHostPermissions"] count]) [warnings addObject:@"Optional permissions are not granted. Runtime permission requests are currently denied."];
@@ -598,7 +839,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         context.baseURL=[NSURL URLWithString:[NSString stringWithFormat:@"%@://%@/",scheme,entry.identifier]];
         context.hasAccessToPrivateData=NO; context.inspectable=YES;
         [manager.diagnostics observeContext:context];
-        context.unsupportedAPIs=[NSSet setWithArray:@[@"storage.sync",@"runtime.connectNative",@"bookmarks",@"history",@"downloads",@"sessions",@"management",@"tabs.move",@"tabs.captureVisibleTab",@"tabs.duplicate",@"tabs.group",@"tabs.ungroup",@"windows.update",@"windows.remove"]];
+        context.unsupportedAPIs=[NSSet setWithArray:@[@"storage.sync",@"runtime.connectNative",@"bookmarks",@"history",@"downloads",@"sessions",@"management",@"tabs.move",@"tabs.captureVisibleTab",@"tabs.duplicate",@"tabs.group",@"tabs.ungroup",@"windows.remove"]];
         if (!BRSidebarAvailable()) context.unsupportedAPIs=[context.unsupportedAPIs setByAddingObjectsFromArray:@[@"sidePanel",@"sidebarAction"]];
         NSSet *supported=BRSupportedPermissions();
         NSSet *reviewed=[NSSet setWithArray:entry.metadata[@"permissions"] ?: @[]];
@@ -629,10 +870,11 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         entry.extension=extension; entry.context=context; entry.failure=@""; entry.restartRequired=NO;
         NSMutableArray *warnings=[NSMutableArray new];
         // Reviews saved before Broder answered these APIs still say it does not.
-        NSArray *answered=@[@"The requested identity API is not supported by Broder.",@"The requested offscreen API is not supported by Broder.",@"Compatibility of the requested idle API has not been verified in Broder.",@"Compatibility of the requested system.display API has not been verified in Broder."];
+        NSArray *answered=@[@"The requested identity API is not supported by Broder.",@"The requested offscreen API is not supported by Broder.",@"Compatibility of the requested idle API has not been verified in Broder.",@"Compatibility of the requested system.display API has not been verified in Broder.",@"The requested tabCapture API is not supported by Broder.",@"Compatibility of the requested tabCapture API has not been verified in Broder."];
         for (NSString *warning in entry.metadata[@"warnings"]) if (![warning hasPrefix:@"Requested permissions unavailable in Broder:"] && ![answered containsObject:warning]) [warnings addObject:[warning stringByReplacingOccurrencesOfString:@"sync services, context menus and automatic updates" withString:@"sync services and automatic updates"]];
         NSMutableArray *unavailable=[NSMutableArray new]; for (NSString *permission in reviewed) if (![supported containsObject:permission] || ([permission isEqual:@"sidePanel"] && !BRSidebarAvailable())) [unavailable addObject:permission];
         if (unavailable.count) [warnings addObject:[@"Requested permissions unavailable in Broder: " stringByAppendingString:[unavailable componentsJoinedByString:@", "]]];
+        if ([reviewed containsObject:@"tabCapture"] && ![warnings containsObject:BRCaptureWarning]) [warnings addObject:BRCaptureWarning];
         if (!BRSidebarAvailable() && ([reviewed containsObject:@"sidePanel"] || extension.manifest[@"side_panel"] || extension.manifest[@"sidebar_action"])) {
             NSString *warning=@"This installed WebKit build does not implement sidebarAction / sidePanel. Extension sidebars cannot open on this system.";
             if (![warnings containsObject:warning]) [warnings addObject:warning];
@@ -734,7 +976,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     if (!web || web.configuration.webExtensionController!=self.controller) { [sidebar willCloseSidebar]; return BRError(@"WebKit could not create an isolated sidebar view."); }
     // WebKit owns the sidebar view/delegates and its extension-only configuration.
     BREPanel *panel=[[BREPanel alloc] initWithFrame:NSMakeRect(0,0,360,600)]; panel.manager=self; panel.owner=window; panel.entry=entry; panel.sidebar=sidebar; panel.web=web;
-    panel.heading.stringValue=sidebar.title ?: entry.extension.displayName ?: @"Extension Sidebar"; web.inspectable=YES; [panel addSubview:web]; [panel setFrameSize:panel.frame.size]; self.sidebars[window.identifier]=panel;
+    panel.heading.stringValue=sidebar.title ?: entry.extension.displayName ?: @"Extension Sidebar"; web.inspectable=YES; [panel addSubview:web]; [panel setFrameSize:panel.frame.size]; self.sidebars[window.identifier]=panel; [self silencePages];
     [self.diagnostics recordExtension:entry.identifier event:@"sidebar" message:@"Opened extension sidebar in a regular browser window."];
     [self publish];
     if (window.native.visible) [window.native makeFirstResponder:web];
@@ -803,6 +1045,10 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     self.popupTab=window.active;
     [self.diagnostics recordExtension:entry.identifier event:@"action" message:@"Native toolbar action invoked."];
     [entry.context userGesturePerformedInTab:window.active];
+    // WebKit's own record of the gesture ends when the popup closes, sooner
+    // than Chromium's, which lasts while the tab stays on its origin.
+    if (!entry.invoked) entry.invoked=[NSMutableDictionary new];
+    entry.invoked[window.active.identifier]=BROrigin(window.active.url);
     [entry.context performActionForTab:window.active];
 }
 - (void)openOptions:(BREEntry *)entry completion:(void (^)(NSError *))completion {
@@ -815,7 +1061,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         web.navigationDelegate=self; web.UIDelegate=self;
         window=[[NSWindow alloc] initWithContentRect:web.frame styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
         window.releasedWhenClosed=NO; window.title=entry.extension.displayName ?: @"Extension Options"; window.contentView=web; window.delegate=self;
-        self.options[entry.identifier]=window;
+        self.options[entry.identifier]=window; [self silencePages];
         [web loadRequest:[NSURLRequest requestWithURL:entry.context.optionsPageURL]];
     }
     if (self.focused.native.visible) [window makeKeyAndOrderFront:nil];
@@ -833,15 +1079,17 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     web.navigationDelegate=self; web.UIDelegate=self; web.inspectable=YES;
     NSWindow *window=[[NSWindow alloc] initWithContentRect:web.frame styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
     window.releasedWhenClosed=NO; window.title=entry.extension.displayName ?: @"Extension"; window.contentView=web; window.delegate=self; window.identifier=entry.identifier;
-    [self.pages addObject:window];
+    [self.pages addObject:window]; [self silencePages];
     [self.diagnostics recordExtension:entry.identifier event:@"page" message:@"Opened one of the extension's own pages in a window."];
     [web loadRequest:[NSURLRequest requestWithURL:url]];
     if (self.focused.native.visible) { [window center]; [window makeKeyAndOrderFront:nil]; }
     return nil;
 }
 - (void)windowWillClose:(NSNotification *)notification {
-    for (NSString *key in self.options.allKeys) if (self.options[key]==notification.object) { WKWebView *web=(WKWebView *)self.options[key].contentView; [web stopLoading]; web.navigationDelegate=nil; web.UIDelegate=nil; [self.options removeObjectForKey:key]; }
-    if ([self.pages containsObject:notification.object]) { WKWebView *web=(WKWebView *)((NSWindow *)notification.object).contentView; [web stopLoading]; web.navigationDelegate=nil; web.UIDelegate=nil; [self.pages removeObject:notification.object]; }
+    // The page closes with its window and not whenever the view is released,
+    // so that a tab capture it holds ends there and then.
+    for (NSString *key in self.options.allKeys) if (self.options[key]==notification.object) { NSWindow *window=self.options[key]; WKWebView *web=(WKWebView *)window.contentView; web.navigationDelegate=nil; web.UIDelegate=nil; [web _close]; window.contentView=nil; [self.options removeObjectForKey:key]; }
+    if ([self.pages containsObject:notification.object]) { NSWindow *window=notification.object; WKWebView *web=(WKWebView *)window.contentView; web.navigationDelegate=nil; web.UIDelegate=nil; [web _close]; window.contentView=nil; [self.pages removeObject:window]; }
 }
 - (void)webView:(WKWebView *)web decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))completion {
     WKWebExtensionContext *context=nil;
@@ -890,7 +1138,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     BRETab *tab=[action.associatedTab isKindOfClass:BRETab.class] ? (BRETab *)action.associatedTab : self.focused.active;
     if (!tab || ![self liveTab:tab] || (self.focused!=tab.window && self.popupTab!=tab) || tab.window.active!=tab || !context.loaded || !action.popupWebView) { NSError *error=BRError(@"No regular active tab for this extension action."); [self reportError:error entry:self.entries[context.uniqueIdentifier] event:@"popup"]; completion(error); return; }
     if (self.popupAction || self.popupTab!=tab) [self closePopup];
-    self.popupAction=action; self.popupTab=tab;
+    self.popupAction=action; self.popupTab=tab; [self silencePages];
     [self.diagnostics recordExtension:context.uniqueIdentifier event:@"popup" message:@"Presenting extension action popup."];
     WKWebView *web=action.popupWebView;
     // WebKit's popover tracks extension content size. Manage dismissal here:
@@ -912,11 +1160,284 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     if (self.disposed || ![identifier isEqual:BRCompatHost] || !entry || entry.context!=context || !context.loaded || ![message isKindOfClass:NSDictionary.class]) { reply(nil,BRError(@"Specified native messaging host not found.")); return; }
     [self answerCompat:message entry:entry reply:reply];
 }
+- (BRECaptureTicket *)takeCaptureTicket:(NSString *)streamId extension:(NSString *)identifier {
+    BRECaptureTicket *ticket=self.captureTickets[streamId];
+    if (![ticket.extension isEqual:identifier]) return nil;
+    [self.captureTickets removeObjectForKey:streamId];
+    BRETab *tab=self.tabs[ticket.tab];
+    if (ticket.expires<NSProcessInfo.processInfo.systemUptime || ![self liveTab:tab]) return nil;
+    if (ticket.origin && (![ticket.origin isEqual:BROrigin(tab.url)] || (tab.web.URL && ![ticket.origin isEqual:BROrigin(tab.web.URL)]))) return nil;
+    return ticket;
+}
+// runtime.connectNative, which WebKit shows to every extension that can send
+// a native message, whatever unsupportedAPIs says. Broder runs no native
+// hosts: the port exists for extension_compat.js, to carry a captured tab to
+// the page that asked for it. WebKit closes it when that page goes away,
+// which is how Broder learns that a capture is over.
+- (void)webExtensionController:(WKWebExtensionController *)controller connectUsingMessagePort:(WKWebExtensionMessagePort *)port forExtensionContext:(WKWebExtensionContext *)context completionHandler:(void (^)(NSError *))completion {
+    BREEntry *entry=self.entries[context.uniqueIdentifier];
+    if (self.disposed || ![port.applicationIdentifier isEqual:BRCompatHost] || !entry || entry.context!=context || !context.loaded || ![entry.metadata[@"permissions"] containsObject:@"tabCapture"]) { completion(BRError(@"Specified native messaging host not found.")); return; }
+    __weak BREManager *weakSelf=self; __weak WKWebExtensionMessagePort *weakPort=port; NSString *identifier=entry.identifier;
+    port.messageHandler=^(id message,NSError *error) { [weakSelf capturePort:weakPort message:message extension:identifier]; };
+    port.disconnectHandler=^(NSError *error) { [weakSelf endCapture:[weakSelf captureForPort:weakPort]]; };
+    completion(nil);
+}
+- (BRECapture *)captureForPort:(WKWebExtensionMessagePort *)port { for (BRECapture *capture in self.captures) if (capture.port==port) return capture; return nil; }
+- (void)capturePort:(WKWebExtensionMessagePort *)port message:(id)message extension:(NSString *)identifier {
+    if (self.disposed || !port || port.disconnected) return;
+    NSDictionary *body=[message isKindOfClass:NSDictionary.class] ? message : @{};
+    BRECapture *capture=[self captureForPort:port];
+    if (capture) {
+        // The page has drawn the frame it was sent and can take the next.
+        if (body[@"ack"]) { capture.sent=NO; [self sendFrame:capture]; [self pumpCapture:capture]; }
+        if (body[@"heard"] && capture.unheard) capture.unheard--;
+        if ([body[@"stop"] isEqual:@"video"] && capture.video) {
+            capture.video=NO; capture.held=nil; capture.shot++;
+            if (!capture.audio) [self endCapture:capture];
+        } else if ([body[@"stop"] isEqual:@"audio"] && capture.audio) {
+            capture.audio=NO;
+            if (!capture.video) { [self endCapture:capture]; return; }
+            if (![self soundCapture]) [self.captureHeard removeAllObjects];
+            [self tendCaptureSound];
+            [self publish];
+        }
+        return;
+    }
+    BRECaptureTicket *ticket=[body[@"open"] isKindOfClass:NSString.class] ? [self takeCaptureTicket:body[@"open"] extension:identifier] : nil;
+    NSDictionary *video=[body[@"video"] isKindOfClass:NSDictionary.class] ? body[@"video"] : nil;
+    BOOL audio=[body[@"audio"] isEqual:@YES];
+    // macOS hands over one mix of everything Broder plays, so the sound of one tab is recorded at a time.
+    if (ticket) for (BRECapture *other in self.captures) if ([other.tab isEqual:ticket.tab] || (audio && other.audio)) ticket=nil;
+    if (audio && ticket && (self.captureSoundPermission=BRSoundPermission())==1) { [self reportSoundRefused:identifier tab:ticket.tab]; ticket=nil; }
+    WKWebView *web=ticket ? self.tabs[ticket.tab].web : nil;
+    // Chromium's words for a stream ID that is unknown, used, expired or another extension's.
+    if (!ticket || !web || (!video && !audio) || (video && NSIsEmptyRect(web.bounds))) { [port disconnectWithError:BRError(@"Error starting tab capture")]; return; }
+    capture=[BRECapture new]; capture.extension=identifier; capture.tab=ticket.tab; capture.number=ticket.number; capture.port=port;
+    capture.video=video!=nil; capture.audio=audio;
+    capture.limit=CGSizeMake(BRBounded(video[@"maxWidth"],16,7680,1920),BRBounded(video[@"maxHeight"],16,4320,1080));
+    capture.interval=1/BRBounded(video[@"maxFrameRate"],1,30,30);
+    capture.pixelsPerPoint=web.window.backingScaleFactor ?: NSScreen.mainScreen.backingScaleFactor ?: 1;
+    [self.captures addObject:capture];
+    __weak BREManager *weakSelf=self;
+    // WebKit should answer every snapshot. If an answer never comes, the capture
+    // goes on without it instead of freezing on its last frame.
+    if (!self.captureWatch) {
+        self.captureWatch=[NSTimer timerWithTimeInterval:2 repeats:YES block:^(NSTimer *timer) {
+            BREManager *manager=weakSelf; NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+            for (BRECapture *open in manager.captures.copy) if (open.shooting && now-open.shotAt>10) { open.shooting=NO; open.shot++; [manager pumpCapture:open]; }
+        }];
+        [NSRunLoop.mainRunLoop addTimer:self.captureWatch forMode:NSRunLoopCommonModes];
+        self.captureActivity=[NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep reason:@"An extension is capturing a tab."];
+    }
+    NSMutableDictionary *opened=[@{@"tab":capture.number ?: (id)NSNull.null} mutableCopy];
+    if (video) {
+        // The track keeps this size for as long as it lives. Video encoders want even sides.
+        CGFloat scale=capture.pixelsPerPoint*BRCaptureShrink(capture,web);
+        opened[@"width"]=@(MAX(2,2*floor(NSWidth(web.bounds)*scale/2))); opened[@"height"]=@(MAX(2,2*floor(NSHeight(web.bounds)*scale/2)));
+    }
+    [port sendMessage:@{@"opened":opened} completionHandler:^(NSError *error) { if (error) [weakSelf endCapture:capture]; }];
+    [self.diagnostics recordExtension:identifier event:@"tabCapture" message:@"Started capturing a tab."];
+    [self pumpCapture:capture];
+    // The other tabs fall silent before anything listens.
+    [self publish];
+    [self tendCaptureSound];
+}
+- (BRECapture *)soundCapture { for (BRECapture *capture in self.captures) if (capture.audio) return capture; return nil; }
+// What the running captures mean for a tab: 1 when it is recorded, 2 when it
+// is kept silent so that the recording of another tab holds none of its sound,
+// 3 when both, as for a tab recorded in pictures alone. A tab Broder never
+// told extensions about, as in a private window, is silent like the others.
+- (int)captureState:(NSString *)tab {
+    BRECapture *sound=[self soundCapture];
+    BOOL heard=sound && ([sound.tab isEqual:tab] || [self.captureHeard containsObject:tab]), recorded=heard;
+    for (BRECapture *capture in self.captures) recorded=recorded || [capture.tab isEqual:tab];
+    return recorded | (sound && !heard)<<1;
+}
+// A recording without its sound helps nobody, so where macOS does not let
+// Broder record sound, such a recording does not start, or stops, and the
+// user reads why.
+- (void)reportSoundRefused:(NSString *)extension tab:(NSString *)tab {
+    [self.diagnostics recordExtension:extension event:@"tabCapture" message:@"macOS does not let Broder record sound, so the tab is not recorded."];
+    NSString *notice=[NSString stringWithFormat:@"macOS does not let Broder record sound, so %@ cannot record this tab. Allow Broder under System Settings › Privacy & Security › Screen & System Audio Recording, then start the recording again.",[self recorder:extension]];
+    self.navigate(8,(__bridge void *)self.tabs[tab].window.native,(__bridge void *)tab,(__bridge void *)notice);
+}
+// "Fireflies: AI meeting notes" is "Fireflies" in a menu and in a tab's tooltip.
+- (NSString *)recorder:(NSString *)extension {
+    BREEntry *entry=self.entries[extension];
+    NSString *name=[entry.metadata[@"name"] isKindOfClass:NSString.class] && [entry.metadata[@"name"] length] ? entry.metadata[@"name"] : entry.extension.displayName ?: extension ?: @"Extension";
+    for (NSString *mark in @[@": ",@" - ",@" – ",@" — ",@" | "]) { NSUInteger found=[name rangeOfString:mark].location; if (found && found!=NSNotFound) name=[name substringToIndex:found]; }
+    return name;
+}
+- (NSString *)captureNote:(NSString *)tab {
+    for (BRECapture *capture in self.captures) if ([capture.tab isEqual:tab]) return [NSString stringWithFormat:@"%@ is recording this tab",[self recorder:capture.extension]];
+    BRECapture *sound=[self soundCapture];
+    return sound ? [NSString stringWithFormat:[self.captureHeard containsObject:tab] ? @"%@ is recording the sound of this tab too" : @"Muted while %@ records another tab",[self recorder:sound.extension]] : nil;
+}
+// Puts what the user can do about the captures that concern a tab at the top
+// of the menu, in place of what an earlier call put there.
+- (void)fillCaptureMenu:(NSMenu *)menu tab:(NSString *)tab {
+    for (NSMenuItem *item in menu.itemArray) if ([item.identifier isEqual:@"BroderCapture"]) [menu removeItem:item];
+    int state=[self captureState:tab]; if (!state) return;
+    NSMutableArray<NSMenuItem *> *items=[NSMutableArray new]; NSMutableSet<NSString *> *recorders=[NSMutableSet new];
+    BOOL heard=[self.captureHeard containsObject:tab];
+    // Only a tab that extensions may see can join a recording: never one in a private window.
+    if (heard || (state&2 && [self liveTab:self.tabs[tab]])) {
+        [items addObject:[[NSMenuItem alloc] initWithTitle:heard ? @"Mute This Tab Again" : @"Unmute This Tab and Record It Too" action:@selector(captureHearClicked:) keyEquivalent:@""]];
+        items.lastObject.representedObject=tab;
+    }
+    for (BRECapture *capture in self.captures) if (([capture.tab isEqual:tab] || capture.audio) && ![recorders containsObject:capture.extension]) {
+        [recorders addObject:capture.extension];
+        [items addObject:[[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Stop %@ Recording",[self recorder:capture.extension]] action:@selector(captureStopClicked:) keyEquivalent:@""]];
+        items.lastObject.representedObject=capture.extension;
+    }
+    if (menu.numberOfItems) [items addObject:NSMenuItem.separatorItem];
+    for (NSUInteger index=0;index<items.count;index++) { items[index].identifier=@"BroderCapture"; items[index].target=self; [menu insertItem:items[index] atIndex:index]; }
+}
+- (void)captureHearClicked:(NSMenuItem *)sender {
+    NSString *tab=sender.representedObject;
+    BRECapture *sound=[self soundCapture];
+    if (self.disposed || !sound || ![tab isKindOfClass:NSString.class]) return;
+    if ([self.captureHeard containsObject:tab]) [self.captureHeard removeObject:tab];
+    else if ([self captureState:tab]&2 && [self liveTab:self.tabs[tab]]) [self.captureHeard addObject:tab];
+    else return;
+    [self.diagnostics recordExtension:sound.extension event:@"tabCapture" message:[self.captureHeard containsObject:tab] ? @"The user let another tab sound, and into the recording." : @"The user silenced that tab again."];
+    [self publish];
+}
+- (void)captureStopClicked:(NSMenuItem *)sender {
+    for (BRECapture *capture in self.captures.copy) if ([capture.extension isEqual:sender.representedObject]) [self endCapture:capture];
+}
+// While a tab's sound is recorded, extensions' own pages are silent like every
+// other page. What they play would be recorded too, and a page that plays the
+// tab it records back to the user would be recorded again and again.
+- (void)silencePages {
+    BOOL silent=[self soundCapture]!=nil;
+    for (BREOffscreen *document in self.offscreen.allValues) if (document.web) BRSilence(document.web,silent);
+    for (NSWindow *window in [self.options.allValues arrayByAddingObjectsFromArray:self.pages]) if ([window.contentView isKindOfClass:WKWebView.class]) BRSilence((WKWebView *)window.contentView,silent);
+    for (BREPanel *panel in self.sidebars.allValues) if (panel.web) BRSilence(panel.web,silent);
+    if (self.popupAction.popupWebView) BRSilence(self.popupAction.popupWebView,silent);
+    for (BREEntry *entry in self.entries.allValues) if ([entry.context respondsToSelector:@selector(_backgroundWebView)] && entry.context._backgroundWebView) BRSilence(entry.context._backgroundWebView,silent);
+}
+- (void)dropCaptureSound {
+    self.captureSoundGeneration++; self.captureSoundStarting=NO;
+    BRStopSound(self.captureSound); self.captureSound=nil;
+}
+// Starts the sound when a capture wants it, lets it go when none does, and
+// makes it anew when it went stale or WebKit's GPU process was replaced, which
+// leaves a tap listening to a process that no longer exists.
+- (void)tendCaptureSound {
+    BRECapture *wanted=[self soundCapture]; pid_t process=0;
+    // Not asked yet: macOS asks the user when the tap is made, and the answer may be no.
+    // After a yes Broder listens anew, in case the tap made before it goes on hearing nothing.
+    if (wanted && self.captureSoundPermission==2 && self.captureSoundTicks%48==0 && (self.captureSoundPermission=BRSoundPermission())==0) [self dropCaptureSound];
+    if (wanted && self.captureSoundPermission==1) { [self dropCaptureSound]; [self reportSoundRefused:wanted.extension tab:wanted.tab]; [self endCapture:wanted]; return; }
+    [self silencePages];
+    // Every page in Broder shares one GPU process, so any tab can name it.
+    for (BRETab *tab in self.tabs.allValues) process=process ?: [tab.web _gpuProcessIdentifier];
+    if ((self.captureSound || self.captureSoundStarting) && (!wanted || process!=self.captureSoundProcess || self.captureSound.stale)) [self dropCaptureSound];
+    __weak BREManager *weakSelf=self;
+    if (!wanted) { [self.captureSoundTimer invalidate]; self.captureSoundTimer=nil; return; }
+    if (!self.captureSoundTimer) {
+        self.captureSoundTicks=0;
+        self.captureSoundTimer=[NSTimer timerWithTimeInterval:0.04 repeats:YES block:^(NSTimer *timer) { [weakSelf passCaptureSound]; }];
+        [NSRunLoop.mainRunLoop addTimer:self.captureSoundTimer forMode:NSRunLoopCommonModes];
+    }
+    if (self.captureSound || self.captureSoundStarting || !process) return;
+    self.captureSoundStarting=YES; self.captureSoundProcess=process;
+    NSUInteger generation=++self.captureSoundGeneration;
+    Class source=self.captureSoundClass;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        id<BRECaptureSound> sound=[[source alloc] initWithProcess:process];
+        dispatch_async(dispatch_get_main_queue(),^{
+            BREManager *manager=weakSelf;
+            // The captures that wanted it, or the permission it started under, may have changed while it started.
+            if (!manager || manager.disposed || !manager.captureSoundTimer || manager.captureSoundGeneration!=generation) { BRStopSound(sound); return; }
+            manager.captureSoundStarting=NO;
+            manager.captureSound=sound;
+        });
+    });
+}
+- (void)passCaptureSound {
+    // Three times a second is often enough to notice that the sound has to be made, or made anew.
+    if (++self.captureSoundTicks%8==0) [self tendCaptureSound];
+    NSData *samples=[self.captureSound drain];
+    if (!samples.length) return;
+    NSDictionary *piece=@{@"sound":[samples base64EncodedStringWithOptions:0],@"rate":@(self.captureSound.rate)};
+    __weak BREManager *weakSelf=self;
+    // 25 pieces are about a second. A page further behind than that misses what comes next.
+    for (BRECapture *capture in self.captures.copy) if (capture.audio && capture.unheard<25) {
+        capture.unheard++;
+        [capture.port sendMessage:piece completionHandler:^(NSError *error) { if (error) [weakSelf endCapture:capture]; }];
+    }
+}
+- (void)pumpCapture:(BRECapture *)capture {
+    if (!capture.video || ![self.captures containsObject:capture] || capture.shooting || capture.waiting || capture.held) return;
+    NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+    WKWebView *web=self.tabs[capture.tab].web;
+    // A tab with no page to picture, because it sleeps or shows an internal page, keeps its last frame.
+    if (!web || NSIsEmptyRect(web.bounds)) capture.earliest=MAX(capture.earliest,now+0.25);
+    __weak BREManager *weakSelf=self;
+    if (now<capture.earliest) {
+        capture.waiting=YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)((capture.earliest-now)*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ capture.waiting=NO; [weakSelf pumpCapture:capture]; });
+        return;
+    }
+    capture.shooting=YES; capture.shotAt=now; NSUInteger shot=++capture.shot;
+    double width=MAX(1,floor(NSWidth(web.bounds)*BRCaptureShrink(capture,web)));
+    WKSnapshotConfiguration *configuration=[WKSnapshotConfiguration new]; configuration.snapshotWidth=@(width);
+    // The default waits for the next screen update, which never comes for a tab that is not on screen.
+    configuration.afterScreenUpdates=NO;
+    [web takeSnapshotWithConfiguration:configuration completionHandler:^(NSImage *image,NSError *error) {
+        BREManager *manager=weakSelf;
+        if (!manager || capture.shot!=shot || ![manager.captures containsObject:capture]) return;
+        NSTimeInterval finished=NSProcessInfo.processInfo.systemUptime;
+        CGImageRef picture=image ? [image CGImageForProposedRect:NULL context:nil hints:nil] : NULL;
+        // The tab's own process paints each snapshot. Waiting as long again as
+        // one took leaves the page at least half of its time, however slow it is.
+        BOOL valid=picture && CGImageGetWidth(picture) && CGImageGetHeight(picture);
+        capture.earliest=MAX(capture.shotAt+capture.interval,finished+(valid ? finished-capture.shotAt : 0.25));
+        if (!valid) { capture.shooting=NO; [manager pumpCapture:capture]; return; }
+        capture.pixelsPerPoint=CGImageGetWidth(picture)/width;
+        CGImageRetain(picture);
+        // Encoding a frame takes milliseconds that Broder's interface should not wait for.
+        dispatch_async(manager.captureQueue,^{
+            NSMutableData *jpeg=[NSMutableData new];
+            CGImageDestinationRef destination=CGImageDestinationCreateWithData((__bridge CFMutableDataRef)jpeg,(__bridge CFStringRef)UTTypeJPEG.identifier,1,NULL);
+            if (destination) CGImageDestinationAddImage(destination,picture,(__bridge CFDictionaryRef)@{(__bridge id)kCGImageDestinationLossyCompressionQuality:@0.7});
+            NSString *frame=destination && CGImageDestinationFinalize(destination) ? [jpeg base64EncodedStringWithOptions:0] : nil;
+            if (destination) CFRelease(destination);
+            CGImageRelease(picture);
+            dispatch_async(dispatch_get_main_queue(),^{
+                if (capture.shot!=shot) return;
+                capture.shooting=NO; capture.held=frame;
+                [weakSelf sendFrame:capture]; [weakSelf pumpCapture:capture];
+            });
+        });
+    }];
+}
+- (void)sendFrame:(BRECapture *)capture {
+    if (capture.sent || !capture.held || ![self.captures containsObject:capture]) return;
+    NSString *frame=capture.held; capture.held=nil; capture.sent=YES;
+    __weak BREManager *weakSelf=self;
+    [capture.port sendMessage:@{@"frame":frame} completionHandler:^(NSError *error) { if (error) [weakSelf endCapture:capture]; }];
+}
+- (void)endCapture:(BRECapture *)capture {
+    if (!capture || ![self.captures containsObject:capture]) return;
+    [self.captures removeObject:capture];
+    if (!self.captures.count) {
+        [self.captureWatch invalidate]; self.captureWatch=nil;
+        [NSProcessInfo.processInfo endActivity:self.captureActivity]; self.captureActivity=nil;
+    }
+    if (![self soundCapture]) [self.captureHeard removeAllObjects];
+    [self tendCaptureSound];
+    [capture.port disconnect];
+    [self.diagnostics recordExtension:capture.extension event:@"tabCapture" message:@"Stopped capturing a tab."];
+    [self publish];
+}
 - (void)answerCompat:(NSDictionary *)message entry:(BREEntry *)entry reply:(void (^)(id,NSError *))reply {
     NSString *method=[message[@"method"] isKindOfClass:NSString.class] ? message[@"method"] : @"";
     NSDictionary *parameters=[message[@"parameters"] isKindOfClass:NSDictionary.class] ? message[@"parameters"] : @{};
     NSString *permission=nil;
-    for (NSString *candidate in @[@"identity",@"offscreen",@"idle",@"system.display",@"notifications"]) if ([method hasPrefix:[candidate stringByAppendingString:@"."]]) permission=candidate;
+    for (NSString *candidate in @[@"identity",@"offscreen",@"idle",@"system.display",@"notifications",@"tabCapture"]) if ([method hasPrefix:[candidate stringByAppendingString:@"."]]) permission=candidate;
     // An extension's page can send these messages without the script, so the
     // permissions the user reviewed decide here, not what the script defined.
     if (!permission || ![entry.metadata[@"permissions"] containsObject:permission]) { reply(nil,BRError(@"This extension was not granted that API.")); return; }
@@ -930,6 +1451,46 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     if ([method isEqual:@"offscreen.document"]) {
         BREOffscreen *document=self.offscreen[identifier];
         reply(document.web.URL ? @{@"url":document.web.URL.absoluteString,@"identifier":document.identifier} : @{},nil); return;
+    }
+    if ([method isEqual:@"tabCapture.mark"]) { entry.zoomAsked=[NSMutableSet new]; reply(@{},nil); return; }
+    if ([method isEqual:@"tabCapture.tab"]) {
+        NSSet<NSString *> *asked=entry.zoomAsked; entry.zoomAsked=nil;
+        reply(asked.count==1 ? @{@"tab":asked.anyObject} : @{},nil); return;
+    }
+    if ([method isEqual:@"tabCapture.fail"]) {
+        reply(nil,BRError([parameters[@"message"] isKindOfClass:NSString.class] && [parameters[@"message"] length] ? parameters[@"message"] : @"Error starting tab capture")); return;
+    }
+    if ([method isEqual:@"tabCapture.getMediaStreamId"]) {
+        // Chromium's conditions, in its order and wording.
+        BRETab *tab=[parameters[@"tab"] isKindOfClass:NSString.class] ? self.tabs[parameters[@"tab"]] : nil;
+        if (!tab) { reply(nil,BRError(@"Error finding tab to capture.")); return; }
+        if ([self liveTab:tab] && [entry.context hasActiveUserGestureInTab:tab]) {
+            if (!entry.invoked) entry.invoked=[NSMutableDictionary new];
+            entry.invoked[tab.identifier]=BROrigin(tab.url);
+        }
+        NSString *origin=BROrigin(tab.url);
+        if (![self liveTab:tab] || !origin || ![entry.invoked[tab.identifier] isEqual:origin] || (tab.web.URL && ![origin isEqual:BROrigin(tab.web.URL)])) { reply(nil,BRError(@"Extension has not been invoked for the current page (see activeTab permission). Chrome pages cannot be captured.")); return; }
+        if ([parameters[@"consumer"] isEqual:@"missing"]) { reply(nil,BRError(@"Invalid tab specified.")); return; }
+        // A tab is always a website here: an extension's own page gets a window, and
+        // only such a page runs the script that turns a stream ID into a stream.
+        if (parameters[@"consumer"]) { reply(nil,BRError(@"Broder hands a captured tab only to the extension's own pages, and those are not tabs.")); return; }
+        for (BRECapture *capture in self.captures) if ([capture.tab isEqual:tab.identifier]) { reply(nil,BRError(@"Cannot capture a tab with an active stream.")); return; }
+        NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+        // A new stream ID for a tab replaces the extension's unused one, as in Chromium.
+        for (NSString *earlier in self.captureTickets.allKeys) {
+            BRECaptureTicket *other=self.captureTickets[earlier];
+            if (other.expires<now || ([other.extension isEqual:identifier] && [other.tab isEqual:tab.identifier])) [self.captureTickets removeObjectForKey:earlier];
+        }
+        BRECaptureTicket *ticket=[BRECaptureTicket new]; ticket.extension=identifier; ticket.tab=tab.identifier; ticket.origin=origin; ticket.expires=now+self.captureTicketLifetime;
+        ticket.number=[parameters[@"number"] isKindOfClass:NSNumber.class] ? parameters[@"number"] : nil;
+        NSString *streamId=NSUUID.UUID.UUIDString; self.captureTickets[streamId]=ticket;
+        [self.diagnostics recordExtension:identifier event:@"tabCapture" message:@"Issued a stream ID for a tab the user invoked the extension on."];
+        reply(@{@"streamId":streamId},nil); return;
+    }
+    if ([method isEqual:@"tabCapture.getCapturedTabs"]) {
+        NSMutableArray *captured=[NSMutableArray new];
+        for (BRECapture *capture in self.captures) if ([capture.extension isEqual:identifier] && capture.number) [captured addObject:@{@"tabId":capture.number,@"status":@"active",@"fullscreen":@NO}];
+        reply(@{@"tabs":captured},nil); return;
     }
     if ([method isEqual:@"idle.queryState"]) {
         NSDictionary *session=CFBridgingRelease(CGSessionCopyCurrentDictionary());
@@ -1014,14 +1575,20 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     BREOffscreen *document=[BREOffscreen new]; document.identifier=NSUUID.UUID.UUIDString; document.loaded=reply;
     document.web=[[WKWebView alloc] initWithFrame:NSMakeRect(0,0,800,600) configuration:configuration];
     document.web.navigationDelegate=self; document.web.UIDelegate=self; document.web.inspectable=YES;
-    self.offscreen[entry.identifier]=document;
+    document.window=[[NSWindow alloc] initWithContentRect:document.web.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    document.window.releasedWhenClosed=NO; document.window.excludedFromWindowsMenu=YES; document.window.contentView=document.web;
+    self.offscreen[entry.identifier]=document; [self silencePages];
     [self.diagnostics recordExtension:entry.identifier event:@"offscreen" message:@"Opened the extension's offscreen document."];
-    [document.web loadRequest:[NSURLRequest requestWithURL:url]];
+    document.navigation=[document.web loadRequest:[NSURLRequest requestWithURL:url]];
 }
 - (void)closeOffscreen:(NSString *)identifier failure:(NSString *)failure {
     BREOffscreen *document=self.offscreen[identifier]; if (!document) return;
     [self.offscreen removeObjectForKey:identifier];
-    document.web.navigationDelegate=nil; document.web.UIDelegate=nil; [document.web stopLoading];
+    document.navigation=nil;
+    // Closing the page now, and not whenever the view is released, ends what the
+    // document plays or records, and with it a tab capture that it holds.
+    document.web.navigationDelegate=nil; document.web.UIDelegate=nil; [document.web _close];
+    document.window.contentView=nil; [document.window close]; document.window=nil;
     [self.diagnostics recordExtension:identifier event:@"offscreen" message:@"Closed the extension's offscreen document."];
     if (document.loaded) { void (^loaded)(id,NSError *)=document.loaded; document.loaded=nil; loaded(nil,BRError(failure)); }
 }
@@ -1030,10 +1597,18 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
 // an extension expects the document's message listeners to exist.
 - (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
     BREOffscreen *document=self.offscreen[[self offscreenOwner:web] ?: @""];
+    if (!document || (document.navigation && document.navigation!=navigation)) return;
+    document.navigation=nil;
     if (document.loaded) { void (^loaded)(id,NSError *)=document.loaded; document.loaded=nil; loaded(@{},nil); }
 }
-- (void)webView:(WKWebView *)web didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error { [self closeOffscreen:[self offscreenOwner:web] failure:@"The offscreen document could not be loaded."]; }
-- (void)webView:(WKWebView *)web didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error { [self closeOffscreen:[self offscreenOwner:web] failure:@"The offscreen document could not be loaded."]; }
+- (void)webView:(WKWebView *)web didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    NSString *owner=[self offscreenOwner:web]; BREOffscreen *document=owner ? self.offscreen[owner] : nil;
+    if (document && document.loaded && (!document.navigation || document.navigation==navigation)) [self closeOffscreen:owner failure:@"The offscreen document could not be loaded."];
+}
+- (void)webView:(WKWebView *)web didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    NSString *owner=[self offscreenOwner:web]; BREOffscreen *document=owner ? self.offscreen[owner] : nil;
+    if (document && document.loaded && (!document.navigation || document.navigation==navigation)) [self closeOffscreen:owner failure:@"The offscreen document could not be loaded."];
+}
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)web { [self closeOffscreen:[self offscreenOwner:web] failure:@"The offscreen document stopped."]; }
 @end
 
@@ -1044,13 +1619,13 @@ static BOOL BRIdentifier(id value) {
 static void BRCloseOptions(BREManager *manager, BREEntry *entry) {
     for (NSWindow *page in manager.pages.copy) if ([page.identifier isEqual:entry.identifier]) {
         WKWebView *web=(WKWebView *)page.contentView;
-        [web stopLoading]; web.navigationDelegate=nil; web.UIDelegate=nil; page.delegate=nil;
+        [web stopLoading]; web.navigationDelegate=nil; web.UIDelegate=nil; [web _close]; page.contentView=nil; page.delegate=nil;
         [page close]; [manager.pages removeObject:page];
     }
     NSWindow *window=manager.options[entry.identifier];
     if (!window) return;
     WKWebView *web=(WKWebView *)window.contentView;
-    [web stopLoading]; web.navigationDelegate=nil; web.UIDelegate=nil; window.delegate=nil;
+    [web stopLoading]; web.navigationDelegate=nil; web.UIDelegate=nil; [web _close]; window.contentView=nil; window.delegate=nil;
     [window close]; [manager.options removeObjectForKey:entry.identifier];
 }
 static BOOL BRUnload(BREManager *manager, BREEntry *entry, NSError **error) {
@@ -1060,6 +1635,9 @@ static BOOL BRUnload(BREManager *manager, BREEntry *entry, NSError **error) {
     [manager closePopup]; BRCloseOptions(manager,entry);
     for (BREAuthFlow *flow in manager.authFlows.copy) if ([flow.extension isEqual:entry.identifier]) [manager finishAuthFlow:flow url:nil failure:@"The extension stopped before its sign-in finished."];
     [manager closeOffscreen:entry.identifier failure:@"The extension stopped."]; [manager.notifications removeObjectForKey:entry.identifier];
+    entry.invoked=nil; entry.zoomAsked=nil;
+    for (BRECapture *capture in manager.captures.copy) if ([capture.extension isEqual:entry.identifier]) [manager endCapture:capture];
+    for (NSString *streamId in manager.captureTickets.allKeys) if ([manager.captureTickets[streamId].extension isEqual:entry.identifier]) [manager.captureTickets removeObjectForKey:streamId];
     if (entry.context.loaded && ![manager.controller unloadExtensionContext:entry.context error:error]) return NO;
     entry.context=nil; entry.extension=nil; return YES;
 }
@@ -1125,6 +1703,8 @@ void broder_extensions_destroy(void *pointer) {
     manager.disposed=YES; manager.changed=NULL; [manager cancelPrepared]; [manager closePopup];
     for (BREReply *reply in manager.replies.allObjects) [reply finish:nil error:BRError(@"Extension runtime closed.")];
     for (BREEntry *entry in manager.entries.allValues) BRUnload(manager,entry,NULL);
+    for (BRECapture *capture in manager.captures.copy) [manager endCapture:capture];
+    [manager dropCaptureSound]; [manager.captureSoundTimer invalidate]; manager.captureSoundTimer=nil;
     [manager.authKeepAlive invalidate]; manager.authKeepAlive=nil;
     [manager.diagnostics close]; manager.controller.delegate=nil;
     for (BREToolbar *toolbar in manager.toolbars.objectEnumerator) { toolbar.manager=nil; toolbar.glass.effectIsInteractive=NO; toolbar.add.enabled=NO; toolbar.more.enabled=NO; for (NSButton *button in toolbar.buttons.allValues) button.enabled=NO; }
@@ -1169,6 +1749,20 @@ void broder_extensions_sync(void *pointer, void *snapshot) {
         windows[window.identifier]=window; [ordered addObject:window]; if ([record[@"focused"] boolValue]) focused=window;
     }
     manager.windows=windows; manager.tabs=tabs; manager.orderedWindows=ordered;
+    // A tab that closed, or left the origin it showed when the user invoked an
+    // extension on it, is no longer a tab that extension was invoked on.
+    for (BREEntry *entry in manager.entries.allValues) for (NSString *tab in entry.invoked.allKeys) if (![manager liveTab:tabs[tab]] || ![entry.invoked[tab] isEqual:BROrigin(((BRETab *)tabs[tab]).url)]) [entry.invoked removeObjectForKey:tab];
+    for (NSString *streamId in manager.captureTickets.allKeys) {
+        BRECaptureTicket *ticket=manager.captureTickets[streamId]; BRETab *tab=tabs[ticket.tab];
+        if (![manager liveTab:tab] || (ticket.origin && ![ticket.origin isEqual:BROrigin(tab.url)])) [manager.captureTickets removeObjectForKey:streamId];
+    }
+    for (BRECapture *capture in manager.captures.copy) {
+        BRETab *tab=tabs[capture.tab];
+        if (![manager liveTab:tab] || (capture.port && !tab.web)) [manager endCapture:capture];
+    }
+    BOOL heardChanged=NO;
+    for (NSString *tab in manager.captureHeard.copy) if (![manager liveTab:tabs[tab]]) { [manager.captureHeard removeObject:tab]; heardChanged=YES; }
+    if (heardChanged) [manager publish];
     if (!focused && [manager liveTab:manager.popupTab] && manager.popupTab.window.active==manager.popupTab) {
         if ([manager popupOwnsFocus]) focused=manager.popupTab.window;
         else if (manager.popover.shown && !NSApp.keyWindow) {
@@ -1321,6 +1915,24 @@ void *broder_extensions_sidebar(void *pointer, void *native) {
     return (__bridge void *)manager.sidebars[window.identifier];
 }
 double broder_extensions_sidebar_width(void *pointer, void *native) { return broder_extensions_sidebar(pointer,native) ? 360 : 0; }
+int broder_extensions_capture_state(void *pointer, void *identifier) {
+    BREManager *manager=(__bridge BREManager *)pointer;
+    return !manager || manager.disposed || ![(__bridge id)identifier isKindOfClass:NSString.class] ? 0 : [manager captureState:(__bridge NSString *)identifier];
+}
+void *broder_extensions_capture_note(void *pointer, void *identifier) {
+    BREManager *manager=(__bridge BREManager *)pointer;
+    return !manager || manager.disposed || ![(__bridge id)identifier isKindOfClass:NSString.class] ? NULL : (__bridge void *)[manager captureNote:(__bridge NSString *)identifier];
+}
+void broder_extensions_capture_menu(void *pointer, void *identifier, void *menu) {
+    NSMenu *target=(__bridge NSMenu *)menu;
+    if (![target isKindOfClass:NSMenu.class]) return;
+    BREManager *manager=(__bridge BREManager *)pointer;
+    if (!manager || manager.disposed || ![(__bridge id)identifier isKindOfClass:NSString.class]) {
+        for (NSMenuItem *item in target.itemArray) if ([item.identifier isEqual:@"BroderCapture"]) [target removeItem:item];
+        return;
+    }
+    [manager fillCaptureMenu:target tab:(__bridge NSString *)identifier];
+}
 void *broder_extensions_tab_menu(void *pointer, void *identifier) {
     BREManager *manager=(__bridge BREManager *)pointer;
     if (!manager || manager.disposed || ![(__bridge id)identifier isKindOfClass:NSString.class]) return NULL;

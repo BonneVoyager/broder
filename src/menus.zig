@@ -27,6 +27,7 @@ const presentWindow = app.presentWindow;
 const perform = app.perform;
 
 extern "c" fn broder_extensions_tab_menu(Id, Id) Id;
+extern "c" fn broder_extensions_capture_menu(Id, Id, Id) void;
 extern "c" fn objc_setAssociatedObject(Id, *const anyopaque, Id, usize) void;
 var proposed_menu_owner_key: u8 = 0;
 extern "c" fn broder_context_menu_done(Id, Id) void;
@@ -107,10 +108,12 @@ fn extensionTabMenu(_: Id, _: o.Sel, menu: Id) callconv(.c) void {
     const item = send(menu, "itemWithTitle:", Id, .{str("Extensions")});
     send(item, "setSubmenu:", void, .{@as(Id, null)});
     send(item, "setAction:", void, .{o.sel("tabBarExtensions:")});
-    if (app.extension_manager == null or w.mode != .regular) return;
     for (w.tabs.items) |tab| {
         const cell = tab.cell orelse continue;
-        if (send(ui.native.id(cell.button), "menu", Id, .{}) != menu or !extensionVisible(tab)) continue;
+        if (send(ui.native.id(cell.button), "menu", Id, .{}) != menu) continue;
+        // A recording silences private tabs too, and any tab can stop it.
+        broder_extensions_capture_menu(app.extension_manager, tab.id, menu);
+        if (app.extension_manager == null or w.mode != .regular or !extensionVisible(tab)) return;
         const extensions = broder_extensions_tab_menu(app.extension_manager, tab.id) orelse return;
         defer o.release(extensions);
         if (send(extensions, "numberOfItems", usize, .{}) == 0) return;

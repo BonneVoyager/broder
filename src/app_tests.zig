@@ -1635,6 +1635,147 @@ test "closing a tab recycles a leaking GPU process once playback stops" {
 
 extern "c" fn broder_test_context_menu(Id, Id, Id, bool) Id;
 
+fn pageSilenced(tab: *Tab) bool {
+    return send(tab.web, "_mediaMutedState", isize, .{}) & 1 != 0;
+}
+fn hidden(view: ui.View) bool {
+    return send(ui.native.id(view), "isHidden", bool, .{});
+}
+fn tabMenuTitle(tab: *Tab, index: usize) []const u8 {
+    const menu = send(ui.native.id(tab.cell.?.button), "menu", Id, .{});
+    menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), menu);
+    return o.text(send(send(menu, "itemAtIndex:", Id, .{index}), "title", Id, .{}));
+}
+fn chooseTabMenuItem(tab: *Tab, index: usize) void {
+    const item = send(send(ui.native.id(tab.cell.?.button), "menu", Id, .{}), "itemAtIndex:", Id, .{index});
+    _ = send(app.application, "sendAction:to:from:", bool, .{ send(item, "action", o.Sel, .{}), send(item, "target", Id, .{}), item });
+}
+
+test "an extension's recording silences every other tab and marks them" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    const files = try TestFiles.init();
+    defer files.deinit();
+    defer finishTestApplication();
+    const Capture = struct {
+        extern "c" fn broder_test_extension_capture(Id, Id, bool) void;
+    };
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    app.extension_manager = broder_extensions_create(files.directory, send(o.cls("WKWebsiteDataStore"), "nonPersistentDataStore", Id, .{}), extensionsChanged, extensionNavigate);
+    try std.testing.expect(app.extension_manager != null);
+    const w = try makeWindow(null, a.url("about:blank#recorded"));
+    defer closeWindow(w);
+    const recorded = w.selected().?;
+    _ = try w.store.add(.web, a.url("about:blank#beside"), true);
+    try w.sync();
+    const beside = w.selected().?;
+    var buffer: [128]u8 = undefined;
+    try load(w, beside, a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/playback", .{port})));
+    try w.sync();
+    try waitForPath(beside.web, "/playback");
+    o.release(try testJavaScript(beside.web,
+        \\window.audioContext=new AudioContext(); window.gain=audioContext.createGain(); gain.gain.value=0.001;
+        \\window.osc=audioContext.createOscillator(); osc.connect(gain).connect(audioContext.destination);
+        \\osc.start(); audioContext.resume(); true
+    ));
+    try testAudioIndicator(beside, true);
+    const private = try makeWindowMode(null, a.url("about:blank#private"), true, .private, null);
+    defer closeWindow(private);
+    const secret = private.selected().?;
+    app.syncExtensions();
+    try std.testing.expect(recorded.web != null and secret.web != null);
+    try std.testing.expect(!pageSilenced(recorded) and !pageSilenced(beside) and !pageSilenced(secret) and !gpu_process.recording);
+
+    // Pictures alone: the tab says it is recorded, and every page still sounds.
+    Capture.broder_test_extension_capture(app.extension_manager, recorded.id, false);
+    try std.testing.expectEqual(page_contents.Capture.recorded, recorded.cell.?.contents.capture);
+    try std.testing.expectEqual(page_contents.Capture.none, beside.cell.?.contents.capture);
+    try std.testing.expect(!pageSilenced(beside) and !pageSilenced(secret) and gpu_process.recording);
+    try std.testing.expectEqualStrings("Stop Recorder Recording", tabMenuTitle(recorded, 0));
+    try std.testing.expectEqualStrings("Close Tab", tabMenuTitle(beside, 0));
+    chooseTabMenuItem(recorded, 0);
+    try std.testing.expectEqual(page_contents.Capture.none, recorded.cell.?.contents.capture);
+    try std.testing.expect(!gpu_process.recording);
+    try std.testing.expectEqualStrings("Close Tab", tabMenuTitle(recorded, 0));
+
+    // Sound too: only the recorded tab may sound, in every window.
+    Capture.broder_test_extension_capture(app.extension_manager, recorded.id, true);
+    try std.testing.expect(!pageSilenced(recorded) and pageSilenced(beside) and pageSilenced(secret) and gpu_process.recording);
+    const mark = &recorded.cell.?.contents;
+    // The recorded tab shows its mark although it plays nothing.
+    try std.testing.expect(!mark.playing_audio and mark.capture == .recorded and !hidden(mark.audio) and !hidden(mark.capture_button.?.view()));
+    try std.testing.expectEqualStrings("Recorder is recording this tab", o.text(send(ui.native.id(mark.capture_button.?), "toolTip", Id, .{})));
+    try std.testing.expectEqualStrings("Being recorded", o.text(send(ui.native.id(recorded.cell.?.button), "accessibilityValue", Id, .{})));
+    // A silenced page still counts as playing, so its tab can say that it is muted.
+    const muted = &beside.cell.?.contents;
+    try std.testing.expect(send(beside.web, "_isPlayingAudio", bool, .{}) and muted.playing_audio and muted.capture == .silenced and !hidden(muted.audio));
+    try std.testing.expectEqualStrings("Muted while Recorder records another tab", o.text(send(ui.native.id(muted.capture_button.?), "toolTip", Id, .{})));
+    try std.testing.expectEqualStrings("Muted during a recording", o.text(send(ui.native.id(beside.cell.?.button), "accessibilityValue", Id, .{})));
+    // The mark answers a click itself; the rest of the tab still selects it.
+    const cell = &beside.cell.?;
+    const slot = muted.audio.frame();
+    const origin = cell.root.frame().origin;
+    try std.testing.expect(send(ui.native.id(cell.root), "hitTest:", Id, .{o.Point{ .x = origin.x + slot.origin.x + slot.size.width / 2, .y = origin.y + 15 }}) == ui.native.id(muted.capture_button.?));
+    try std.testing.expect(send(ui.native.id(cell.root), "hitTest:", Id, .{o.Point{ .x = origin.x + slot.origin.x - 12, .y = origin.y + 15 }}) != ui.native.id(muted.capture_button.?));
+    // A silent tab that plays nothing shows no mark.
+    try std.testing.expect(secret.cell.?.contents.capture == .silenced and hidden(secret.cell.?.contents.audio) and hidden(secret.cell.?.contents.capture_button.?.view()));
+
+    // Tabs opened during the recording are silent from the start.
+    _ = try w.store.add(.web, a.url("about:blank#late"), true);
+    try w.sync();
+    const late = w.selected().?;
+    _ = try private.store.add(.web, a.url("about:blank#late-private"), true);
+    try private.sync();
+    try std.testing.expect(late != beside and late.web != null and pageSilenced(late) and pageSilenced(private.selected().?));
+
+    // What the user can do about it, from any tab's menu.
+    try std.testing.expectEqualStrings("Unmute This Tab and Record It Too", tabMenuTitle(beside, 0));
+    try std.testing.expectEqualStrings("Stop Recorder Recording", tabMenuTitle(beside, 1));
+    try std.testing.expectEqualStrings("Close Tab", tabMenuTitle(beside, 3));
+    try std.testing.expectEqualStrings("Stop Recorder Recording", tabMenuTitle(recorded, 0));
+    try std.testing.expectEqualStrings("Stop Recorder Recording", tabMenuTitle(secret, 0));
+    try std.testing.expectEqualStrings("Close Tab", tabMenuTitle(secret, 2));
+    chooseTabMenuItem(beside, 0);
+    try std.testing.expect(!pageSilenced(beside) and muted.capture == .recorded and pageSilenced(late) and pageSilenced(secret));
+    try std.testing.expectEqualStrings("Recorder is recording the sound of this tab too", o.text(send(ui.native.id(muted.capture_button.?), "toolTip", Id, .{})));
+    try std.testing.expectEqualStrings("Mute This Tab Again", tabMenuTitle(beside, 0));
+    chooseTabMenuItem(beside, 0);
+    try std.testing.expect(pageSilenced(beside) and muted.capture == .silenced);
+    try std.testing.expectEqualStrings("Unmute This Tab and Record It Too", tabMenuTitle(beside, 0));
+    chooseTabMenuItem(beside, 0);
+    try std.testing.expect(!pageSilenced(beside));
+
+    // Stopping, here from a private tab, lets every page sound and forgets who was let in.
+    _ = tabMenuTitle(secret, 0);
+    chooseTabMenuItem(secret, 0);
+    try std.testing.expect(!pageSilenced(recorded) and !pageSilenced(beside) and !pageSilenced(late) and !pageSilenced(secret) and !gpu_process.recording);
+    try std.testing.expect(mark.capture == .none and hidden(mark.audio) and muted.capture == .none and !hidden(muted.audio) and hidden(muted.capture_button.?.view()));
+    try std.testing.expectEqualStrings("Playing audio", o.text(send(ui.native.id(beside.cell.?.button), "accessibilityValue", Id, .{})));
+    try std.testing.expectEqualStrings("Close Tab", tabMenuTitle(beside, 0));
+    Capture.broder_test_extension_capture(app.extension_manager, recorded.id, true);
+    try std.testing.expect(pageSilenced(beside) and muted.capture == .silenced);
+    try w.store.db.execute("UPDATE tab_focus SET last_active_at=0 WHERE tab_id=?", &.{value(recorded.id)});
+    try w.attach();
+    try std.testing.expect(send(recorded.web, "superview", Id, .{}) == w.content);
+    try std.testing.expectEqualStrings("Stop Recorder Recording", tabMenuTitle(recorded, 0));
+
+    // What the runtime has Broder tell the user when macOS lets it record no sound.
+    try std.testing.expect(try performExtensionNavigation(8, w.native, recorded.id, str("macOS does not let Broder record sound, so Recorder cannot record this tab. Allow Broder under System Settings › Privacy & Security › Screen & System Audio Recording, then start the recording again.")) == null);
+    try std.testing.expect(w.dialog != null and w.dialog.?.kind == .notice and send(w.dialog_ui.?.view(), "frame", o.Rect, .{}).size.height > 170 and w.dialog_ui.?.click("OK"));
+    try std.testing.expect(w.dialog == null);
+
+    // Extensions that stop in mid-recording leave no tab silent, release expired background views, and strip capture menu items.
+    stopExtensions();
+    try std.testing.expect(!pageSilenced(beside) and !pageSilenced(secret) and muted.capture == .none and mark.capture == .none and !gpu_process.recording);
+    try std.testing.expect(send(recorded.web, "superview", Id, .{}) == null);
+    try std.testing.expectEqualStrings("Close Tab", tabMenuTitle(recorded, 0));
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
 fn testAudioIndicator(tab: *Tab, playing: bool) !void {
     const deadline = model.now() + 8;
     while ((tab.cell.?.contents.playing_audio != playing or send(tab.web, "_isPlayingAudio", bool, .{}) != playing) and model.now() < deadline) pump();
@@ -5020,7 +5161,7 @@ test "popup headers share only page contents without capsules or location editin
         const children = send(body, "subviews", Id, .{});
         for (0..send(children, "count", usize, .{})) |i| {
             const child = send(children, "objectAtIndex:", Id, .{i});
-            if (child != ui.native.id(header.popup_button.?)) try std.testing.expect(!send(child, "isKindOfClass:", bool, .{o.cls("NSButton")}));
+            if (child != ui.native.id(header.popup_button.?) and child != ui.native.id(header.capture_button.?)) try std.testing.expect(!send(child, "isKindOfClass:", bool, .{o.cls("NSButton")}));
             if (o.objc_getClass("NSGlassEffectView")) |glass| try std.testing.expect(!send(child, "isKindOfClass:", bool, .{glass}));
         }
         try std.testing.expectEqual(source.selected().?.cell.?.contents.glyph.frame(), header.glyph.frame());

@@ -21,6 +21,20 @@ pub const loading_clip_diameter = (spinner_diameter - spinner_stroke - spinner_g
 const leading: f64 = 8;
 const title_x: f64 = 36;
 
+/// What an extension recording a tab means for a page: it is recorded, or it
+/// is kept silent so that the recording of another tab holds none of its sound.
+pub const Capture = enum { none, recorded, silenced };
+
+fn addHover(button: ui.Button) ui.View {
+    const hover = ui.native.view(n.view("BroderDecoration", o.rect(0, 3, 24, 24)));
+    n.add(ui.native.id(button), ui.native.id(hover));
+    o.release(ui.native.id(hover));
+    n.background(ui.native.id(hover), n.alpha(n.color("labelColor"), 0.12), 5);
+    hover.setHidden(true);
+    o.send(ui.native.id(button), "setHoverBackground:", void, .{ui.native.id(hover)});
+    return hover;
+}
+
 fn iconClipPath(loading: bool) o.Id {
     const diameter = if (loading) loading_clip_diameter else glyph_size;
     const inset_ = (icon_size - diameter) / 2;
@@ -36,6 +50,10 @@ pub const Contents = struct {
     audio: ui.View,
     audio_icon: ui.Image,
     playing_audio: bool = false,
+    capture: Capture = .none,
+    /// Lies over the audio slot while a recording concerns the page.
+    capture_button: ?ui.Button = null,
+    capture_hover: ?ui.View = null,
     popup_button: ?ui.Button = null,
     popup_icon: ?ui.Image = null,
     popup_decoration: ?ui.View = null,
@@ -113,13 +131,7 @@ pub const Contents = struct {
     }
     pub fn configurePopupAction(self: *Contents, scope: *ui.Scope, parent: ui.View, context: anytype, comptime callback: anytype) void {
         const button = ui.native.button(scope, parent, "BroderUIHoverButton", .{ .frame = o.rect(200, 0, 28, 30), .accessibility_label = "Open Blocked Pop-up", .tooltip = "Open Blocked Pop-up", .on_click = ui.onClick(context, callback) });
-        const hover = ui.native.view(n.view("BroderDecoration", o.rect(0, 3, 24, 24)));
-        n.add(ui.native.id(button), ui.native.id(hover));
-        o.release(ui.native.id(hover));
-        n.background(ui.native.id(hover), n.alpha(n.color("labelColor"), 0.12), 5);
-        hover.setHidden(true);
-        o.send(ui.native.id(button), "setHoverBackground:", void, .{ui.native.id(hover)});
-        self.popup_hover = hover;
+        self.popup_hover = addHover(button);
         const decoration = ui.native.view(n.view("BroderDecoration", o.rect(0, 0, 28, 30)));
         n.add(ui.native.id(button), ui.native.id(decoration));
         o.release(ui.native.id(decoration));
@@ -130,6 +142,38 @@ pub const Contents = struct {
         o.send(ui.native.id(self.popup_icon.?), "setImageScaling:", void, .{@as(usize, 3)});
         button.view().setHidden(true);
         self.popup_button = button;
+    }
+    /// A click on the mark of a recording asks what the user wants done about it.
+    pub fn configureCaptureAction(self: *Contents, scope: *ui.Scope, parent: ui.View, context: anytype, comptime callback: anytype) void {
+        const button = ui.native.button(scope, parent, "BroderUIHoverButton", .{ .frame = o.rect(200, 0, 24, 30), .on_click = ui.onClick(context, callback) });
+        self.capture_hover = addHover(button);
+        button.view().setHidden(true);
+        self.capture_button = button;
+    }
+    /// The note says in a sentence what the mark means.
+    pub fn setCapture(self: *Contents, capture: Capture, note: o.Id) void {
+        if (self.capture_button) |button| {
+            o.send(ui.native.id(button), "setToolTip:", void, .{note});
+            o.send(ui.native.id(button), "setAccessibilityLabel:", void, .{note});
+        }
+        if (self.capture == capture) return;
+        self.capture = capture;
+        self.audio_icon.setSymbol(switch (capture) {
+            .none => "speaker.wave.2.fill",
+            .recorded => "record.circle.fill",
+            .silenced => "speaker.slash.fill",
+        });
+        o.send(ui.native.id(self.audio_icon), "setContentTintColor:", void, .{self.audioTint(o.send(ui.native.id(self.title), "textColor", o.Id, .{}))});
+        self.updateAccessibilityValue();
+        self.layout(self.root.frame().size.width);
+    }
+    fn audioTint(self: *Contents, foreground: o.Id) o.Id {
+        return if (self.capture == .recorded) n.color("systemRedColor") else foreground;
+    }
+    /// A recorded page shows it whether or not it sounds. A silenced one shows
+    /// that only while it would sound.
+    pub fn marked(self: *const Contents) bool {
+        return self.playing_audio or self.capture == .recorded;
     }
     pub fn setPopupBlocked(self: *Contents, blocked: bool, notice: bool) void {
         if (self.popup_blocked == blocked and self.popup_notice == notice) return;
@@ -162,9 +206,9 @@ pub const Contents = struct {
 
     pub fn setAppearance(self: *Contents, foreground: o.Id, accent: o.Id, weight: f64) void {
         o.send(ui.native.id(self.title), "setTextColor:", void, .{foreground});
-        o.send(ui.native.id(self.audio_icon), "setContentTintColor:", void, .{foreground});
+        o.send(ui.native.id(self.audio_icon), "setContentTintColor:", void, .{self.audioTint(foreground)});
         if (self.popup_icon) |icon| o.send(ui.native.id(icon), "setContentTintColor:", void, .{foreground});
-        if (self.popup_hover) |hover| n.background(ui.native.id(hover), n.alpha(foreground, 0.12), 5);
+        inline for (.{ self.popup_hover, self.capture_hover }) |slot| if (slot) |hover| n.background(ui.native.id(hover), n.alpha(foreground, 0.12), 5);
         o.send(self.loading_ring, "setStrokeColor:", void, .{o.send(accent, "CGColor", o.Id, .{})});
         if (self.image == null) o.send(self.picture, "setBackgroundColor:", void, .{o.send(foreground, "CGColor", o.Id, .{})});
         o.send(ui.native.id(self.title), "setFont:", void, .{o.send(o.cls("NSFont"), "systemFontOfSize:weight:", o.Id, .{ @as(f64, 13), weight })});
@@ -181,7 +225,7 @@ pub const Contents = struct {
         const template = o.send(self.picture, "mask", o.Id, .{});
         if (template != null) o.send(template, "setContentsScale:", void, .{backing_scale});
         const compact = width < 56;
-        const paired = compact and (self.playing_audio or self.popup_blocked);
+        const paired = compact and (self.marked() or self.popup_blocked);
         const slot = @min(glyph_size, @max(0, if (paired) (width - 6) / 2 else width - 4));
         const glyph_x = if (paired) @min(2, width / 4) else if (compact) (width - slot) / 2 else leading;
         self.glyph.setFrame(o.rect(glyph_x, (30 - slot) / 2, slot, slot));
@@ -189,7 +233,15 @@ pub const Contents = struct {
         const audio_size = @min(16, @max(0, if (compact) (width - 6) / 2 else 16));
         self.audio.setFrame(o.rect(@max(0, width - (if (compact) @min(2, width / 4) else @as(f64, 8)) - audio_size - (if (self.popup_blocked and !compact) glyph_size + leading else 0)), (30 - audio_size) / 2, audio_size, audio_size));
         self.audio_icon.view().setFrame(o.rect(0, 0, audio_size, audio_size));
-        self.audio.setHidden(!self.playing_audio or (compact and self.popup_blocked));
+        const unmarked = !self.marked() or (compact and self.popup_blocked);
+        self.audio.setHidden(unmarked);
+        if (self.capture_button) |button| {
+            const audio = self.audio.frame();
+            const margin: f64 = if (compact) 0 else 4;
+            button.view().setFrame(o.rect(audio.origin.x - margin, 0, audio.size.width + 2 * margin, 30));
+            if (self.capture_hover) |hover| hover.setFrame(o.rect(0, 3, audio.size.width + 2 * margin, 24));
+            button.view().setHidden(unmarked or self.capture == .none);
+        }
         if (self.popup_button) |button| {
             const slot_width = if (compact) width / 2 else glyph_size;
             const inset = if (compact) @as(f64, 0) else leading;
@@ -201,13 +253,19 @@ pub const Contents = struct {
                 icon.view().setFrame(o.rect((slot_width - size) / 2, (30 - size) / 2, size, size));
             }
         }
-        self.title.view().setFrame(o.rect(title_x, 6, @max(0, width - title_x - (if (self.playing_audio) @as(f64, 32) else 10) - (if (self.popup_blocked) glyph_size + leading else 0)), 18));
+        self.title.view().setFrame(o.rect(title_x, 6, @max(0, width - title_x - (if (self.marked()) @as(f64, 32) else 10) - (if (self.popup_blocked) glyph_size + leading else 0)), 18));
         self.title.view().setHidden(compact);
         o.send(self.title_mask, "setFrame:", void, .{o.rect(0, 0, self.title.view().frame().size.width + 40, 18)});
     }
 
     fn updateAccessibilityValue(self: *Contents) void {
-        const value = if (self.loading and self.playing_audio) "Loading, Playing audio" else if (self.loading) "Loading" else if (self.playing_audio) "Playing audio" else "";
+        const sound = switch (self.capture) {
+            .none => if (self.playing_audio) "Playing audio" else "",
+            .recorded => "Being recorded",
+            .silenced => if (self.playing_audio) "Muted during a recording" else "",
+        };
+        var buffer: [48]u8 = undefined;
+        const value = if (self.loading and sound.len > 0) std.fmt.bufPrint(&buffer, "Loading, {s}", .{sound}) catch unreachable else if (self.loading) "Loading" else sound;
         o.send(ui.native.id(self.root), "setAccessibilityValue:", void, .{o.string(value)});
     }
 

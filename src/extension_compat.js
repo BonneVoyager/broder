@@ -12,16 +12,15 @@
     if (object[name] !== undefined) return;
     try { object[name] = make(); } catch {}
   };
+  // An event fires through the listeners it is made with.
+  const event = listeners => ({
+    addListener: listener => void listeners.add(listener),
+    removeListener: listener => void listeners.delete(listener),
+    hasListener: listener => listeners.has(listener),
+    hasListeners: () => listeners.size > 0,
+  });
   // An event Broder has no source for: it accepts listeners and never fires.
-  const silentEvent = () => {
-    const listeners = new Set();
-    return {
-      addListener: listener => void listeners.add(listener),
-      removeListener: listener => void listeners.delete(listener),
-      hasListener: listener => listeners.has(listener),
-      hasListeners: () => listeners.size > 0,
-    };
-  };
+  const silentEvent = () => event(new Set());
 
   define(runtime, "OnInstalledReason", () => ({ CHROME_UPDATE: "chrome_update", INSTALL: "install", SHARED_MODULE_UPDATE: "shared_module_update", UPDATE: "update" }));
   define(runtime, "OnRestartRequiredReason", () => ({ APP_UPDATE: "app_update", OS_UPDATE: "os_update", PERIODIC: "periodic" }));
@@ -38,6 +37,8 @@
   const send = typeof runtime.sendNativeMessage === "function" ? runtime.sendNativeMessage.bind(runtime) : null;
   if (!send) return;
   const host = "org.libred.broder.extensions";
+  // The same channel, kept open. Broder answers it only to carry a captured tab.
+  const connect = typeof runtime.connectNative === "function" ? runtime.connectNative.bind(runtime) : null;
   const requested = new Set(runtime.getManifest().permissions ?? []);
   // Chrome reports a failure to a callback through runtime.lastError, which only
   // WebKit can set. It is set while WebKit runs the callback of a failed native
@@ -90,6 +91,221 @@
       if (typeof callback === "function") return void document(reply => (runtime.lastError ? callback() : callback(matching(reply))));
       return document().then(matching);
     });
+  }
+
+  if (requested.has("tabCapture")) {
+    // WebKit numbers tabs itself and cannot tell Broder which of its tabs a
+    // number means. Asking WebKit for a tab's zoom makes it call Broder's object
+    // for that tab, so a zoom request between two messages shows Broder the tab.
+    // Another zoom request can land in between; Broder then names no tab.
+    const locate = async tabId => {
+      if (typeof tabId !== "number") return undefined;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await ask("tabCapture.mark", {});
+        try { await api.tabs.getZoom(tabId); } catch { return undefined; }
+        const reply = await ask("tabCapture.tab", {});
+        if (typeof reply.tab === "string") return reply.tab;
+      }
+      return undefined;
+    };
+    const watchers = new Set();
+    const tabCapture = {
+      TabCaptureState: { PENDING: "pending", ACTIVE: "active", STOPPED: "stopped", ERROR: "error" },
+      getMediaStreamId: (...values) => {
+        const callback = typeof values.at(-1) === "function" ? values.pop() : undefined;
+        const options = values[0] ?? {};
+        // Broder words every refusal, so one that is found here is only passed on.
+        const found = (async () => {
+          const target = options.targetTabId ?? (await api.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id;
+          const parameters = { tab: await locate(target), number: target };
+          if (options.consumerTabId !== undefined && options.consumerTabId !== null) parameters.consumer = await api.tabs.get(options.consumerTabId).then(() => "tab", () => "missing");
+          return parameters;
+        })().catch(() => ({}));
+        const answered = found.then(parameters => ask("tabCapture.getMediaStreamId", parameters, callback, reply => reply.streamId));
+        return callback ? undefined : answered;
+      },
+      getCapturedTabs: callback => ask("tabCapture.getCapturedTabs", {}, callback, reply => reply.tabs),
+      // Broder reaches only the page that holds a captured stream, so this
+      // fires in that page and in none of the extension's other contexts.
+      onStatusChanged: event(watchers),
+    };
+    define(api, "tabCapture", () => tabCapture);
+    const devices = globalThis.navigator?.mediaDevices;
+    if (connect && api.tabCapture === tabCapture && typeof devices?.getUserMedia === "function") {
+      const limit = value => (typeof value === "number" || (typeof value === "string" && value.trim() !== "") ? Number(value) : undefined);
+      // Broder pictures the tab and sends each picture as a JPEG. This page
+      // draws it on a canvas, whose stream is the video track, and then says
+      // so. Broder sends the next picture only after that, so a busy page gets
+      // fewer frames and never a backlog of them. Sound comes as samples, which
+      // this page plays into the audio track.
+      const open = (streamId, limits, audible) => new Promise((resolve, reject) => {
+        const port = connect(host);
+        // Every track and clone of the capture, with its kind and native stop.
+        const tracks = new Map();
+        let tab, live, draw, hear, sound;
+        const report = status => { for (const watcher of watchers) try { watcher({ tabId: tab, status, fullscreen: false }); } catch {} };
+        const end = () => {
+          if (!live) return;
+          live = false;
+          draw = null;
+          hear = null;
+          sound?.close().catch(() => {});
+          sound = null;
+          report("stopped");
+        };
+        const own = (track, kind) => {
+          const halt = track.stop.bind(track);
+          const clone = track.clone.bind(track);
+          tracks.set(track, { halt, kind });
+          track.clone = () => own(clone(), kind);
+          // The capture lasts until the page has stopped every track of it.
+          track.stop = () => {
+            halt();
+            if (!live) return;
+            let kindLive = false, anyLive = false;
+            for (const [other, info] of tracks) if (other.readyState !== "ended") {
+              anyLive = true;
+              if (info.kind === kind) kindLive = true;
+            }
+            if (!anyLive) {
+              end();
+              port.disconnect();
+            } else if (!kindLive) {
+              if (kind === "video") draw = null;
+              else { hear = null; sound?.close().catch(() => {}); sound = null; }
+              try { port.postMessage({ stop: kind }); } catch {}
+            }
+          };
+          return track;
+        };
+        const pushFrame = () => {
+          for (const [other, info] of tracks) if (info.kind === "video" && other.readyState !== "ended" && typeof other.requestFrame === "function") {
+            other.requestFrame();
+            return;
+          }
+        };
+        port.onDisconnect.addListener(() => {
+          // Read so that WebKit does not log it as an unchecked error.
+          void runtime.lastError;
+          if (!tracks.size) return void reject(new DOMException("Error starting tab capture", "AbortError"));
+          if (!live) return;
+          // A track that ends by itself says so; one that its page stops does not.
+          for (const [track, { halt }] of tracks) if (track.readyState !== "ended") {
+            halt();
+            track.dispatchEvent(new Event("ended"));
+          }
+          end();
+        });
+        port.onMessage.addListener(async message => {
+          if (message.opened && !tracks.size) {
+            tab = message.opened.tab;
+            const stream = new MediaStream();
+            if (message.opened.width) {
+              const canvas = document.createElement("canvas");
+              const context = canvas.getContext("2d", { alpha: false });
+              canvas.width = message.opened.width;
+              canvas.height = message.opened.height;
+              context.fillRect(0, 0, canvas.width, canvas.height);
+              const track = own(canvas.captureStream(0).getVideoTracks()[0], "video");
+              // The stream starts on a black frame, so that it never waits for the tab.
+              track.requestFrame();
+              stream.addTrack(track);
+              draw = async frame => {
+                const picture = await createImageBitmap(new Blob([Uint8Array.fromBase64(frame)], { type: "image/jpeg" }));
+                try {
+                  if (!draw) return;
+                  // The track keeps its size, so a tab that changed shape is fitted inside it.
+                  const scale = Math.min(canvas.width / picture.width, canvas.height / picture.height);
+                  const width = picture.width * scale, height = picture.height * scale;
+                  context.fillRect(0, 0, canvas.width, canvas.height);
+                  context.drawImage(picture, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
+                } finally {
+                  picture.close();
+                }
+                pushFrame();
+              };
+            }
+            if (audible) {
+              // Sound arrives in pieces a few hundredths of a second long. Each is
+              // played into the track right where the one before it ends, on this
+              // clock, which counts in samples so that no sample is lost or doubled
+              // where two pieces meet.
+              sound = new AudioContext();
+              sound.resume().catch(() => {});
+              const output = sound.createMediaStreamDestination();
+              stream.addTrack(own(output.stream.getAudioTracks()[0], "audio"));
+              const rate = sound.sampleRate, lead = Math.round(rate / 5);
+              let next = 0, skipping = false;
+              hear = piece => {
+                // Sound that arrives before this clock runs would wait for it, and
+                // then play late for as long as the capture lasts.
+                if (sound.state !== "running") {
+                  if (sound.state !== "closed") sound.resume().catch(() => {});
+                  return;
+                }
+                if (!(piece.rate > 0)) return;
+                const samples = new Float32Array(Uint8Array.fromBase64(piece.sound).buffer);
+                const frames = Math.floor(samples.length / 2);
+                if (!frames) return;
+                const now = Math.ceil(sound.currentTime * rate);
+                // Nothing is waiting to be played. Starting a fifth of a second ahead
+                // leaves room for pieces that arrive late.
+                if (next < now) next = now + lead;
+                // More than a second is waiting, because this page was held up while
+                // the tab went on. Sound is let go until the track is close to the tab again.
+                skipping = next > now + lead && (skipping || next > now + rate);
+                if (skipping) return;
+                const buffer = sound.createBuffer(2, frames, piece.rate);
+                for (let side = 0; side < 2; side++) {
+                  const data = buffer.getChannelData(side);
+                  for (let index = 0; index < frames; index++) data[index] = samples[2 * index + side];
+                }
+                const source = sound.createBufferSource();
+                source.buffer = buffer;
+                source.connect(output);
+                source.onended = () => source.disconnect();
+                source.start(next / rate);
+                next += frames * rate / piece.rate;
+              };
+            }
+            live = true;
+            report("active");
+            resolve(stream);
+            return;
+          }
+          if (typeof message.frame === "string" && draw) {
+            try { await draw(message.frame); } catch {}
+            try { port.postMessage({ ack: true }); } catch {}
+          }
+          if (typeof message.sound === "string" && hear) {
+            try { hear(message); } catch {}
+            try { port.postMessage({ heard: true }); } catch {}
+          }
+        });
+        port.postMessage({ open: streamId, video: limits && { maxWidth: limit(limits.maxWidth), maxHeight: limit(limits.maxHeight), maxFrameRate: limit(limits.maxFrameRate) }, audio: audible });
+      });
+      const camera = devices.getUserMedia.bind(devices);
+      const tabSource = constraint => (constraint?.mandatory?.chromeMediaSource === "tab" ? constraint.mandatory : undefined);
+      devices.getUserMedia = constraints => {
+        const video = tabSource(constraints?.video), audio = tabSource(constraints?.audio);
+        if (!video && !audio) return camera(constraints);
+        if ((constraints?.video && !video) || (constraints?.audio && !audio) || (video && audio && video.chromeMediaSourceId !== audio.chromeMediaSourceId)) {
+          return Promise.reject(new DOMException("Invalid state", "InvalidStateError"));
+        }
+        return open(String((video ?? audio).chromeMediaSourceId ?? ""), video, Boolean(audio));
+      };
+      tabCapture.capture = (options, callback) => {
+        const done = stream => { if (typeof callback === "function") callback(stream); };
+        const fail = message => send(host, { method: "tabCapture.fail", parameters: { message } }, () => done(null));
+        if (!options?.audio && !options?.video) return void fail("Capture failed. No media types specified.");
+        tabCapture.getMediaStreamId({}, id => {
+          // This runs inside WebKit's own callback, where a refusal is still in runtime.lastError.
+          if (runtime.lastError) return void done(null);
+          const source = (wanted, given) => (wanted ? { mandatory: { ...given?.mandatory, chromeMediaSource: "tab", chromeMediaSourceId: id } } : false);
+          devices.getUserMedia({ audio: source(options?.audio, options?.audioConstraints), video: source(options?.video, options?.videoConstraints) }).then(done, error => fail(error?.message));
+        });
+      };
+    }
   }
 
   if (requested.has("idle")) {

@@ -166,10 +166,10 @@ pub const Cell = struct {
         self.contents.layout(width);
         self.layoutClose();
     }
-    fn layoutClose(self: *Cell) void {
+    pub fn layoutClose(self: *Cell) void {
         const width = self.button.view().frame().size.width;
         const glyph = self.contents.glyph.frame();
-        const paired = width < 56 and (self.contents.playing_audio or self.contents.popup_blocked);
+        const paired = width < 56 and (self.contents.marked() or self.contents.popup_blocked);
         const close_width = if (paired) @min(20, glyph.size.width) else @min(20, width * 0.6);
         self.close.view().setFrame(o.rect(@max(0, glyph.origin.x + (glyph.size.width - close_width) / 2), 0, close_width, 30));
     }

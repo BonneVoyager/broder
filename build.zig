@@ -187,6 +187,7 @@ fn nativeModule(
     m.linkFramework("QuartzCore", .{});
     m.linkFramework("CoreGraphics", .{});
     m.linkFramework("ImageIO", .{});
+    m.linkFramework("CoreAudio", .{});
     m.linkFramework("UniformTypeIdentifiers", .{ .needed = true });
     m.linkFramework("AuthenticationServices", .{});
     m.linkFramework("CoreBluetooth", .{});

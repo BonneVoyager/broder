@@ -19,6 +19,7 @@
   <dict><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
   <key>NSCameraUsageDescription</key><string>Websites may request access to your camera.</string>
   <key>NSMicrophoneUsageDescription</key><string>Websites may request access to your microphone.</string>
+  <key>NSAudioCaptureUsageDescription</key><string>An extension that you ask to record a tab records the sound Broder plays.</string>
   <key>NSBluetoothAlwaysUsageDescription</key><string>Broder uses Bluetooth to confirm your phone is nearby when you scan a passkey QR code.</string>
   <key>NSLocationUsageDescription</key><string>Websites you allow may request your current location.</string>
   <key>NSLocationWhenInUseUsageDescription</key><string>Websites you allow may request your current location.</string>

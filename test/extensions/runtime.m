@@ -41,11 +41,19 @@ static NSMutableDictionary *Request(BREManager *manager,NSString *method,NSDicti
 static NSString *LastIdentifier; static int LastOperation=-1;
 // Stands in for the browser opening a window: set while a test expects one.
 static NSWindow *(^OpenWindow)(NSURL *);
+// What the runtime had the browser tell the user, in place of a navigation.
+static NSString *LastNotice;
+// Stands in for what macOS says about recording sound: 0 yes, 1 no, 2 not asked yet.
+static int Permission;
+static int TestPermission(void) { return Permission; }
 static void *Navigate(int operation,void *window,void *identifier,void *url) {
     LastOperation=operation; LastIdentifier=(__bridge NSString *)identifier;
+    if (operation==8) { LastNotice=(__bridge NSString *)url; return NULL; }
     if (operation==7 && OpenWindow) return (__bridge void *)OpenWindow((__bridge NSURL *)url);
     return identifier ?: window;
 }
+static NSUInteger Changes;
+static void Changed(void) { Changes++; }
 static NSUInteger Checks,Failures;
 static void Check(BOOL pass,NSString *name) { Checks++; if (!pass) { Failures++; fprintf(stderr,"FAIL %s\n",name.UTF8String); } else fprintf(stdout,"PASS %s\n",name.UTF8String); }
 static NSArray *Snapshot(NSWindow *native,WKWebView *web,NSString *url,id selected,BOOL focused) {
@@ -73,7 +81,59 @@ static WKWebView *FindWebView(NSView *view) {
     for (NSView *child in view.subviews) { WKWebView *web=FindWebView(child); if (web) return web; }
     return nil;
 }
+@interface WKWebView (FixtureAudioSPI)
+- (BOOL)_isPlayingAudio;
+@end
 static BOOL SimulatedPopupFocus;
+// Stands in for the tap on WebKit's GPU process: a steady tone on each side,
+// handed out at the pace of the clock, as sound from a device is.
+@interface TestTone : NSObject <BRECaptureSound>
+@property BOOL stale;
+@end
+static NSUInteger TonesMade,TonesStopped; static double ToneRate,ToneLevel=0.25,ToneDelay; static __weak TestTone *Tone;
+@implementation TestTone {
+    NSTimeInterval _made;
+    NSUInteger _frames;
+}
+@synthesize rate=_rate;
+- (instancetype)initWithProcess:(pid_t)process {
+    if (ToneDelay) [NSThread sleepForTimeInterval:ToneDelay];
+    if ((self=[super init])) { _rate=ToneRate; _made=NSProcessInfo.processInfo.systemUptime; TonesMade++; Tone=self; }
+    return self;
+}
+- (NSData *)drain {
+    NSUInteger due=(NSProcessInfo.processInfo.systemUptime-_made)*_rate;
+    NSMutableData *sound=[NSMutableData dataWithLength:(due-_frames)*2*sizeof(float)]; float *samples=sound.mutableBytes;
+    for (;_frames<due;_frames++) { *samples++=ToneLevel*sin(2*M_PI*440*_frames/_rate); *samples++=ToneLevel*sin(2*M_PI*1000*_frames/_rate); }
+    return sound;
+}
+- (void)stop { TonesStopped++; }
+@end
+// Whether a page heard both tones at this level, each on its own side.
+static BOOL Carries(NSDictionary *heard,double level) {
+    NSArray *sides=[heard isKindOfClass:NSDictionary.class] ? heard[@"sides"] : nil;
+    if (sides.count!=2) return NO;
+    for (NSDictionary *side in sides) if (fabs([side[@"own"] doubleValue]-level)>level/5 || [side[@"other"] doubleValue]>level/25) return NO;
+    return YES;
+}
+// The seconds by which the sound in a page's track is behind its source. The
+// source turns quiet, and the page says since when it has heard that.
+static double Behind(WKWebView *page,double level,void (^turn)(BOOL)) {
+    turn(YES); NSTimeInterval turned=NSDate.date.timeIntervalSince1970;
+    Until(0.6,^BOOL{return NO;});
+    NSDictionary *quiet=AsyncEval(page,[NSString stringWithFormat:@"return captureRegression.quiet(%f);",level*0.4]);
+    turn(NO);
+    return [quiet[@"at"] doubleValue]/1000-[quiet[@"seconds"] doubleValue]-turned;
+}
+// The real tap, counted: how much sound it has handed over.
+@interface CountedTap : BRETap
+@end
+static NSUInteger TapFrames,TapDrains;
+@implementation CountedTap
+- (NSData *)drain { NSData *sound=[super drain]; TapFrames+=sound.length/(2*sizeof(float)); TapDrains++; return sound; }
+@end
+static NSString *Text(id value) { return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:value ?: @{} options:0 error:nil] encoding:NSUTF8StringEncoding]; }
+static NSUInteger Jumps(NSDictionary *heard) { return [heard[@"sides"][0][@"jumps"] unsignedIntegerValue]+[heard[@"sides"][1][@"jumps"] unsignedIntegerValue]; }
 @interface FixtureManager : BREManager @end
 @implementation FixtureManager
 - (BOOL)popupOwnsFocus { return SimulatedPopupFocus || [super popupOwnsFocus]; }
@@ -163,7 +223,7 @@ static void TestSavedAddress(NSURL *profile, NSURL *fixture) { @autoreleasepool 
     NSURL *packages=[extensions URLByAppendingPathComponent:@"Packages" isDirectory:YES];
     [NSFileManager.defaultManager createDirectoryAtURL:packages withIntermediateDirectories:YES attributes:nil error:nil];
     [NSFileManager.defaultManager copyItemAtURL:fixture toURL:[packages URLByAppendingPathComponent:identifier isDirectory:YES] error:nil];
-    NSDictionary *metadata=@{@"name":@"Original earlier install",@"permissions":@[@"storage"],@"origins":@[@"http://127.0.0.1/*"],@"warnings":@[@"The requested identity API is not supported by Broder.",@"Original warning"]};
+    NSDictionary *metadata=@{@"name":@"Original earlier install",@"permissions":@[@"storage",@"tabCapture"],@"origins":@[@"http://127.0.0.1/*"],@"warnings":@[@"The requested identity API is not supported by Broder.",@"Compatibility of the requested tabCapture API has not been verified in Broder.",@"Requested permissions unavailable in Broder: tabCapture",@"Original warning"]};
     NSDictionary *registry=@{@"version":@1,@"controller":NSUUID.UUID.UUIDString,@"items":@[@{@"id":identifier,@"enabled":@YES,@"metadata":metadata}]};
     NSURL *registryURL=[extensions URLByAppendingPathComponent:@"registry.json"];
     [[NSJSONSerialization dataWithJSONObject:registry options:0 error:nil] writeToURL:registryURL atomically:YES];
@@ -171,6 +231,7 @@ static void TestSavedAddress(NSURL *profile, NSURL *fixture) { @autoreleasepool 
     BREManager *manager=(__bridge BREManager *)handle; BREEntry *entry=manager.entries[identifier];
     Check(manager && Until(10,^BOOL{return entry.context.loaded;}) && [entry.context.baseURL.absoluteString isEqual:[NSString stringWithFormat:@"webkit-extension://%@/",identifier]],@"extension installed before the Chromium scheme keeps its WebKit address");
     Check([entry.metadata[@"warnings"] containsObject:@"Original warning"] && ![entry.metadata[@"warnings"] containsObject:@"The requested identity API is not supported by Broder."],@"saved review drops only the warnings about APIs Broder now answers");
+    Check([entry.metadata[@"warnings"] containsObject:BRCaptureWarning] && ![[entry.metadata[@"warnings"] componentsJoinedByString:@"\n"] containsString:@"tabCapture"],@"an extension reviewed before Broder could record tabs is told what recording does to the other tabs, in place of being told it cannot");
     NSError *saveError=nil; [manager save:&saveError];
     NSDictionary *saved=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:registryURL] options:0 error:nil];
     Check(!saveError && !saved[@"items"][0][@"metadata"][@"scheme"],@"saving an earlier install does not move it to another address");
@@ -383,8 +444,9 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     [NSFileManager.defaultManager copyItemAtURL:fixture toURL:candidate error:&error];
     __block BOOL prepared=NO;
     NSString *identifier=@"abcdefghijklmnopabcdefghijklmnop";
-    [manager acceptDirectory:candidate identifier:identifier metadata:@{@"permissions":@[@"storage",@"tabs",@"activeTab",@"contextMenus",@"sidePanel",@"declarativeNetRequest",@"identity",@"offscreen",@"idle",@"system.display",@"notifications"],@"grantableHostPermissions":@[@"http://127.0.0.1/*"],@"warnings":@[]} completion:^(NSError *failure){ error=failure; prepared=YES; }];
+    [manager acceptDirectory:candidate identifier:identifier metadata:@{@"permissions":@[@"storage",@"tabs",@"activeTab",@"contextMenus",@"sidePanel",@"declarativeNetRequest",@"identity",@"offscreen",@"idle",@"system.display",@"notifications",@"tabCapture"],@"grantableHostPermissions":@[@"http://127.0.0.1/*"],@"warnings":@[]} completion:^(NSError *failure){ error=failure; prepared=YES; }];
     Check(Until(15,^BOOL{return prepared;}) && !error && manager.pending && manager.controller.extensionContexts.count==0,@"prepare parses without loading or granting code");
+    Check([manager.pending[@"warnings"] containsObject:BRCaptureWarning],@"the review of an extension that may record tabs says what recording does to the other tabs");
     NSString *token=manager.pending[@"token"];
     Check(Request(manager,@"extensions.install",@{@"token":@"wrong"})[@"error"]!=NSNull.null,@"stale review token rejected");
     NSDictionary *installed=Request(manager,@"extensions.install",@{@"token":token ?: @""});
@@ -565,6 +627,284 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     if (![offscreen isKindOfClass:NSDictionary.class] || !offscreen[@"callbackError"]) fprintf(stderr,"offscreen: %s errors: %s\n",[offscreen description].UTF8String,[[entry.context.errors valueForKey:@"localizedDescription"] description].UTF8String);
     Check(![offscreen[@"before"] boolValue] && [offscreen[@"open"] boolValue] && [offscreen[@"contexts"] count]==1 && [offscreen[@"contexts"][0][@"documentUrl"] isEqual:[entry.context.baseURL.absoluteString stringByAppendingString:@"popup.html"]] && [offscreen[@"otherContexts"] intValue]==0,@"offscreen document opens hidden and is the context getContexts reports");
     Check([offscreen[@"second"] containsString:@"Only a single offscreen document"] && [offscreen[@"foreign"] containsString:@"Invalid URL"] && [offscreen[@"closed"] boolValue] && [offscreen[@"callbackError"] containsString:@"No current offscreen document"] && !manager.offscreen.count,@"offscreen document is single, local to the extension and closes with Chromium's errors");
+    // chrome.tabCapture: the API and its rules. No tab is captured yet.
+    NSString *captureReport=@"return await browser.runtime.sendMessage('regression-tabcapture');",*captureId=@"return await browser.runtime.sendMessage('regression-tabcapture-id');";
+    Sync(manager,Snapshot(window,web,page,@"tab",YES));
+    NSDictionary *capture=AsyncEval(optionsWeb,captureReport);
+    [manager performEntry:entry window:manager.orderedWindows.firstObject anchor:toolbar];
+    Until(10,^BOOL{return manager.popupAction.popupWebView!=nil;});
+    [manager closePopup];
+    Check(![entry.context hasActiveUserGestureInTab:manager.tabs[@"tab"]] && [entry.invoked[@"tab"] isEqual:BROrigin([NSURL URLWithString:page])],@"a toolbar click on a tab is remembered after the popup closes and WebKit's own gesture ends");
+    capture=AsyncEval(optionsWeb,captureReport);
+    if (![capture isKindOfClass:NSDictionary.class] || !capture[@"active"][@"value"]) fprintf(stderr,"tab capture: %s errors: %s\n",[capture description].UTF8String,[[entry.context.errors valueForKey:@"localizedDescription"] description].UTF8String);
+    Check([capture[@"shape"] isEqual:@"function/function/active"] && [capture[@"captured"][@"value"] isEqual:@[]] && [capture[@"zoom"] isEqual:@1],@"worker has Chromium's tabCapture surface, no captured tabs and a tab's real zoom");
+    NSString *firstStream=capture[@"targeted"][@"value"],*secondStream=capture[@"active"][@"value"];
+    Check(firstStream.length && secondStream.length && ![firstStream isEqual:secondStream] && manager.captureTickets.count==1 && [manager.captureTickets[secondStream].tab isEqual:@"tab"] && [manager.captureTickets[secondStream].extension isEqual:identifier],@"an invoked tab yields a stream ID, by number or as the active tab, and a newer ID replaces the unused one");
+    Check([capture[@"unknownTab"][@"failure"] isEqual:@"Error finding tab to capture."] && [capture[@"missingConsumer"][@"failure"] isEqual:@"Invalid tab specified."] && [capture[@"websiteConsumer"][@"failure"] containsString:@"own pages"] && [capture[@"callback"] containsString:@"Error finding tab to capture."],@"unknown tabs and consumers are refused in Chromium's words, through runtime.lastError too");
+    Check([capture[@"focused"][@"value"] isEqual:@YES] && LastOperation==2 && [LastIdentifier isEqual:@"tab"],@"windows.update focuses a window by activating its tab");
+    Check(![manager takeCaptureTicket:firstStream extension:identifier] && ![manager takeCaptureTicket:secondStream extension:@"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] && [[manager takeCaptureTicket:secondStream extension:identifier].tab isEqual:@"tab"] && ![manager takeCaptureTicket:secondStream extension:identifier] && !manager.captureTickets.count,@"a stream ID serves its own extension once");
+    manager.captureTicketLifetime=0.05;
+    NSString *briefStream=AsyncEval(optionsWeb,captureId)[@"value"]; Until(0.2,^BOOL{return NO;});
+    Check(briefStream.length && ![manager takeCaptureTicket:briefStream extension:identifier],@"an unused stream ID expires");
+    manager.captureTicketLifetime=10;
+    // A captured tab reaches an extension page as a video track.
+    NSString *look=@"return await captureRegression.look();",*live=@"return await browser.runtime.sendMessage('regression-tabcapture-live');";
+    NSString *busy=@"{ const until=performance.now()+%d; while (performance.now()<until); }";
+    int (^state)(NSString *)=^int(NSString *tab) { return broder_extensions_capture_state((__bridge void *)manager,(__bridge void *)tab); };
+    NSString *(^note)(NSString *)=^NSString *(NSString *tab) { return (__bridge NSString *)broder_extensions_capture_note((__bridge void *)manager,(__bridge void *)tab); };
+    BOOL (^silent)(WKWebView *)=^BOOL(WKWebView *view) { return ([view _mediaMutedState]&1)!=0; };
+    BOOL (^shows)(WKWebView *,BOOL)=^BOOL(WKWebView *page,BOOL red) {
+        return Until(8,^BOOL{ NSDictionary *seen=AsyncEval(page,look); int strong=[seen[red ? @"red" : @"blue"] intValue],weak=[seen[red ? @"blue" : @"red"] intValue]; return strong>180 && weak<80 && [seen[@"green"] intValue]<80; });
+    };
+    void (^paint)(NSString *)=^(NSString *colour) { Eval(web,[NSString stringWithFormat:@"document.documentElement.style.background=document.body.style.background='%@'; true",colour]); };
+    NSDictionary *worker=AsyncEval(optionsWeb,live);
+    id foreign=AsyncEval(optionsWeb,@"return await new Promise(resolve => { const port=chrome.runtime.connectNative('com.example.host'); port.onDisconnect.addListener(() => resolve(String(port.error?.message))); });");
+    if (![foreign isKindOfClass:NSString.class] || ![foreign containsString:@"host not found"]) fprintf(stderr,"foreign host over a port: %s\n",[foreign description].UTF8String);
+    Check([foreign isKindOfClass:NSString.class] && [foreign containsString:@"host not found"] && !manager.captures.count,@"the channel that carries a captured tab connects to no native host");
+    Check([Eval(optionsWeb,@"typeof chrome.tabCapture.capture") isEqual:@"function"] && [worker[@"capture"] isEqual:@"undefined"] && [worker[@"captured"] isEqual:@[]],@"only a page can capture, and nothing is captured before one does");
+    paint(@"rgb(255,0,0)");
+    NSDictionary *started=AsyncEval(optionsWeb,@"return await captureRegression.start();");
+    BRECapture *running=manager.captures.firstObject;
+    if (![started[@"tracks"] isEqual:@"video:live"]) fprintf(stderr,"capture start: %s\n",[started description].UTF8String);
+    Check([started[@"tracks"] isEqual:@"video:live"] && manager.captures.count==1 && [running.tab isEqual:@"tab"] && [running.extension isEqual:identifier] && !manager.captureTickets.count,@"a stream ID becomes a live video track of its tab in an extension page, and is spent");
+    Check(shows(optionsWeb,YES),@"the track shows the tab's page");
+    Check(!manager.captureSound && !manager.captureSoundTimer && manager.captureActivity,@"a capture without sound listens to nothing, and keeps Broder from being slowed in the background");
+    Check(state(@"tab")==1 && [note(@"tab") isEqual:@"Broder original compatibility fixture is recording this tab"] && !state(@"another") && !note(@"another") && !silent(optionsWeb),@"a tab recorded in pictures alone is marked as recorded, and nothing is silenced for it");
+    NSDictionary *seen=AsyncEval(optionsWeb,look);
+    if (!shows(optionsWeb,YES)) fprintf(stderr,"captured frame: %s\n",[seen description].UTF8String);
+    Check([seen[@"width"] intValue]>=640 && [seen[@"width"] intValue]*3==[seen[@"height"] intValue]*4 && [seen[@"statuses"] isEqual:@"active"],@"the track has the tab's own shape and size, and its page hears that it is active");
+    [web evaluateJavaScript:[NSString stringWithFormat:busy,800] completionHandler:nil];
+    paint(@"rgb(0,0,255)");
+    Check(shows(optionsWeb,NO),@"the track follows the page, also after the page stopped answering for a moment");
+    NSUInteger before=running.shot; Until(1,^BOOL{return NO;}); NSUInteger made=running.shot-before;
+    fprintf(stdout,"tab capture made %lu frames in a second\n",(unsigned long)made);
+    Check(made>=5 && made<=31,@"frames come steadily and no faster than thirty a second");
+    [optionsWeb evaluateJavaScript:[NSString stringWithFormat:busy,1500] completionHandler:nil];
+    Until(0.5,^BOOL{return NO;}); before=running.shot; Until(0.7,^BOOL{return NO;});
+    Check(running.shot-before<=1 && running.sent && running.held,@"a page too busy to draw holds Broder to the frames already made");
+    Check(Until(5,^BOOL{return running.shot>before+5;}),@"frames flow again once that page answers");
+    worker=AsyncEval(optionsWeb,live);
+    Check([worker[@"captured"] isEqual:@[@{@"tabId":worker[@"tab"] ?: @"",@"status":@"active",@"fullscreen":@NO}]] && [worker[@"again"][@"failure"] isEqual:@"Cannot capture a tab with an active stream."],@"the worker sees the captured tab, which Chromium does not let it capture twice");
+    Check([AsyncEval(optionsWeb,@"return await captureRegression.open();")[@"failure"] isEqual:@"AbortError: Error starting tab capture"] && manager.captures.count==1,@"a used stream ID starts no second capture");
+    AsyncEval(optionsWeb,@"return captureRegression.stop();");
+    Check(Until(5,^BOOL{return !manager.captures.count;}) && !manager.captureWatch && [AsyncEval(optionsWeb,look)[@"statuses"] isEqual:@"active,stopped"],@"stopping the track ends the capture");
+    // Sound reaches the page as an audio track.
+    NSString *listen=@"return await captureRegression.listen([440,1000]);";
+    BRSoundPermission=TestPermission;
+    double pageRate=[AsyncEval(optionsWeb,@"const context=new AudioContext(); const rate=context.sampleRate; await context.close(); return rate;") doubleValue];
+    __block NSDictionary *heard;
+    BOOL (^hears)(WKWebView *,double)=^BOOL(WKWebView *listener,double level) { return Until(10,^BOOL{ heard=AsyncEval(listener,listen); return Carries(heard,level); }); };
+    manager.captureSoundClass=TestTone.class; ToneRate=pageRate;
+    started=AsyncEval(optionsWeb,@"return await captureRegression.start({maxFrameRate:5},true);");
+    running=manager.captures.firstObject;
+    Check([started[@"tracks"] isEqual:@"audio:live,video:live"] && running.audio && running.video && Until(5,^BOOL{return manager.captureSound!=nil;}) && TonesMade==1,@"a capture that asks for sound gets an audio track beside the video one");
+    Check(hears(optionsWeb,0.25),@"the audio track carries the sound, left and right each on its side");
+    Until(0.8,^BOOL{return NO;}); heard=AsyncEval(optionsWeb,listen);
+    fprintf(stdout,"tab capture sound at %.0f Hz: %s\n",pageRate,Text(heard).UTF8String);
+    Check(Carries(heard,0.25) && !Jumps(heard),@"pieces of sound join up with nothing lost, doubled or out of place");
+    NSDictionary *file=AsyncEval(optionsWeb,@"return await captureRegression.record(2);");
+    fprintf(stdout,"tab capture kept by a MediaRecorder: %s\n",Text(file).UTF8String);
+    Check(silent(optionsWeb) && [file[@"seconds"] doubleValue]>1.5 && [file[@"sides"] count] && [file[@"sides"][0] doubleValue]>0.1 && [file[@"sides"][0] doubleValue]<0.4 && [file[@"width"] intValue]>=320,@"a MediaRecorder in the page, which Broder keeps silent, saves a file with the tab's sound and picture");
+    usleep(100000); Until(0.5,^BOOL{return NO;}); heard=AsyncEval(optionsWeb,listen);
+    Check(Carries(heard,0.25) && !Jumps(heard),@"a Broder held up for a tenth of a second leaves no gap in the sound");
+    void (^hush)(BOOL)=^(BOOL quiet) { ToneLevel=quiet ? 0.05 : 0.25; };
+    double behind=Behind(optionsWeb,0.25,hush);
+    fprintf(stdout,"tab capture sound is %.0f ms behind its source\n",behind*1000);
+    Check(behind>0.05 && behind<0.5,@"the sound in the track is less than half a second behind the tab");
+    [optionsWeb evaluateJavaScript:[NSString stringWithFormat:busy,2000] completionHandler:nil];
+    Until(1.6,^BOOL{return NO;});
+    Check(running.unheard==25,@"a page too busy to listen is owed no more than a second of sound");
+    Check(Until(10,^BOOL{ heard=AsyncEval(optionsWeb,listen); return Carries(heard,0.25) && !Jumps(heard); }) && running.unheard<25,@"sound flows whole again once that page answers");
+    Until(1.5,^BOOL{return NO;}); behind=Behind(optionsWeb,0.25,hush);
+    fprintf(stdout,"tab capture sound is %.0f ms behind its source after the page was held up\n",behind*1000);
+    Check(behind>0.05 && behind<0.5,@"and is close behind the tab again, having let go of what it could not catch up on");
+    ToneRate=32000; Tone.stale=YES;
+    Check(Until(3,^BOOL{return TonesMade==2 && TonesStopped==1 && manager.captureSound.rate==32000;}) && hears(optionsWeb,0.25),@"a source whose sound changed is replaced, and the track keeps its pitch at the new sample rate");
+    AsyncEval(optionsWeb,@"return captureRegression.stop();");
+    Check(Until(5,^BOOL{return !manager.captures.count && TonesStopped==2;}) && !manager.captureSound && !manager.captureSoundTimer && !manager.captureActivity,@"the source of sound goes with the last capture that wanted it");
+    ToneRate=pageRate;
+    started=AsyncEval(optionsWeb,@"return await captureRegression.start({},true,false);");
+    running=manager.captures.firstObject;
+    Check([started[@"tracks"] isEqual:@"audio:live"] && hears(optionsWeb,0.25) && !running.video && !running.shot,@"sound can be captured alone, and no picture is taken for it");
+    AsyncEval(optionsWeb,@"return captureRegression.stop();");
+    Until(5,^BOOL{return !manager.captures.count;});
+    // Where macOS does not let Broder record sound.
+    Permission=1; LastNotice=nil;
+    Check([AsyncEval(optionsWeb,@"return await captureRegression.start({},true);")[@"failure"] isEqual:@"AbortError: Error starting tab capture"] && !manager.captures.count && [LastIdentifier isEqual:@"tab"] && [LastNotice hasPrefix:@"macOS does not let Broder record sound, so Broder original compatibility fixture cannot record this tab. Allow Broder under System Settings"],@"where macOS does not let Broder record sound, a recording with sound does not start, and the user reads why and what to do");
+    started=AsyncEval(optionsWeb,@"return await captureRegression.start();");
+    Check([started[@"tracks"] isEqual:@"video:live"] && manager.captures.count==1,@"pictures alone are still recorded there");
+    AsyncEval(optionsWeb,@"return captureRegression.stop();");
+    Until(5,^BOOL{return !manager.captures.count;});
+    Permission=2; LastNotice=nil;
+    started=AsyncEval(optionsWeb,@"return await captureRegression.start({},true,false);");
+    Check([started[@"tracks"] isEqual:@"audio:live"] && manager.captures.count==1 && !LastNotice && hears(optionsWeb,0.25),@"on a Mac that was never asked, the recording starts, which is when macOS asks");
+    Permission=1;
+    Check(Until(5,^BOOL{return !manager.captures.count && LastNotice;}) && !state(@"another") && !silent(optionsWeb) && Until(5,^BOOL{return [AsyncEval(optionsWeb,@"return captureRegression.ended;") boolValue];}),@"and a no to that question stops it, tells the user and the page, and lets the other pages sound again");
+    Permission=2; LastNotice=nil;
+    AsyncEval(optionsWeb,@"return await captureRegression.start({},true,false);");
+    Check(hears(optionsWeb,0.25),@"a recording starts again where macOS has yet to ask");
+    NSUInteger asked=TonesMade;
+    Permission=0;
+    Check(Until(5,^BOOL{return TonesMade==asked+1;}) && manager.captures.count==1 && hears(optionsWeb,0.25) && !LastNotice.length,@"and a yes to that question makes Broder listen anew, in case what it listened to before the answer stays silent");
+    AsyncEval(optionsWeb,@"return captureRegression.stop();");
+    Until(5,^BOOL{return !manager.captures.count;});
+    Permission=2; ToneDelay=0.25; NSUInteger inFlight=TonesMade;
+    AsyncEval(optionsWeb,@"return await captureRegression.start({},true,false);");
+    Permission=0; ToneDelay=0; [manager tendCaptureSound];
+    Check(Until(5,^BOOL{return TonesMade==inFlight+2 && manager.captureSound!=nil;}) && hears(optionsWeb,0.25),@"a yes that arrives while Broder is still opening a pre-approval sound source replaces it too");
+    AsyncEval(optionsWeb,@"return captureRegression.stop();");
+    Until(5,^BOOL{return !manager.captures.count;});
+    // Only with --tap: the real tap, on this test's own GPU process, while the
+    // tab plays a quiet tone on each side. macOS may ask whether the app that
+    // started the test may record system audio.
+    if (NSProcessInfo.processInfo.environment[@"BRODER_TEST_TAP"]) {
+        manager.captureSoundClass=CountedTap.class; BRSoundPermission=BRAskSoundPermission;
+        fprintf(stdout,"tap: macOS says %d about recording sound (0 yes, 1 no, 2 not asked yet)\n",BRSoundPermission());
+        NSString *play=@"const context=new AudioContext(); await Promise.race([context.resume(),new Promise(resolve=>setTimeout(resolve,3000))]); const sides=context.createChannelMerger(2),loud=context.createGain(); loud.gain.value=0.005; [440,1000].forEach((hertz,side)=>{ const tone=context.createOscillator(); tone.frequency.value=hertz; tone.connect(sides,0,side); tone.start(); }); sides.connect(loud); loud.connect(context.destination); globalThis.regressionTone={context,loud}; return context.state+' at '+context.sampleRate+' Hz';";
+        fprintf(stdout,"tap: the tab plays, %s\n",[[AsyncEval(web,play) description] UTF8String]);
+        NSTimeInterval asked=NSProcessInfo.processInfo.systemUptime;
+        started=AsyncEval(optionsWeb,@"return await captureRegression.start({maxFrameRate:5},true);");
+        BOOL tapped=Until(90,^BOOL{return manager.captureSound!=nil;});
+        fprintf(stdout,"tap: %s after %.1f s, at %.0f Hz; the page plays at %.0f Hz\n",tapped ? "listening" : "NOT listening",NSProcessInfo.processInfo.systemUptime-asked,manager.captureSound.rate,pageRate);
+        NSTimeInterval timed=NSProcessInfo.processInfo.systemUptime; BOOL stale=NO;
+        for (int index=0;index<100;index++) stale=stale || manager.captureSound.stale;
+        fprintf(stdout,"tap: asking whether it went stale takes %.0f microseconds\n",(NSProcessInfo.processInfo.systemUptime-timed)*1e4);
+        Check(tapped && !stale && hears(optionsWeb,0.005),@"the real tap hears the tab, left and right each on its side");
+        // A second page plays the same tones on the opposite sides, so whatever
+        // the tap hears of it shows as each tone on the wrong side.
+        WKWebView *loud=[[WKWebView alloc] initWithFrame:web.frame configuration:configuration];
+        NSWindow *loudWindow=[[NSWindow alloc] initWithContentRect:web.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO]; loudWindow.releasedWhenClosed=NO; loudWindow.contentView=loud;
+        [loud loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:page]]];
+        Until(10,^BOOL{return !loud.loading && loud.URL!=nil;});
+        fprintf(stdout,"tap: a second page plays, %s\n",[[AsyncEval(loud,[play stringByReplacingOccurrencesOfString:@"[440,1000]" withString:@"[1000,440]"]) description] UTF8String]);
+        BOOL (^mixed)(void)=^BOOL{ return Until(10,^BOOL{ heard=AsyncEval(optionsWeb,listen); return [heard[@"sides"][0][@"other"] doubleValue]>0.0025 && [heard[@"sides"][1][@"other"] doubleValue]>0.0025; }); };
+        Check(mixed(),@"a second page that sounds is in what the tap hears");
+        BRSilence(loud,YES);
+        Check(hears(optionsWeb,0.005),@"a page Broder silences is gone from what the tap hears");
+        fprintf(stdout,"tap: the silenced page %s as playing audio\n",[loud _isPlayingAudio] ? "still counts" : "no longer counts");
+        BRSilence(loud,NO);
+        Check(mixed(),@"and is back in it when Broder lets it sound");
+        BRSilence(loud,YES);
+        // A recorder that plays the tab back to its user. Were its page not
+        // silent, the tap would hear the tab again and again, each time later.
+        fprintf(stdout,"tap: the recording page plays the tab back, %s, its page %s\n",[[AsyncEval(optionsWeb,@"const replay=new AudioContext(); await Promise.race([replay.resume(),new Promise(resolve=>setTimeout(resolve,3000))]); replay.createMediaStreamSource(captureRegression.stream).connect(replay.destination); globalThis.regressionReplay=replay; return replay.state;") description] UTF8String],silent(optionsWeb) ? "silent" : "NOT silent");
+        void (^soften)(BOOL)=^(BOOL quiet) { Eval(web,[NSString stringWithFormat:@"regressionTone.loud.gain.value=%f; true",quiet ? 0.001 : 0.005]); };
+        fprintf(stdout,"tap: the sound is %.0f ms behind the tab\n",Behind(optionsWeb,0.005,soften)*1000);
+        Until(1.5,^BOOL{return NO;});
+        NSUInteger looks=0,whole=0,jumps=0,frames=TapFrames,drains=TapDrains; NSTimeInterval began=NSProcessInfo.processInfo.systemUptime;
+        while (NSProcessInfo.processInfo.systemUptime-began<45) {
+            Until(0.5,^BOOL{return NO;});
+            heard=AsyncEval(optionsWeb,listen); looks++; jumps+=Jumps(heard);
+            if (Carries(heard,0.005) && !Jumps(heard)) whole++; else fprintf(stdout,"tap: %s\n",Text(heard).UTF8String);
+        }
+        NSTimeInterval lasted=NSProcessInfo.processInfo.systemUptime-began;
+        fprintf(stdout,"tap: %lu of %lu looks over %.0f s found the sound whole, %lu jumps; %.0f samples a second in %.1f pieces a second\n",(unsigned long)whole,(unsigned long)looks,lasted,(unsigned long)jumps,(TapFrames-frames)/lasted,(TapDrains-drains)/lasted);
+        Check(whole==looks && silent(optionsWeb),@"the tapped sound stays whole for most of a minute, while the page that records it plays it back into nothing");
+        fprintf(stdout,"tap: the sound is %.0f ms behind the tab at the end\n",Behind(optionsWeb,0.005,soften)*1000);
+        pid_t gpu=[web _gpuProcessIdentifier]; id<BRECaptureSound> first=manager.captureSound;
+        kill(gpu,SIGKILL);
+        BOOL replaced=Until(20,^BOOL{ pid_t now=[web _gpuProcessIdentifier]; return now && now!=gpu && manager.captureSound && manager.captureSound!=first; });
+        BOOL returned=replaced && hears(optionsWeb,0.005);
+        fprintf(stdout,"tap: GPU process %d killed, %s; the tab's tone %s by itself\n",gpu,replaced ? "a new tap listens to its successor" : "NO new tap",returned ? "came back" : "did not come back");
+        if (replaced && !returned) { fprintf(stdout,"tap: the tab plays again, %s\n",[[AsyncEval(web,play) description] UTF8String]); returned=hears(optionsWeb,0.005); }
+        fprintf(stdout,"tap: after that, the silenced page %s as playing audio\n",[loud _isPlayingAudio] ? "counts" : "does not count");
+        Check(replaced && returned,@"when WebKit's GPU process is replaced, a new tap hears the tab and still nothing of the silenced pages");
+        AsyncEval(optionsWeb,@"return captureRegression.stop();");
+        Check(Until(5,^BOOL{return !manager.captures.count;}) && !manager.captureSound,@"the tap goes with its capture");
+        Until(1,^BOOL{return NO;});
+        fprintf(stdout,"%lu checks, %lu failures\n",(unsigned long)Checks,(unsigned long)Failures);
+        return Failures ? 1 : 0;
+    }
+    started=AsyncEval(optionsWeb,@"return await captureRegression.start({maxWidth:320,maxHeight:180,maxFrameRate:5});");
+    seen=shows(optionsWeb,NO) ? AsyncEval(optionsWeb,look) : nil;
+    Check([seen[@"width"] intValue]==240 && [seen[@"height"] intValue]==180 && manager.captures.firstObject.interval==0.2,@"the track fits inside the size the extension asks for and keeps to its frame rate");
+    AsyncEval(optionsWeb,@"return captureRegression.stop();");
+    Until(5,^BOOL{return !manager.captures.count;});
+    started=AsyncEval(optionsWeb,@"return await captureRegression.start({maxWidth:'320',maxHeight:'180',maxFrameRate:'5'});");
+    seen=shows(optionsWeb,NO) ? AsyncEval(optionsWeb,look) : nil;
+    Check([seen[@"width"] intValue]==240 && [seen[@"height"] intValue]==180 && manager.captures.firstObject.interval==0.2,@"numeric string mandatory constraints are honoured like numbers");
+    NSDictionary *refused=AsyncEval(optionsWeb,@"const empty=await new Promise(resolve=>chrome.tabCapture.capture({},stream=>resolve({stream:stream===null,error:chrome.runtime.lastError?.message}))); const busy=await new Promise(resolve=>chrome.tabCapture.capture({video:true},stream=>resolve({stream:stream===null,error:chrome.runtime.lastError?.message}))); let mixed; try { await navigator.mediaDevices.getUserMedia({video:{mandatory:{chromeMediaSource:'tab',chromeMediaSourceId:'unused'}},audio:true}); mixed='ok'; } catch (error) { mixed=error.name; } return {empty,busy,mixed};");
+    Check([refused[@"empty"][@"stream"] boolValue] && [refused[@"empty"][@"error"] containsString:@"Capture failed. No media types specified."] && [refused[@"busy"][@"stream"] boolValue] && [refused[@"busy"][@"error"] containsString:@"Cannot capture a tab with an active stream."] && [refused[@"mixed"] isEqual:@"InvalidStateError"],@"tabCapture.capture reports failures through runtime.lastError and mixed device-and-tab getUserMedia is rejected");
+    Sync(manager,@[@{@"id":@"window",@"native":window,@"selected":@"other",@"focused":@YES,@"tabs":@[@{@"id":@"other"}]}]);
+    Check(!manager.captures.count && Until(5,^BOOL{ NSDictionary *after=AsyncEval(optionsWeb,look); return [after[@"ended"] boolValue] && [after[@"state"] isEqual:@"ended"]; }),@"closing the tab ends its track and tells the page");
+    Sync(manager,Snapshot(window,web,page,@"tab",YES));
+    [manager performEntry:entry window:manager.orderedWindows.firstObject anchor:toolbar];
+    Until(10,^BOOL{return manager.popupAction.popupWebView!=nil;});
+    [manager closePopup];
+    NSString *unspent=AsyncEval(optionsWeb,captureId)[@"value"];
+    FixtureWeb *drifted=[[FixtureWeb alloc] initWithFrame:web.frame configuration:configuration]; drifted.fixtureURL=[NSURL URLWithString:@"https://drifted.example.test/"];
+    manager.tabs[@"tab"].web=drifted;
+    Check(unspent.length && ![manager takeCaptureTicket:unspent extension:identifier],@"a stream ID cannot be spent after its tab navigated to another origin before sync");
+    Sync(manager,Snapshot(window,web,page,@"tab",YES));
+    started=AsyncEval(optionsWeb,@"return await captureRegression.start({maxFrameRate:5},true);");
+    running=manager.captures.firstObject;
+    Eval(optionsWeb,@"globalThis.clonedVideo=captureRegression.stream.getVideoTracks()[0].clone(); globalThis.cloneEnded=false; clonedVideo.addEventListener('ended',()=>{globalThis.cloneEnded=true;}); captureRegression.stream.getVideoTracks()[0].stop(); captureRegression.stream.getAudioTracks()[0].stop(); captureRegression.stream=new MediaStream([clonedVideo]); true");
+    paint(@"rgb(255,0,0)");
+    Check(Until(5,^BOOL{return !running.audio && !manager.captureSound;}) && running.video && manager.captures.count==1 && !state(@"another") && shows(optionsWeb,YES),@"stopping the audio track and original video track leaves a cloned video track live and lets other tabs sound");
+    paint(@"rgb(0,0,255)");
+    Sync(manager,Snapshot(window,web,@"broder://settings/",@"tab",YES));
+    Check(!manager.captures.count && Concealed(manager,@"tab") && Until(5,^BOOL{return [Eval(optionsWeb,@"Boolean(globalThis.cloneEnded && clonedVideo.readyState==='ended')") boolValue];}),@"navigating a captured tab to an internal page ends its capture and any cloned tracks");
+    Sync(manager,Snapshot(window,web,page,@"tab",YES));
+    [manager performEntry:entry window:manager.orderedWindows.firstObject anchor:toolbar];
+    Until(10,^BOOL{return manager.popupAction.popupWebView!=nil;});
+    [manager closePopup];
+    AsyncEval(optionsWeb,@"await chrome.offscreen.createDocument({url:'popup.html',reasons:['USER_MEDIA'],justification:'Original fixture'}); return true;");
+    WKWebView *recorder=manager.offscreen[identifier].web;
+    Check(recorder.window && !recorder.window.visible && [AsyncEval(recorder,@"const context=new AudioContext(); await Promise.race([context.resume(),new Promise(resolve=>setTimeout(resolve,3000))]); const state=context.state; await context.close(); return state;") isEqual:@"running"],@"an offscreen document sits in a window that is never shown, where audio can start");
+    // _WKMediaCaptureDevicesMuted is 2: what WebKit mutes of a page's camera and microphone is not Broder's to change.
+    [optionsWeb _setPageMuted:2];
+    NSUInteger told=Changes; manager.changed=Changed;
+    started=AsyncEval(recorder,@"return await captureRegression.start({},true);");
+    Check([started[@"tracks"] isEqual:@"audio:live,video:live"] && shows(recorder,NO) && hears(recorder,0.25) && manager.captures.count==1 && Changes>told,@"an offscreen document receives a captured tab, its picture and its sound, and Broder is told that a recording began");
+    // While the sound of a tab is recorded, the rest of Broder is silent.
+    FixtureWeb *beside=[[FixtureWeb alloc] initWithFrame:web.frame configuration:configuration]; beside.fixtureURL=[NSURL URLWithString:@"https://beside.example.test/"];
+    Sync(manager,@[@{@"id":@"window",@"native":window,@"selected":@"tab",@"focused":@YES,@"tabs":@[@{@"id":@"tab",@"web":web,@"url":page,@"title":@"Fixture"},@{@"id":@"beside",@"web":beside,@"url":beside.fixtureURL.absoluteString,@"title":@"Beside"}]}]);
+    NSString *fixtureName=entry.metadata[@"name"]; entry.metadata[@"name"]=@"Recorder: test notes"; manager.changed=Changed;
+    Check(manager.captures.count==1 && state(@"tab")==1 && state(@"beside")==2 && state(@"private")==2 && [note(@"tab") isEqual:@"Recorder is recording this tab"] && [note(@"beside") isEqual:@"Muted while Recorder records another tab"],@"while the sound of a tab is recorded, every other tab is to be silent, also one that extensions never hear of");
+    Check(silent(recorder) && [optionsWeb _mediaMutedState]==3 && hears(recorder,0.25),@"extensions' own pages are silent meanwhile, and the one that records still receives the tab's sound");
+    [manager performEntry:entry window:manager.orderedWindows.firstObject anchor:toolbar];
+    Check(Until(10,^BOOL{return manager.popupAction.popupWebView!=nil;}) && silent(manager.popupAction.popupWebView),@"an extension page opened during the recording is silent from the start");
+    [manager closePopup];
+    NSArray *(^offered)(NSString *,NSMenu *)=^NSArray *(NSString *tab,NSMenu *menu) { broder_extensions_capture_menu((__bridge void *)manager,(__bridge void *)tab,(__bridge void *)menu); return [menu.itemArray valueForKey:@"title"]; };
+    void (^choose)(NSMenuItem *)=^(NSMenuItem *item) { [NSApp sendAction:item.action to:item.target from:item]; };
+    NSMenu *besideMenu=[NSMenu new]; [besideMenu addItemWithTitle:@"Close Tab" action:NULL keyEquivalent:@""];
+    NSArray *choices=@[@"Unmute This Tab and Record It Too",@"Stop Recorder Recording",@"",@"Close Tab"];
+    Check([offered(@"beside",besideMenu) isEqual:choices] && [offered(@"beside",besideMenu) isEqual:choices] && [offered(@"private",[NSMenu new]) isEqual:@[@"Stop Recorder Recording"]] && [offered(@"tab",[NSMenu new]) isEqual:@[@"Stop Recorder Recording"]],@"a silenced tab's menu offers to let it sound and be recorded, or to stop the recording; a private tab's and the recorded tab's only to stop it");
+    void (^leave)(NSString *)=^(NSString *stream) { BRECaptureTicket *ticket=[BRECaptureTicket new]; ticket.extension=identifier; ticket.tab=@"beside"; ticket.expires=NSProcessInfo.processInfo.systemUptime+10; manager.captureTickets[stream]=ticket; };
+    leave(@"second-sound");
+    Check([AsyncEval(optionsWeb,@"captureRegression.id='second-sound'; return await captureRegression.open({},true,false);")[@"failure"] isEqual:@"AbortError: Error starting tab capture"] && manager.captures.count==1,@"the sound of a second tab is not recorded while that of the first is, because macOS gives Broder one mix of both");
+    leave(@"second-picture");
+    Check([AsyncEval(optionsWeb,@"captureRegression.id='second-picture'; return await captureRegression.open({maxFrameRate:5},false,true);")[@"tracks"] isEqual:@"video:live"] && manager.captures.count==2 && state(@"beside")==3 && [note(@"beside") isEqual:@"Recorder is recording this tab"],@"a second tab can be recorded in pictures meanwhile, and stays silent");
+    NSUInteger changes=Changes;
+    AsyncEval(optionsWeb,@"return captureRegression.stop();");
+    Check(Until(5,^BOOL{return manager.captures.count==1;}) && state(@"beside")==2 && Changes>changes,@"and is only silent again when its pictures stop");
+    changes=Changes; choose(besideMenu.itemArray[0]);
+    Check(state(@"beside")==1 && state(@"tab")==1 && state(@"private")==2 && [note(@"beside") isEqual:@"Recorder is recording the sound of this tab too"] && [offered(@"beside",besideMenu).firstObject isEqual:@"Mute This Tab Again"] && Changes>changes,@"a tab the user lets sound is recorded too, and says so");
+    choose(besideMenu.itemArray[0]);
+    NSMenuItem *forged=[NSMenuItem new]; forged.representedObject=@"private"; [manager captureHearClicked:forged];
+    Check(state(@"beside")==2 && [offered(@"beside",besideMenu) isEqual:choices] && state(@"private")==2 && !manager.captureHeard.count,@"that tab can be silenced again, and a tab in a private window is never let into a recording");
+    choose(besideMenu.itemArray[0]);
+    Sync(manager,@[@{@"id":@"window",@"native":window,@"selected":@"tab",@"focused":@YES,@"tabs":@[@{@"id":@"tab",@"web":web,@"url":page,@"title":@"Fixture"},@{@"id":@"beside",@"web":beside,@"url":@"broder://settings/",@"title":@"Settings"}]}]);
+    Check(!manager.captureHeard.count && state(@"beside")==2,@"a tab the user let sound is silenced again if it navigates to an internal page");
+    Sync(manager,@[@{@"id":@"window",@"native":window,@"selected":@"tab",@"focused":@YES,@"tabs":@[@{@"id":@"tab",@"web":web,@"url":page,@"title":@"Fixture"},@{@"id":@"beside",@"web":beside,@"url":beside.fixtureURL.absoluteString,@"title":@"Beside"}]}]);
+    offered(@"beside",besideMenu); choose(besideMenu.itemArray[0]); changes=Changes;
+    choose(FindMenuItem(besideMenu,@"Stop Recorder Recording"));
+    Check(!manager.captures.count && !state(@"tab") && !state(@"beside") && !state(@"private") && !manager.captureHeard.count && !silent(recorder) && [optionsWeb _mediaMutedState]==2 && [offered(@"beside",besideMenu) isEqual:@[@"Close Tab"]] && Changes>changes && Until(5,^BOOL{return [AsyncEval(recorder,look)[@"ended"] boolValue];}),@"stopping the recording from a tab's menu ends the capture, tells its page, and lets every page sound again with nothing remembered");
+    entry.metadata[@"name"]=fixtureName; manager.changed=NULL; [optionsWeb _setPageMuted:0];
+    started=AsyncEval(recorder,@"return await captureRegression.start({},true);");
+    Check([started[@"tracks"] isEqual:@"audio:live,video:live"] && state(@"beside")==2,@"a recording can start again after the user stopped one");
+    NSWindow *recorderWindow=recorder.window;
+    [manager webView:recorder didFailProvisionalNavigation:(WKNavigation *)[NSObject new] withError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:nil]];
+    Check(manager.offscreen[identifier].web==recorder && manager.captures.count==1,@"a cancelled navigation after an offscreen document loaded does not close it or its capture");
+    AsyncEval(optionsWeb,@"await chrome.offscreen.closeDocument(); return true;");
+    Check(Until(5,^BOOL{return !manager.captures.count;}) && !manager.captureSoundTimer && !recorderWindow.contentView && !recorderWindow.visible,@"a capture ends with the page that held it, and closing the offscreen document detaches its hidden window");
+    id handed=AsyncEval(optionsWeb,@"const stream=await new Promise(resolve=>chrome.tabCapture.capture({video:true,videoConstraints:{mandatory:{maxFrameRate:5}}},resolve)); captureRegression.stream=stream; return stream ? stream.getTracks().map(track=>track.kind+':'+track.readyState).join() : 'none';");
+    Check([handed isEqual:@"video:live"] && manager.captures.count==1 && manager.captures.firstObject.interval==0.2,@"tabCapture.capture hands a page the active tab's stream");
+    FixtureWeb *elsewhere=[[FixtureWeb alloc] initWithFrame:web.frame configuration:configuration]; elsewhere.fixtureURL=[NSURL URLWithString:@"https://elsewhere.example.test/"];
+    Sync(manager,Snapshot(window,elsewhere,elsewhere.URL.absoluteString,@"tab",YES));
+    Sync(manager,Snapshot(window,web,page,@"tab",YES));
+    Check(!entry.invoked.count && [AsyncEval(optionsWeb,captureId)[@"failure"] hasPrefix:@"Extension has not been invoked for the current page"] && !manager.captureTickets.count,@"a tab that left its origin has to be invoked again, even after it returns");
+    Check(manager.captures.count==1,@"a capture already running follows its tab to another origin, as in Chromium");
     Check([AsyncEval(optionsWeb,@"return await browser.runtime.sendMessage('regression-auth-silent');") containsString:@"User interaction required"] && !manager.authFlows.count,@"silent web auth flow is refused and opens nothing");
     __block NSWindow *authWindow; __block WKWebView *authWeb; __block NSURL *authURL;
     OpenWindow=^NSWindow *(NSURL *url) {
@@ -624,7 +964,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Until(10,^BOOL{return [Eval(popup,@"typeof browser") isEqual:@"object"];});
     Check([AsyncEval(popup,@"await browser.storage.local.set({isolation:'second-only'}); return await browser.runtime.sendMessage('regression-isolation');") isEqual:@"second-only"],@"second popup and worker share only second extension storage");
     Check(![second.context hasPermission:WKWebExtensionPermissionCookies] && [Eval(popup,@"typeof browser.cookies") isEqual:@"undefined"] && ![AsyncEval(popup,@"return await browser.runtime.sendMessage('regression-cookies');")[@"available"] boolValue],@"manifest cookie request without a reviewed grant stays unavailable in popup and worker");
-    Check([AsyncEval(popup,@"return await browser.runtime.sendMessage('regression-unreviewed');") containsString:@"not granted"],@"compatibility API in the manifest stays refused without a reviewed grant");
+    Check([AsyncEval(popup,@"return await browser.runtime.sendMessage('regression-unreviewed');") containsString:@"not granted"] && [AsyncEval(popup,@"return await new Promise(resolve => { const port=chrome.runtime.connectNative('org.libred.broder.extensions'); port.onDisconnect.addListener(() => resolve(String(port.error?.message))); });") containsString:@"host not found"],@"compatibility API in the manifest stays refused without a reviewed grant, and so does the channel that carries a captured tab");
     [manager performEntry:entry window:manager.orderedWindows.firstObject anchor:toolbar];
     Until(10,^BOOL{return manager.popupAction.popupWebView!=nil;}); popup=manager.popupAction.popupWebView;
     Until(10,^BOOL{return [Eval(popup,@"typeof browser") isEqual:@"object"];});
@@ -633,7 +973,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Check([preserved isEqual:@"first-only"],@"second extension cannot overwrite first extension storage");
     Check(Request(manager,@"extensions.remove",@{@"id":secondID})[@"error"]==NSNull.null,@"second extension cleanup");
     NSString *baseURL=entry.context.baseURL.absoluteString; NSString *storageID=manager.storageID.UUIDString;
-    Check(Request(manager,@"extensions.setEnabled",@{@"id":identifier,@"enabled":@NO})[@"error"]==NSNull.null && !entry.context && !manager.options[identifier],@"disable unloads code and closes options");
+    Check(Request(manager,@"extensions.setEnabled",@{@"id":identifier,@"enabled":@NO})[@"error"]==NSNull.null && !entry.context && !manager.options[identifier] && !manager.captures.count && !manager.captureWatch,@"disable unloads code, closes options and ends the extension's capture");
     Check(!broder_extensions_allows_subframe(handle,(__bridge void *)web,(__bridge void *)extensionFrameURL),@"extension iframe policy rejects unloaded extension identities");
     NSDictionary *reenabled=Request(manager,@"extensions.setEnabled",@{@"id":identifier,@"enabled":@YES});
     Check(reenabled[@"error"]==NSNull.null && !entry.context.loaded && entry.enabled,@"re-enable schedules context restoration for a fresh browser controller");

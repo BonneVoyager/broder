@@ -37,7 +37,7 @@ Automatic updates, native messaging and `storage.sync` are not implemented.
 Unsupported required capabilities can prevent installation; warnings do not
 constitute a compatibility guarantee. The host implements selected tabs/windows
 operations, not the complete Chromium API. Bookmarks, history/download APIs, tab
-capture, duplication and grouping remain unsupported.
+duplication and grouping remain unsupported.
 
 ### Chromium APIs WebKit lacks, and Fireflies
 
@@ -93,7 +93,9 @@ what the script defined.
 | `notifications.create`, `update`, `clear`, `getAll`, `getPermissionLevel` | Accepted, tracked, and written to the extension's diagnostic log | Nothing is shown on screen, and no click or close event is reported |
 | `tabs.create` with the extension's own page | Opens the page in a window of its own, as an options page does; the call resolves with `null` because the page is not a tab | Such a page cannot be a regular tab |
 
-`tabCapture` and `desktopCapture` are not available; the review says so.
+| `tabCapture.getMediaStreamId`, `capture`, `getCapturedTabs`, `onStatusChanged`; `getUserMedia` with `chromeMediaSource: "tab"` in an extension page | A stream with the tab's picture and sound; see [Recording a tab](#recording-a-tab-tabcapture) | Private tabs and internal pages cannot be recorded. `consumerTabId` is refused, because an extension's own pages are not tabs. `onStatusChanged` fires only in the page that holds the stream |
+
+`desktopCapture` is not available; the review says so.
 
 Store extensions build `chrome-extension://<id>/` addresses themselves, and
 bundlers such as Parcel find an extension's own files by searching a stack trace
@@ -109,7 +111,8 @@ address; removing and adding it again moves it.
 Evidence, macOS **27.0.1 (26A434)**, WebKit **22625.1.29.11.28**, 2026-11-26:
 
 ```sh
-python3 test/extensions/run-runtime.py              # 158 checks, original fixture
+python3 test/extensions/run-runtime.py              # original fixture: 158 checks then, 218 with tabCapture
+python3 test/extensions/run-runtime.py --tap        # opt-in, records real sound for two minutes
 python3 test/extensions/run-runtime.py --fireflies  # opt-in, downloads the store package
 ```
 
@@ -127,6 +130,70 @@ running hidden; neither has been observed working in WebKit.
 
 The Dark Reader **4.9.135** and Are.na **2.14.4** live smokes passed again with
 the script and the new address scheme.
+
+### Recording a tab (`tabCapture`)
+
+An extension may record a tab only after the user invoked it there, by clicking
+its toolbar button, and only until that tab leaves the site: Chromium's
+`activeTab` rule. `getMediaStreamId` answers with a stream ID that works once,
+for ten seconds, for the same extension. Refusals use Chromium's words.
+
+Broder injects nothing into the recorded page. The stream is put together in
+the extension page that asked for it, from two things Broder sends there:
+
+- **Picture.** Broder takes a snapshot of the tab, sends it as a JPEG, and takes
+  the next one only after the page has drawn the last. A busy machine therefore
+  gets fewer pictures and never a queue of them. The picture is never larger
+  than the tab on screen, the sizes and frame rate the extension asked for are
+  kept as upper limits, and the track keeps the size it started with.
+- **Sound.** macOS cannot hand over the sound of one web page. It can hand over
+  everything one process plays, and all of Broder's pages play through a single
+  WebKit process. Broder listens to that process (a Core Audio process tap) and
+  **mutes every page except the recorded tab** for as long as the recording
+  runs, so that what it hears is that tab alone. The tab itself goes on sounding
+  for the user.
+
+What follows from the sound being one mix:
+
+- The sound of one tab is recorded at a time. A second recording with sound is
+  refused; a second recording of pictures alone is allowed, and its tab is
+  silent like the others.
+- Muted tabs go on playing, into nothing. Tabs in private windows are muted too.
+  An extension's own pages are muted as well, so a recorder that plays the tab
+  back to the user, as Fireflies does, is not recorded a second time.
+- A muted tab that plays shows a crossed-out speaker in its tab, and the
+  recorded tab a red recording mark. Clicking either, or opening the tab's
+  menu, offers **Unmute This Tab and Record It Too**, **Mute This Tab Again**
+  and **Stop _Name_ Recording**. An unmuted tab is in the recording, which the
+  menu item says. A private tab can stop a recording and cannot join it. The
+  exceptions are forgotten when the recording ends.
+- Recording pictures alone mutes nothing.
+- While anything is recorded, Broder does not replace WebKit's GPU process to
+  free memory. If that process is replaced anyway, Broder listens to the new one.
+
+macOS asks the user once whether Broder may record audio, when the first
+recording with sound starts. Where the answer is no, a recording with sound
+does not start, or stops, and Broder says what to allow under **System
+Settings › Privacy & Security**; a recording of pictures alone still works.
+After a yes Broder starts listening anew, in case what it listened to before
+the answer stays silent. The review of an extension that requests `tabCapture` says
+that other tabs are muted while it records. Extensions reviewed before Broder
+had this API get it without a new review, as with `identity` and `offscreen`.
+
+Evidence, macOS **27.0 (26A428)**, WebKit **22625.1.29.11.27**, 2026-12-06.
+Checked by the runtime suite, with a tone that a test page plays: both sides of
+the stereo sound arrive at their level, no sample is lost or doubled where
+pieces meet, a page that is held up catches up instead of drifting, a
+`MediaRecorder` in the muted extension page saves a file with the tab's sound
+and picture, and every rule above. `--tap` runs the same against the real
+Core Audio tap for two minutes, including a killed GPU process. Broder's own
+tests cover the tab marks, the menu and the muting of regular and private tabs.
+
+**Not tested:** macOS's question and a real refusal in the installed app (the
+tests answer in its place), a click on a tab's mark (its menu is tested through
+the tab's menu), changing the output device during a recording, recordings
+longer than a minute, and Fireflies recording a meeting, which needs an account
+and a call.
 
 ### Cookies and mymind
 
@@ -484,7 +551,7 @@ original package version/hash before testing, and use synthetic data where possi
 | --- | --- | --- |
 | [Dark Reader](https://github.com/darkreader/darkreader) | Appearance/content changes | 4.9.133 signed install, synthetic-page styles and popup smoke passed as scoped above |
 | Are.na | Website capture | 2.14.3 hidden overlay-shell smoke and one visible authenticated Example Domain save passed as scoped above |
-| Fireflies | Meeting notes; needs sign-in, an offscreen document and injected Meet scripts | 7.0.1 hidden installation, welcome page, offscreen document, messaging and sign-in window passed as scoped above; signing in and capture untested |
+| Fireflies | Meeting notes; needs sign-in, an offscreen document and injected Meet scripts | 7.0.1 hidden installation, welcome page, offscreen document, messaging and sign-in window passed as scoped above; signing in and recording a meeting untested; `tabCapture` itself is tested with the fixture |
 | [uBlock Origin Lite](https://github.com/uBlockOrigin/uBOL-home) | MV3 request filtering | Untested; small static DNR fixture is insufficient |
 | [Bitwarden](https://github.com/bitwarden/clients) | Popup/autofill/password workflow | Untested; synthetic credentials required; native messaging is unavailable |
 

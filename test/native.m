@@ -433,6 +433,29 @@ bool broder_test_extension_sign_in(void *manager, void *url) {
     return [[(__bridge id)manager valueForKey:@"authFlows"] count] == 1;
 }
 void *broder_test_extension_sign_in_result(void) { return (__bridge void *)BroderTestSignInResult; }
+// Leaves in the runtime what an extension's capture of a tab leaves there,
+// without an extension: a tab recorded with or without its sound. Nothing
+// listens to that sound, which the native tests do not ask for.
+@interface NSObject (BroderTestCapture)
+- (void)tendCaptureSound;
+- (void)publish;
+@end
+void broder_test_extension_capture(void *pointer, void *tab, bool audio) {
+    id manager = (__bridge id)pointer;
+    NSString *identifier = @"abcdefghijklmnopabcdefghijklmnop";
+    [manager setValue:nil forKey:@"captureSoundClass"];
+    id entry = [NSClassFromString(@"BREEntry") new];
+    [entry setValue:identifier forKey:@"identifier"];
+    [entry setValue:[@{@"name": @"Recorder: test notes"} mutableCopy] forKey:@"metadata"];
+    [[manager valueForKey:@"entries"] setObject:entry forKey:identifier];
+    id capture = [NSClassFromString(@"BRECapture") new];
+    [capture setValue:identifier forKey:@"extension"];
+    [capture setValue:(__bridge NSString *)tab forKey:@"tab"];
+    [capture setValue:@(audio) forKey:@"audio"];
+    [[manager valueForKey:@"captures"] addObject:capture];
+    [manager publish];
+    [manager tendCaptureSound];
+}
 NSInteger broder_test_frame_policy(void *webValue, void *url, BOOL mainFrame) {
     return broder_test_navigation_policy(webValue, url, mainFrame, NO);
 }

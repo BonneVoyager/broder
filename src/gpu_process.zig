@@ -63,6 +63,9 @@ pub const Collect = *const fn (*std.ArrayList(o.Id)) void;
 var pending = false;
 var collect_views: ?Collect = null;
 var last_recycle: f64 = -std.math.inf(f64);
+/// Set while an extension records a tab. A recycle would cut off its recorder
+/// and what it hears of the tab, so it waits as it does for a tab that plays.
+pub var recording = false;
 /// Native tests close many pages; they enable checks only where they test them.
 pub var enabled = !builtin.is_test;
 
@@ -130,7 +133,7 @@ fn counted(probe: o.Id, connections: isize) callconv(.c) void {
     var views: std.ArrayList(o.Id) = .empty;
     defer views.deinit(alloc);
     collect(&views);
-    switch (decide(policy, count, live, busy(views.items), model.now() - last_recycle)) {
+    switch (decide(policy, count, live, recording or busy(views.items), model.now() - last_recycle)) {
         .keep => {},
         .wait => schedule(policy.recheck),
         .recycle => if (recycle(probe)) NSLog(o.string("Broder recycled the WebKit GPU process: %ld connections, %ld live web processes"), @as(c_long, @intCast(count)), @as(c_long, @intCast(live))),

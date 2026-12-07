@@ -58,6 +58,9 @@ extern "c" fn broder_extensions_toolbar(Id, Id) Id;
 extern "c" fn broder_extensions_toolbar_width(Id, Id) f64;
 extern "c" fn broder_extensions_sidebar(Id, Id) Id;
 extern "c" fn broder_extensions_sidebar_width(Id, Id) f64;
+extern "c" fn broder_extensions_capture_state(Id, Id) c_int;
+extern "c" fn broder_extensions_capture_note(Id, Id) Id;
+extern "c" fn broder_extensions_capture_menu(Id, Id, Id) void;
 extern "c" fn broder_tab_drag_bind(Id, Id, Id, Id, Id) void;
 extern "c" fn broder_tab_drag_indicator(Id, f64, bool) void;
 extern "c" fn broder_permission(Id, isize) void;
@@ -419,6 +422,21 @@ pub const Window = struct {
         self.configureWeb(config);
         tab.web = web_host.create(native_ui.bounds(self.content), config, delegate, self.mode == .private, userAgent());
         tab.observeNewPage();
+        self.syncCapture(tab);
+    }
+    /// Applies what an extension's recording means for the tab: its page is
+    /// silent while the sound of another tab is recorded, and its cell says so.
+    pub fn syncCapture(self: *Window, tab: *Tab) void {
+        const state = captureState(tab);
+        if (tab.web != null) {
+            // _WKMediaAudioMuted is 1. What WebKit mutes of the page's camera and microphone stays as it is.
+            const muted = send(tab.web, "_mediaMutedState", isize, .{});
+            const wanted = if (state & 2 != 0) muted | 1 else muted & ~@as(isize, 1);
+            if (wanted != muted) send(tab.web, "_setPageMuted:", void, .{wanted});
+        }
+        const contents = if (self.popup) (if (self.popup_header) |*header| header else return) else (if (tab.cell) |*cell| &cell.contents else return);
+        contents.setCapture(if (state & 1 != 0) .recorded else if (state & 2 != 0) .silenced else .none, if (state != 0) broder_extensions_capture_note(extension_manager, tab.id) else null);
+        if (!self.popup) if (tab.cell) |*cell| cell.layoutClose();
     }
     pub fn ensureWebView(self: *Window, tab: *Tab) void {
         if (tab.web != null) return;
@@ -586,7 +604,8 @@ pub const Window = struct {
             // WebKit temporarily replaces this view with a placeholder and owns
             // its parent/frame throughout entry, presentation and exit.
             if (webFullscreen(tab.web)) continue;
-            var keep = false;
+            // A recorded background tab stays in the window so WebKit keeps its painting and media live.
+            var keep = captureState(tab) & 1 != 0;
             for (ids[0..n]) |id| {
                 if (eq(id, tab.id)) {
                     keep = true;
@@ -627,6 +646,7 @@ pub const Window = struct {
             if (tab.cell == null) {
                 tab.cell = tab_cell.Cell.init(&self.ui_scope, v(self.strip_tabs), self, tabCallback, tabCloseCallback, tab.kind.symbol());
                 tab.cell.?.contents.configurePopupAction(&self.ui_scope, tab.cell.?.root, self, openBlockedPopupClicked);
+                tab.cell.?.contents.configureCaptureAction(&self.ui_scope, tab.cell.?.root, self, captureMarkClicked);
                 tab.cell.?.opening = self.rendered_tab_count != 0;
                 const menu = o.new("NSMenu");
                 send(menu, "setDelegate:", void, .{delegate});
@@ -639,6 +659,7 @@ pub const Window = struct {
                 }
                 self.addTabBarMenuItems(menu);
                 send(ui.native.id(tab.cell.?.button), "setMenu:", void, .{menu});
+                if (tab.cell.?.contents.capture_button) |capture| send(ui.native.id(capture), "setMenu:", void, .{menu});
                 o.release(menu);
             }
             self.updateTab(tab, i, current);
@@ -658,6 +679,7 @@ pub const Window = struct {
     fn updateTab(self: *Window, tab: *Tab, index: usize, current: ?*Tab) void {
         // The selected tab shows its address, except an agent chat: its loopback address says nothing, its question does.
         const title = if (self.popup) (if (o.text(tab.url).len > 0) o.text(tab.url) else "about:blank") else if (tab == current and tab.kind == .web and o.text(tab.url).len > 0 and !agent.owns(a.url(o.text(tab.url)))) o.text(tab.url) else o.text(tab.title);
+        self.syncCapture(tab);
         const contents = if (self.popup) (if (self.popup_header) |*header| header else return) else (if (tab.cell) |*cell| &cell.contents else return);
         contents.setPopupBlocked(tab.blocked_popup != null, if (tab.blocked_popup) |popup| model.now() < popup.notice_until else false);
         contents.setLoading(tab.web != null and send(tab.web, "isLoading", bool, .{}));
@@ -940,6 +962,7 @@ pub const Window = struct {
             send(header, "setAccessibilityElement:", void, .{true});
             self.popup_header = page_contents.Contents.init(v(header), "globe");
             self.popup_header.?.configurePopupAction(&self.ui_scope, v(header), self, openBlockedPopupClicked);
+            self.popup_header.?.configureCaptureAction(&self.ui_scope, v(header), self, captureMarkClicked);
         }
         if (!self.popup) {
             var frame = send(self.native, "frame", o.Rect, .{});
@@ -1383,7 +1406,8 @@ pub const Window = struct {
         _ = send(self.native, "makeFirstResponder:", bool, .{self.dialog_input});
     }
     pub fn showNotice(self: *Window, tab: *Tab, title: []const u8, message: []const u8) void {
-        const surface = self.presentDialog(.{ .tab = tab, .block = null, .kind = .notice }, 170);
+        const height: f64 = @min(260, 170 + @as(f64, @floatFromInt(message.len / 65)) * 18);
+        const surface = self.presentDialog(.{ .tab = tab, .block = null, .kind = .notice }, height);
         const dialog_ui = rui_dialogs.notice(self, title, message);
         dialog_ui.setFrame(native_ui.bounds(surface.panel));
         native_ui.add(surface.panel, dialog_ui.view());
@@ -1528,6 +1552,20 @@ pub fn stopExtensions() void {
     const manager = extension_manager;
     extension_manager = null;
     if (manager != null) broder_extensions_destroy(manager);
+    syncCaptures();
+}
+fn captureState(tab: *Tab) c_int {
+    return if (extension_manager != null) broder_extensions_capture_state(extension_manager, tab.id) else 0;
+}
+fn syncCaptures() void {
+    gpu_process.recording = false;
+    for (windows.items) |w| if (!w.closed) {
+        for (w.tabs.items) |tab| {
+            if (captureState(tab) != 0) gpu_process.recording = true;
+            w.syncCapture(tab);
+        }
+        w.attach() catch |e| report(e);
+    };
 }
 pub fn extensionReply(token: Id, result: Id, code: Id, message: Id) callconv(.c) void {
     defer o.release(token);
@@ -1536,6 +1574,7 @@ pub fn extensionReply(token: Id, result: Id, code: Id, message: Id) callconv(.c)
 }
 pub fn extensionsChanged() callconv(.c) void {
     notifyInternal(.extensions, null);
+    syncCaptures();
     for (windows.items) |w| if (!w.closed) w.layout();
 }
 pub fn extensionVisible(tab: *Tab) bool {
@@ -1589,6 +1628,11 @@ pub fn extensionNavigate(op: c_int, native: Id, tab_id: Id, url: Id) callconv(.c
 pub fn performExtensionNavigation(op: c_int, native: Id, tab_id: Id, url: Id) !Id {
     const owner = forNative(native);
     if (owner) |w| if (w.closed or w.mode != .regular) return error.NotAvailable;
+    if (op == 8) {
+        const w = owner orelse return error.NotAvailable;
+        w.showNotice(w.selected() orelse return error.NotAvailable, "Couldn\u{2019}t Record Sound", o.text(url));
+        return null;
+    }
     if (op == 5) {
         const w = owner orelse return error.NotAvailable;
         if (w.popup) return error.PopupWindowFull;
@@ -2510,6 +2554,21 @@ fn tabCallback(w: *Window, sender: ui.Button) void {
     if (tab == w.selected()) w.presentPalette(true) catch |e| report(e) else {
         w.store.select(tab.id) catch |e| report(e);
         w.sync() catch |e| report(e);
+    }
+}
+/// The tab whose recording mark was clicked gets the menu of what to do about it.
+pub fn captureMarkClicked(w: *Window, sender: ui.Button) void {
+    if (w.closed or extension_manager == null) return;
+    for (w.tabs.items) |tab| {
+        const contents = if (w.popup) (if (w.popup_header) |*header| header else continue) else (if (tab.cell) |*cell| &cell.contents else continue);
+        const button = contents.capture_button orelse continue;
+        if (ui.native.id(button) != ui.native.id(sender)) continue;
+        const menu = o.new("NSMenu");
+        defer o.release(menu);
+        broder_extensions_capture_menu(extension_manager, tab.id, menu);
+        if (send(menu, "numberOfItems", usize, .{}) == 0) return;
+        _ = send(menu, "popUpMenuPositioningItem:atLocation:inView:", bool, .{ @as(Id, null), o.Point{ .x = 0, .y = 30 }, ui.native.id(sender) });
+        return;
     }
 }
 pub fn openBlockedPopupClicked(w: *Window, sender: ui.Button) void {

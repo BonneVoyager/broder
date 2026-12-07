@@ -32,6 +32,31 @@ async function compatRegressionMessage(message) {
     report.callbackError = await new Promise(resolve => chrome.offscreen.closeDocument(() => resolve(chrome.runtime.lastError?.message)));
     return report;
   }
+  if (message.startsWith('regression-tabcapture')) {
+    const outcome = promise => promise.then(value => ({value}), error => ({failure: String(error.message)}));
+    const [tab] = await chrome.tabs.query({});
+    if (message === 'regression-tabcapture-id') return outcome(chrome.tabCapture.getMediaStreamId({targetTabId: tab.id}));
+    // What the worker sees while one of the extension's pages holds a captured tab.
+    if (message === 'regression-tabcapture-live') return {
+      tab: tab.id,
+      captured: await chrome.tabCapture.getCapturedTabs(),
+      again: await outcome(chrome.tabCapture.getMediaStreamId({targetTabId: tab.id})),
+      capture: typeof chrome.tabCapture.capture,
+    };
+    return {
+      shape: [typeof chrome.tabCapture.getMediaStreamId, typeof chrome.tabCapture.onStatusChanged.addListener, chrome.tabCapture.TabCaptureState.ACTIVE].join('/'),
+      captured: await outcome(chrome.tabCapture.getCapturedTabs()),
+      zoom: await chrome.tabs.getZoom(tab.id),
+      targeted: await outcome(chrome.tabCapture.getMediaStreamId({targetTabId: tab.id})),
+      active: await outcome(chrome.tabCapture.getMediaStreamId()),
+      unknownTab: await outcome(chrome.tabCapture.getMediaStreamId({targetTabId: 987654})),
+      missingConsumer: await outcome(chrome.tabCapture.getMediaStreamId({targetTabId: tab.id, consumerTabId: 987654})),
+      websiteConsumer: await outcome(chrome.tabCapture.getMediaStreamId({targetTabId: tab.id, consumerTabId: tab.id})),
+      // Chrome's callback form reports failure through runtime.lastError.
+      callback: await new Promise(resolve => chrome.tabCapture.getMediaStreamId({targetTabId: 987654}, id => resolve(chrome.runtime.lastError?.message ?? id))),
+      focused: await outcome(chrome.windows.update(tab.windowId, {focused: true}).then(() => true)),
+    };
+  }
   if (message === 'regression-auth-silent') {
     try { await chrome.identity.launchWebAuthFlow({url: 'https://auth.example.test/authorize', interactive: false}); return 'answered'; } catch (error) { return String(error.message); }
   }

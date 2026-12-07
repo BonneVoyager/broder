@@ -4,6 +4,7 @@ import os
 import http.server
 import json
 import pathlib
+import plistlib
 import shutil
 import subprocess
 import tempfile
@@ -34,7 +35,7 @@ with tempfile.TemporaryDirectory(prefix='broder-runtime-') as directory:
     manifest['permissions'].append('sidePanel')
     manifest['side_panel'] = {'default_path': 'popup.html'}
     manifest['web_accessible_resources'] = [{'resources': ['popup.html', 'popup.js'], 'matches': ['http://127.0.0.1/*']}]
-    manifest['permissions'] += ['identity', 'offscreen', 'idle', 'system.display', 'notifications']
+    manifest['permissions'] += ['identity', 'offscreen', 'idle', 'system.display', 'notifications', 'tabCapture']
     (fixture / 'manifest.json').write_text(json.dumps(manifest))
     background = (fixture / 'background.js').read_text().replace(
         'browser.runtime.onMessage.addListener(async (message) => {',
@@ -43,7 +44,12 @@ with tempfile.TemporaryDirectory(prefix='broder-runtime-') as directory:
     with (fixture / 'popup.js').open('a') as popup:
         popup.write('\n' + (ROOT / 'test/extensions/fixture/runtime-popup-regressions.js').read_text())
     binary = root / 'runtime'
-    subprocess.run(['xcrun','clang','-fobjc-arc','-fblocks','-framework','AppKit','-framework','WebKit','-framework','Security','-lz',str(ROOT/('test/extensions/runtime-store.m' if store_mode else 'test/extensions/runtime.m')),str(ROOT/'src/extension_package.m'),str(ROOT/'src/extension_patterns.m'),str(ROOT/'src/extension_diagnostics.m'),'-o',str(binary)],check=True)
+    # WebKit offers navigator.mediaDevices only to an app that says why it wants
+    # the camera or microphone, as Broder's own Info.plist does. Without a bundle
+    # identifier, WebKit goes on keeping this binary's data under its file name.
+    usage = root / 'Info.plist'
+    usage.write_bytes(plistlib.dumps({'NSCameraUsageDescription': 'Runtime tests.', 'NSMicrophoneUsageDescription': 'Runtime tests.', 'NSAudioCaptureUsageDescription': 'Runtime tests.'}))
+    subprocess.run(['xcrun','clang','-fobjc-arc','-fblocks','-framework','AppKit','-framework','WebKit','-framework','Security','-framework','ImageIO','-framework','UniformTypeIdentifiers','-framework','CoreAudio','-lz',f'-Wl,-sectcreate,__TEXT,__info_plist,{usage}',str(ROOT/('test/extensions/runtime-store.m' if store_mode else 'test/extensions/runtime.m')),str(ROOT/'src/extension_package.m'),str(ROOT/'src/extension_patterns.m'),str(ROOT/'src/extension_diagnostics.m'),'-o',str(binary)],check=True)
     server = http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
     threading.Thread(target=server.serve_forever,daemon=True).start()
     try:
@@ -58,11 +64,17 @@ with tempfile.TemporaryDirectory(prefix='broder-runtime-') as directory:
         environment = os.environ.copy()
         environment.pop('BRODER_TEST_STORAGE_QUOTA', None)
         environment.pop('BRODER_TEST_COOKIE_EVENTS', None)
+        environment.pop('BRODER_TEST_TAP', None)
+        # Listens to this test's own WebKit for a minute while its tab plays a
+        # quiet tone that can be heard. macOS may ask whether the app that
+        # started the test may record system audio.
+        if '--tap' in sys.argv:
+            environment['BRODER_TEST_TAP'] = '1'
         if '--storage-quota' in sys.argv:
             environment['BRODER_TEST_STORAGE_QUOTA'] = '1'
         if '--cookie-events' in sys.argv:
             environment['BRODER_TEST_COOKIE_EVENTS'] = '1'
-        result = subprocess.run(args, timeout=180, env=environment)
+        result = subprocess.run(args, timeout=360 if '--tap' in sys.argv else 180, env=environment)
     finally:
         server.shutdown()
         # WebKit keeps controller metadata/DNR caches outside WebsiteDataStore.
