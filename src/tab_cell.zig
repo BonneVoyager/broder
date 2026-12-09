@@ -50,7 +50,8 @@ pub fn selectedBackground(root: ui.View, style: ?SelectionStyle) o.Id {
     };
 }
 
-pub fn inactiveBackdrop(parent: ui.View) o.Id {
+/// Quiet glass for a control that shows a capsule only under the pointer.
+pub fn hoverBackdrop(parent: ui.View) o.Id {
     const glass = n.glassBackdrop(ui.native.id(parent), n.bounds(ui.native.id(parent)), 15);
     o.send(glass, "setAlphaValue:", void, .{@as(f64, 0.25)});
     return glass;
@@ -74,8 +75,9 @@ pub const Cell = struct {
         const root = ui.native.view(n.view("BroderUIHoverHost", o.rect(0, 5, 234, 30)));
         n.add(ui.native.id(parent), ui.native.id(root));
         o.release(ui.native.id(root));
-        const glass = if (style == .classic) inactiveBackdrop(root) else null;
+        const glass = if (style == .classic) n.glassBackdrop(ui.native.id(root), n.bounds(ui.native.id(root)), 15) else null;
         const button = ui.native.button(scope, root, "BroderTabButton", .{ .frame = o.rect(0, 0, 234, 30), .on_click = ui.onClick(context, select), .alignment = .left });
+        o.send(ui.native.id(button), "setGlass:", void, .{glass});
         const close_button = scope.button(root, .{ .frame = o.rect(10, 0, 20, 30), .on_click = ui.onClick(context, close), .accessibility_label = "Close Tab" });
         _ = ui.image(close_button.view(), .{ .symbol = "xmark", .point_size = 11, .frame = o.rect(3, 7, 14, 16) });
         const contents = page_contents.Contents.init(button.view(), symbol);
@@ -92,12 +94,14 @@ pub const Cell = struct {
     }
     pub fn setStyle(self: *Cell, style: SelectionStyle) void {
         if (style != .classic) {
+            o.send(ui.native.id(self.root), "setBackdrop:", void, .{@as(o.Id, null)});
             n.remove(self.glass);
             self.glass = null;
         } else if (self.glass == null) {
             self.glass = n.glassBackdrop(ui.native.id(self.root), n.bounds(ui.native.id(self.root)), 15);
             if (self.glass != null) o.send(ui.native.id(self.root), "addSubview:positioned:relativeTo:", void, .{ self.glass, @as(isize, -1), ui.native.id(self.button) });
         }
+        o.send(ui.native.id(self.button), "setGlass:", void, .{self.glass});
         self.style = style;
         if (self.selected) |selected| self.applySelection(selected);
     }
@@ -107,7 +111,16 @@ pub const Cell = struct {
         defer o.send(o.cls("CATransaction"), "commit", void, .{});
         o.send(o.cls("CATransaction"), "setDisableActions:", void, .{true});
         const glass = self.glass != null and self.style == .classic;
+        // Only the selected tab has a capsule. The others are bare favicon and
+        // title, with a quieter capsule while the pointer is over them. Hiding
+        // glass is not enough: AppKit still draws a hidden glass view into
+        // cached displays, so it leaves the view tree instead.
+        o.send(ui.native.id(self.root), "setBackdrop:", void, .{if (glass and !selected) self.glass else null});
         o.send(self.glass, "setAlphaValue:", void, .{@as(f64, if (selected) 1 else 0.25)});
+        if (glass and selected and o.send(self.glass, "superview", o.Id, .{}) == null) {
+            n.frame(self.glass, n.bounds(ui.native.id(self.root)));
+            o.send(ui.native.id(self.root), "addSubview:positioned:relativeTo:", void, .{ self.glass, @as(isize, -1), ui.native.id(self.button) });
+        }
         const background = if (selected and !glass) selectedBackground(self.root, self.style) else n.color("clearColor");
         n.background(ui.native.id(self.root), background, if (self.style == .classic) 15 else if (self.style == .soft) 9 else 6);
         n.border(ui.native.id(self.root), if (selected and !glass) 0.14 else 0);

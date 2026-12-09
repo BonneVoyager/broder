@@ -91,13 +91,15 @@ pub const Prop = enum(u8) {
     color = 47,
     background = 48,
     border_color = 49,
+    /// On a `Scroll`: how many points of content fade out at an edge it continues past.
+    edge_fade = 50,
 
     pub fn Type(comptime prop: Prop) type {
         return switch (prop) {
             .text, .placeholder, .icon, .url, .tooltip, .accessibility_label => []const u8,
             .bytes => Bytes,
             .enabled, .checked, .condition, .visible, .monospaced, .selectable, .indeterminate, .shows_indicators, .hovered, .clip_circle, .animated, .content_shape_rect => bool,
-            .spacing, .padding, .padding_h, .padding_v, .size, .fraction, .value, .min, .max, .step, .corner_radius, .border_width, .opacity, .scale, .width, .height, .min_width, .max_width, .min_height, .max_height => f64,
+            .spacing, .padding, .padding_h, .padding_v, .size, .fraction, .value, .min, .max, .step, .corner_radius, .border_width, .opacity, .scale, .width, .height, .min_width, .max_width, .min_height, .max_height, .edge_fade => f64,
             .line_limit, .tag, .selection => i64,
             .alignment => Alignment,
             .weight => FontWeight,

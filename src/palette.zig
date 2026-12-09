@@ -7,7 +7,6 @@ const theme = @import("rui_theme.zig");
 const o = @import("objc.zig");
 
 pub const capacity = @import("store.zig").Store.search_matches + 3;
-pub const gutter_width: f64 = 18;
 
 pub const Section = enum {
     tabs,
@@ -144,7 +143,7 @@ fn shortcutKeycap(scope: *rui.Scope, key: rui.Record(Key)) rui.Node {
 }
 
 fn hint(scope: *rui.Scope, text: []const u8) rui.Node {
-    return rui.Text(scope, .{ .text = text, .size = 13, .color = .secondary });
+    return rui.Text(scope, .{ .text = text, .size = 13, .color = .secondary, .line_limit = 1 });
 }
 
 fn buildRow(scope: *rui.Scope, slot: Slot, on_click: rui.Action) rui.Node {
@@ -261,7 +260,7 @@ fn buildFooter(scope: *rui.Scope, footer: rui.Record(Footer), background: rui.Ac
                 .padding_h = 12,
             }, .{
                 rui.Row(scope, .{ .spacing = 8, .alignment = .center }, .{
-                    rui.Text(scope, .{ .text = footer.field(.title), .size = 13, .weight = .medium }),
+                    rui.Text(scope, .{ .text = footer.field(.title), .size = 13, .weight = .medium, .line_limit = 1 }),
                     iconKeycap(scope, "return", true),
                 }),
             }),
@@ -318,16 +317,15 @@ pub const View = struct {
             .max_width = rui.infinity,
             .max_height = rui.infinity,
         }, .{
+            // The slim thumb sits in the right margin, so the rows keep the same margin on both sides.
             rui.Scroll(scope, .{
                 .axis = .vertical,
-                .padding_h = 8,
+                .edge_fade = 16,
+                .style = .plain,
                 .max_width = rui.infinity,
                 .max_height = rui.infinity,
             }, .{
-                rui.Row(scope, .{ .spacing = 0, .alignment = .leading, .max_width = rui.infinity }, .{
-                    rui.Column(scope, .{ .spacing = 2, .alignment = .leading, .padding_v = 12, .max_width = rui.infinity }, &rows),
-                    rui.Column(scope, .{ .width = gutter_width, .height = 1 }, .{}),
-                }),
+                rui.Column(scope, .{ .spacing = 2, .alignment = .leading, .padding_h = 8, .padding_v = 4, .max_width = rui.infinity }, &rows),
             }),
             buildFooter(scope, footer, background, primary),
         }));

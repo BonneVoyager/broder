@@ -603,8 +603,9 @@ zig build test -Dselection-snapshots="$PWD/.build/tab-selection-previews" --summ
 To try a version in a separately launched executable, build with `zig build exe`
 and run `BRODER_TAB_STYLE=underline zig-out/bin/broder`. Accepted values are
 `soft`, `classic`, `contrast`, `filled`, `underline`, and `outline`. The default is
-`classic`: the original native text colors over glass, with a stronger selected
-surface and subdued inactive tabs on the supported macOS versions.
+`classic`: the original native text colors, with the selected tab in a glass
+capsule on the supported macOS versions and the other tabs bare favicon and title,
+edge to edge.
 The other styles remain opt-in previews.
 
 `-Dsnapshot=/absolute/path.png` writes the real native view tree to a bitmap,

@@ -24,6 +24,9 @@ extern void *broder_tab_drag_read_files(void *pasteboard);
 @property(weak) BroderTabStrip *strip;
 @property(copy) NSString *tabIdentifier;
 @property(weak) NSView *draggedCell;
+// The tab's glass. Only a selected tab shows it, so it is often out of the view
+// tree; this keeps it alive and gives the drag image its tint.
+@property(strong) NSView *glass;
 @property(strong) NSImage *dragImage;
 @property(strong) NSImage *dragTabImage;
 @property(strong) NSImage *contentsPreview;
@@ -47,15 +50,12 @@ extern void *broder_tab_drag_read_files(void *pasteboard);
 
 // A glass view's cached display includes an opaque, flattened backdrop. Capture
 // only the foreground controls, then give the drag image its own translucent
-// capsule. Keep text and favicon at full opacity as the ghost crosses windows.
+// capsule, also for a tab that is not selected and so shows no glass. Keep text
+// and favicon at full opacity as the ghost crosses windows.
 void *broder_tab_drag_image(void *value) {
-    NSButton *button = (__bridge NSButton *)value;
+    BroderTabButton *button = (__bridge BroderTabButton *)value;
     NSView *cell = button.superview;
-    NSView *glass = nil;
-    Class glassClass = NSClassFromString(@"BroderGlassBackdrop");
-    for (NSView *child in cell.subviews) {
-        if ([child isKindOfClass:glassClass]) { glass = child; break; }
-    }
+    NSView *glass = button.glass;
     NSView *foreground = glass ? button : cell;
     [cell layoutSubtreeIfNeeded];
     [cell displayIfNeeded];

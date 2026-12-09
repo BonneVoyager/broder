@@ -120,13 +120,30 @@ void broder_ui_bind(void *view, unsigned slot, void *scope, void *context,
 @interface BroderUIHoverHost : NSView
 @property(weak) NSView *normal;
 @property(weak) NSView *hover;
+// Lies beneath everything else, and is in the view tree, only while hovered.
+// A hidden glass view is still drawn into cached displays, so it is removed.
+@property(strong, nonatomic) NSView *backdrop;
+@property(nonatomic) BOOL hovering;
 @property(strong) NSTrackingArea *area;
 @end
 @implementation BroderUIHoverHost
 - (BOOL)isFlipped { return YES; }
 - (void)setHovering:(BOOL)value {
+    _hovering = value;
     if (self.normal.hidden != value) self.normal.hidden = value;
     if (self.hover.hidden == value) self.hover.hidden = !value;
+    [self placeBackdrop];
+}
+- (void)setBackdrop:(NSView *)backdrop {
+    _backdrop = backdrop;
+    [self placeBackdrop];
+}
+- (void)placeBackdrop {
+    NSView *backdrop = self.backdrop;
+    if (self.hovering && backdrop && backdrop.superview != self) {
+        backdrop.frame = self.bounds;
+        [self addSubview:backdrop positioned:NSWindowBelow relativeTo:nil];
+    } else if (!self.hovering && backdrop.superview == self) [backdrop removeFromSuperview];
 }
 - (NSView *)hitTest:(NSPoint)point {
     NSPoint local = [self convertPoint:point fromView:self.superview];

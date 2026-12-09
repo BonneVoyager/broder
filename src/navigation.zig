@@ -44,8 +44,11 @@ pub fn didStart(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
     passkeys.cancel(web);
     if (forWeb(web)) |found| {
         found.tab.awaiting_response = true;
-        found.tab.awaitPaint();
-        if (found.window.selected() == found.tab) found.window.layout();
+        // Only a page that has not been shown yet waits for its first paint.
+        // Between pages of one tab, WebKit keeps the old page until the new one
+        // replaces it. A hidden view is armed again, since a navigation that
+        // starts before its first paint is presented takes that paint over.
+        if (send(web, "alphaValue", f64, .{}) == 0) found.tab.awaitPaint();
         found.tab.clearBlockedPopup();
         found.window.updateTabMetadata(found.tab);
         broder_web_zoom_discard(web);

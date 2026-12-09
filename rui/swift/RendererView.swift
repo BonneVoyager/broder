@@ -24,8 +24,15 @@ private struct ReactiveNodeView: View {
     var body: some View {
         if let node = store.node(for: nodeId) {
             if store.boolValue(for: node, prop: .visible, default: true) {
-                content(for: node)
-                    .modifier(NodeStyleModifier(store: store, node: node))
+                // A stack gives a bare Spacer only the space its other children
+                // leave. Inside the style modifier it is an ordinary flexible
+                // view and takes an equal share, squeezing the views beside it.
+                if node.kind == .spacer {
+                    content(for: node)
+                } else {
+                    content(for: node)
+                        .modifier(NodeStyleModifier(store: store, node: node))
+                }
             }
         }
     }
@@ -279,13 +286,14 @@ private struct ScrollNodeView: View {
     var body: some View {
         let axis = ReactiveAxis(rawValue: store.intValue(for: node, prop: .axis, default: ReactiveAxis.vertical.rawValue)) ?? .vertical
         let showsIndicators = store.boolValue(for: node, prop: .showsIndicators, default: true)
+        let slim = store.intValue(for: node, prop: .style, default: ReactiveControlStyle.automatic.rawValue) == ReactiveControlStyle.plain.rawValue
         let axes: Axis.Set = switch axis {
         case .vertical: .vertical
         case .horizontal: .horizontal
         case .both: [.vertical, .horizontal]
         }
         ScrollViewReader { proxy in
-            ScrollView(axes, showsIndicators: showsIndicators) {
+            ScrollView(axes, showsIndicators: showsIndicators && !slim) {
                 if axis == .horizontal {
                     HStack(alignment: .center, spacing: 0) {
                         ChildrenView(store: store, node: node)
@@ -297,12 +305,126 @@ private struct ScrollNodeView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            .modifier(ScrollEdges(
+                node: node,
+                fade: CGFloat(store.doubleValue(for: node, prop: .edgeFade, default: 0)),
+                thumbs: slim && showsIndicators,
+                axes: axes
+            ))
             .onChange(of: node.revealCount) {
                 proxy.scrollTo(node.revealTarget)
             }
             .onAppear {
                 if node.revealCount != 0 { proxy.scrollTo(node.revealTarget) }
             }
+        }
+    }
+}
+
+/// What a scroll view draws at its edges, from how far its content reaches past
+/// each one: a fade where the content continues, and slim thumbs in place of
+/// the system scrollers.
+private struct ScrollEdges: ViewModifier {
+    let node: ReactiveNode
+    let fade: CGFloat
+    let thumbs: Bool
+    let axes: Axis.Set
+
+    func body(content: Content) -> some View {
+        if fade > 0 || thumbs {
+            faded(content.onScrollGeometryChange(for: ReactiveOverflow.self) { geometry in
+                let visible = geometry.visibleRect
+                return ReactiveOverflow(
+                    top: max(0, visible.minY),
+                    leading: max(0, visible.minX),
+                    bottom: max(0, geometry.contentSize.height - visible.maxY),
+                    trailing: max(0, geometry.contentSize.width - visible.maxX)
+                )
+            } action: { _, new in
+                node.overflow = new
+            })
+            .overlay {
+                if thumbs { SlimThumbs(node: node, axes: axes) }
+            }
+        } else {
+            content
+        }
+    }
+
+    /// The fade grows with the content hidden beyond an edge, up to `fade`, so
+    /// content resting against an edge stays fully visible.
+    @ViewBuilder
+    private func faded(_ view: some View) -> some View {
+        if fade > 0 {
+            view.mask { EdgeFadeMask(node: node, length: fade, axes: axes) }
+        } else {
+            view
+        }
+    }
+}
+
+/// A 3-point thumb 2 points inside each scrolling edge. It only shows where the
+/// content is and takes no clicks, so it fits in a margin the system scroller would overflow.
+private struct SlimThumbs: View {
+    let node: ReactiveNode
+    let axes: Axis.Set
+
+    var body: some View {
+        let overflow = node.overflow
+        GeometryReader { geometry in
+            let size = geometry.size
+            if axes.contains(.vertical), let span = span(size.height, overflow.top, overflow.bottom) {
+                Capsule().fill(Color.primary.opacity(0.25))
+                    .frame(width: 3, height: span.length)
+                    .offset(x: size.width - 5, y: span.offset)
+            }
+            if axes.contains(.horizontal), let span = span(size.width, overflow.leading, overflow.trailing) {
+                Capsule().fill(Color.primary.opacity(0.25))
+                    .frame(width: span.length, height: 3)
+                    .offset(x: span.offset, y: size.height - 5)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func span(_ visible: CGFloat, _ before: Double, _ after: Double) -> (offset: CGFloat, length: CGFloat)? {
+        let hidden = CGFloat(before + after)
+        guard hidden >= 1, visible > 0 else { return nil }
+        let length = max(18, visible * visible / (visible + hidden))
+        return ((visible - length) * CGFloat(before) / hidden, length)
+    }
+}
+
+/// Its own view, so that scrolling redraws the mask and not the content.
+private struct EdgeFadeMask: View {
+    let node: ReactiveNode
+    let length: CGFloat
+    let axes: Axis.Set
+
+    var body: some View {
+        let overflow = node.overflow
+        let vertical = axes.contains(.vertical)
+        let horizontal = axes.contains(.horizontal)
+        fade(.vertical, vertical ? overflow.top : 0, vertical ? overflow.bottom : 0)
+            .mask { fade(.horizontal, horizontal ? overflow.leading : 0, horizontal ? overflow.trailing : 0) }
+    }
+
+    private func fade(_ axis: Axis, _ start: Double, _ end: Double) -> some View {
+        // A smoothstep curve hides where the fade begins and ends.
+        let stops = (0...4).map { step in
+            let t = Double(step) / 4
+            return Gradient.Stop(color: .black.opacity(t * t * (3 - 2 * t)), location: t)
+        }
+        let (from, to): (UnitPoint, UnitPoint) = axis == .vertical ? (.top, .bottom) : (.leading, .trailing)
+        let layout = axis == .vertical ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        let first = min(length, CGFloat(start))
+        let last = min(length, CGFloat(end))
+        return layout {
+            LinearGradient(stops: stops, startPoint: from, endPoint: to)
+                .frame(width: axis == .horizontal ? first : nil, height: axis == .vertical ? first : nil)
+            Color.black
+            LinearGradient(stops: stops, startPoint: to, endPoint: from)
+                .frame(width: axis == .horizontal ? last : nil, height: axis == .vertical ? last : nil)
         }
     }
 }

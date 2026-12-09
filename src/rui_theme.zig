@@ -4,8 +4,8 @@ const Color = @import("rui").Color;
 
 pub const keycap = Color.primary.opacity(0.06);
 pub const selection = Color.primary.opacity(0.12);
-/// The palette's action capsule: the window background leaning toward the text colour.
-pub const glass = Color.adaptive(Color.window.mix(.primary, 0.18), Color.window.mix(.primary, 0.22));
+/// The palette's action capsule: a tint that lets the palette's glass show through.
+pub const glass = Color.primary.opacity(0.08);
 
 /// The tab strip's colours. They were hard-coded in the renderer and wait here
 /// for the tab strip to move to `rui`.

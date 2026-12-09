@@ -134,6 +134,7 @@ public enum ReactiveProp: UInt8, CaseIterable, Hashable, Sendable {
     case color = 47
     case background = 48
     case borderColor = 49
+    case edgeFade = 50
 }
 
 public enum ReactiveEvent: UInt8, CaseIterable, Hashable, Sendable {
@@ -230,6 +231,13 @@ final class ReactiveSignal {
     }
 }
 
+public struct ReactiveOverflow: Equatable, Sendable {
+    public var top = 0.0
+    public var leading = 0.0
+    public var bottom = 0.0
+    public var trailing = 0.0
+}
+
 @MainActor
 @Observable
 public final class ReactiveNode: Identifiable {
@@ -244,6 +252,8 @@ public final class ReactiveNode: Identifiable {
     /// On a scroll node: the node to bring on screen, and a count that changes with every request.
     public var revealTarget: UInt64 = 0
     public var revealCount: UInt64 = 0
+    /// On a scroll node with an edge fade or slim thumbs: how far its content reaches past each edge of what is visible.
+    public var overflow = ReactiveOverflow()
     @ObservationIgnored
     var parent: UInt64 = 0
 

@@ -68,7 +68,7 @@ const TestFixture = struct {
             ui.ForEach(scope, self.items, self, renderItem),
         });
 
-        return ui.Scroll(scope, .{ .axis = .vertical }, .{
+        return ui.Scroll(scope, .{ .axis = .vertical, .edge_fade = 12, .style = .plain }, .{
             ui.Column(scope, .{ .spacing = 12, .padding = 16 }, .{
                 ui.Column(scope, .{ .spacing = 8, .padding = 12 }, .{
                     ui.Stack(scope, .{ .alignment = .leading }, .{
@@ -232,6 +232,18 @@ const schema = blk: {
 
 export fn rui_test_fixture_create() callconv(.c) *ui.Runtime {
     return TestFixture.create(std.heap.c_allocator);
+}
+
+/// Two labels with a spacer between them, for checking how a row shares its width.
+export fn rui_test_spacer_row_create() callconv(.c) *ui.Runtime {
+    const runtime = ui.Runtime.create(std.heap.c_allocator);
+    const scope = runtime.rootScope();
+    runtime.setRoot(ui.Row(scope, .{ .spacing = 12 }, .{
+        ui.Text(scope, .{ .text = "Background Tab" }),
+        ui.Spacer(scope),
+        ui.Text(scope, .{ .text = "Switch to Tab" }),
+    }));
+    return runtime;
 }
 
 export fn rui_test_schema(len: *usize) callconv(.c) [*]const u8 {

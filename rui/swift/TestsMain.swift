@@ -6,6 +6,9 @@ import SwiftUI
 @_extern(c, "rui_test_fixture_create")
 private func rui_test_fixture_create() -> OpaquePointer
 
+@_extern(c, "rui_test_spacer_row_create")
+private func rui_test_spacer_row_create() -> OpaquePointer
+
 @_extern(c, "rui_test_schema")
 private func rui_test_schema(_ len: UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>
 
@@ -217,6 +220,13 @@ private func runAllTests() {
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
     hosting.layoutSubtreeIfNeeded()
     check(!store.boolValue(for: ifNode, prop: .condition), "active should be false after Deactivate")
+
+    // A spacer takes only the width its neighbours leave. Given an equal share
+    // instead, the labels would wrap at a width that holds them on one line.
+    let rowStore = ReactiveStore(runtime: rui_test_spacer_row_create())
+    let oneLine = NSHostingController(rootView: ReactiveRootView(store: rowStore).fixedSize()).sizeThatFits(in: CGSize(width: CGFloat.infinity, height: .infinity))
+    let snug = NSHostingController(rootView: ReactiveRootView(store: rowStore)).sizeThatFits(in: CGSize(width: oneLine.width + 4, height: .infinity))
+    check(snug.height == oneLine.height, "a spacer must leave its neighbours the width they need (one line is \(oneLine.height) tall, got \(snug.height))")
 
     print("PASS swiftui_backend: protocol enums, every view primitive, @Observable isolation, If, ForEach, click driver, and SwiftUI layout")
 }

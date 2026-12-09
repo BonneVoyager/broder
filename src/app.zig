@@ -732,13 +732,13 @@ pub const Window = struct {
         if (self.new_tab_button) |button| {
             if (self.new_tab_vertical != self.vertical_tabs) {
                 self.new_tab_vertical = self.vertical_tabs;
-                self.new_tab_icon.?.view().setFrame(o.rect(if (self.vertical_tabs) 12 else 6, 7, 16, 16));
+                self.new_tab_icon.?.view().setFrame(o.rect(if (self.vertical_tabs) page_contents.leading + (page_contents.glyph_size - page_contents.icon_size) / 2 else 6, 7, 16, 16));
                 send(ui.native.id(self.new_tab_icon.?), "setContentTintColor:", void, .{if (self.vertical_tabs) native_ui.color("secondaryLabelColor") else native_ui.color("labelColor")});
                 self.new_tab_title.?.view().setHidden(!self.vertical_tabs);
                 if (self.vertical_tabs) {
                     native_ui.background(ui.native.id(button), native_ui.color("clearColor"), 15);
                     send(send(ui.native.id(button), "layer", Id, .{}), "setMasksToBounds:", void, .{true});
-                    self.new_tab_hover = tab_cell.inactiveBackdrop(button.view());
+                    self.new_tab_hover = tab_cell.hoverBackdrop(button.view());
                     if (self.mode == .private) send(self.new_tab_hover, "setTintColor:", void, .{privateColor(0.10)});
                     send(self.new_tab_hover, "setHidden:", void, .{true});
                     send(ui.native.id(button), "addSubview:positioned:relativeTo:", void, .{ self.new_tab_hover, @as(isize, -1), ui.native.id(self.new_tab_icon.?) });
@@ -749,7 +749,7 @@ pub const Window = struct {
                 }
                 send(ui.native.id(button), "setHoverBackground:", void, .{self.new_tab_hover});
             }
-            self.new_tab_title.?.view().setFrame(o.rect(36, 6, @max(0, geometry.width - 46), 18));
+            self.new_tab_title.?.view().setFrame(o.rect(page_contents.title_x, 6, @max(0, geometry.width - page_contents.title_x - page_contents.trailing), 18));
             const target = o.rect(if (geometry.vertical) tab_strip.inset else geometry.buttonX(), if (geometry.vertical) geometry.buttonX() else 5, if (geometry.vertical) geometry.width else tab_strip.button_width, 30);
             if (!std.meta.eql(button.view().frame(), target)) tab_motion.frame(ui.native.id(button), target, animate);
             native_ui.frame(self.new_tab_hover, native_ui.bounds(ui.native.id(button)));

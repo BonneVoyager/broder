@@ -18,8 +18,13 @@ pub const spinner_gap: f64 = 1;
 pub const loading_scale = loading_icon_size / icon_size;
 // Express the spinner's inner clearance in the unscaled 16-point image space.
 pub const loading_clip_diameter = (spinner_diameter - spinner_stroke - spinner_gap * 2) / loading_scale;
-const leading: f64 = 8;
-const title_x: f64 = 36;
+/// Room between a page surface's edge and its favicon's box, and between its
+/// title and the other edge. Tabs sit edge to edge with only the selected one
+/// in a capsule, so the two together are the space from one tab's title to the
+/// next tab's favicon.
+pub const leading: f64 = 6;
+pub const trailing: f64 = 8;
+pub const title_x: f64 = leading + glyph_size + 4;
 
 /// What an extension recording a tab means for a page: it is recorded, or it
 /// is kept silent so that the recording of another tab holds none of its sound.
@@ -231,7 +236,7 @@ pub const Contents = struct {
         self.glyph.setFrame(o.rect(glyph_x, (30 - slot) / 2, slot, slot));
         o.send(ui.native.id(self.glyph), "setBounds:", void, .{o.rect(0, 0, glyph_size, glyph_size)});
         const audio_size = @min(16, @max(0, if (compact) (width - 6) / 2 else 16));
-        self.audio.setFrame(o.rect(@max(0, width - (if (compact) @min(2, width / 4) else @as(f64, 8)) - audio_size - (if (self.popup_blocked and !compact) glyph_size + leading else 0)), (30 - audio_size) / 2, audio_size, audio_size));
+        self.audio.setFrame(o.rect(@max(0, width - (if (compact) @min(2, width / 4) else trailing) - audio_size - (if (self.popup_blocked and !compact) glyph_size + leading else 0)), (30 - audio_size) / 2, audio_size, audio_size));
         self.audio_icon.view().setFrame(o.rect(0, 0, audio_size, audio_size));
         const unmarked = !self.marked() or (compact and self.popup_blocked);
         self.audio.setHidden(unmarked);
@@ -253,7 +258,7 @@ pub const Contents = struct {
                 icon.view().setFrame(o.rect((slot_width - size) / 2, (30 - size) / 2, size, size));
             }
         }
-        self.title.view().setFrame(o.rect(title_x, 6, @max(0, width - title_x - (if (self.marked()) @as(f64, 32) else 10) - (if (self.popup_blocked) glyph_size + leading else 0)), 18));
+        self.title.view().setFrame(o.rect(title_x, 6, @max(0, width - title_x - trailing - (if (self.marked()) @as(f64, 24) else 0) - (if (self.popup_blocked) glyph_size + leading else 0)), 18));
         self.title.view().setHidden(compact);
         o.send(self.title_mask, "setFrame:", void, .{o.rect(0, 0, self.title.view().frame().size.width + 40, 18)});
     }

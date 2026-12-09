@@ -10,6 +10,8 @@ pub const row_height: f64 = 30;
 pub const Layout = struct {
     count: usize,
     width: f64,
+    /// Zero between horizontal tabs: only the selected tab draws a capsule, so
+    /// the others need no gutter to tell them apart.
     gap: f64,
     vertical: bool = false,
 
@@ -32,10 +34,9 @@ pub const Layout = struct {
     pub fn init(available: f64, count: usize) Layout {
         const space = @max(0, available - inset * 2 - button_width - 5);
         const n: f64 = @floatFromInt(@max(1, count));
-        // Even very crowded strips fit: neither gutters nor an arbitrary minimum
-        // tab width may force a tab outside the viewport.
-        const gap = @min(5, space / (n * 6));
-        return .{ .count = count, .width = @min(max_width, @max(0, (space - gap * (n - 1)) / n)), .gap = gap };
+        // Even very crowded strips fit: no arbitrary minimum tab width may force
+        // a tab outside the viewport.
+        return .{ .count = count, .width = @min(max_width, space / n), .gap = 0 };
     }
 
     /// Position along the strip's primary axis (y for vertical tabs).
@@ -54,7 +55,8 @@ pub const Layout = struct {
         return @intFromFloat(@min(slot, @as(f64, @floatFromInt(self.count))));
     }
 
-    /// Swap at neighboring bounds; hold the last order inside gutters.
+    /// Swap at neighboring bounds; hold the last order inside the gutters
+    /// between vertical rows.
     pub fn reorderSlot(self: Layout, pointer: f64, source: usize, current: usize) usize {
         if (self.count == 0) return 0;
         const destination = if (!std.math.isFinite(pointer)) current else if (pointer <= self.start()) 0 else if (pointer >= self.x(self.count - 1) + self.length()) self.count - 1 else destination: {
@@ -116,13 +118,14 @@ test "equal tab widths fit every tab and New Tab across window sizes and counts"
     try std.testing.expect(Layout.init(586, 12).width < Layout.init(1086, 12).width);
 }
 
-test "compressed tab reorder bounds and gutters preserve stable preview slots" {
+test "compressed tab reorder bounds preserve stable preview slots" {
     for ([_]f64{ 586, 1086, 1900 }) |available| {
         const layout = Layout.init(available, 8);
-        try std.testing.expectEqual(@as(usize, 0), layout.reorderSlot(layout.x(1) - 0.1, 0, 0));
-        try std.testing.expectEqual(@as(usize, 2), layout.reorderSlot(layout.x(1), 0, 0));
-        try std.testing.expectEqual(@as(usize, 2), layout.reorderSlot(layout.x(0) + layout.width + 0.1, 0, 1));
-        try std.testing.expectEqual(@as(usize, 0), layout.reorderSlot(layout.x(0) + layout.width, 0, 1));
+        // Adjacent tabs hand over where the next one begins, whatever the current order.
+        for ([_]usize{ 0, 1 }) |current| {
+            try std.testing.expectEqual(@as(usize, 0), layout.reorderSlot(layout.x(1) - 0.1, 0, current));
+            try std.testing.expectEqual(@as(usize, 2), layout.reorderSlot(layout.x(1) + 0.1, 0, current));
+        }
         try std.testing.expectEqual(@as(usize, 8), layout.reorderSlot(10000, 0, 0));
         try std.testing.expectEqual(@as(usize, 0), layout.reorderSlot(-100, 7, 7));
     }

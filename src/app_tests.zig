@@ -637,7 +637,6 @@ fn testPaletteGutter(w: *Window) !void {
     try std.testing.expectEqual(@as(f64, 68), host_frame.origin.y);
     try std.testing.expectEqual(surface_bounds.size.width, host_frame.size.width);
     try std.testing.expectEqual(surface_bounds.size.height - 68, host_frame.size.height);
-    try std.testing.expect(@import("palette.zig").gutter_width >= 18);
     try std.testing.expectEqual(w.results.items.len, palette_ui.count);
 }
 
@@ -794,7 +793,7 @@ fn expectFittingTabs(w: *Window) !void {
         const cell = tab.cell.?;
         const frame = cell.root.frame();
         try std.testing.expectApproxEqAbs(tab_width, frame.size.width, 0.000001);
-        try std.testing.expect(frame.origin.x >= previous_right);
+        try std.testing.expect(frame.origin.x >= previous_right - 0.000001);
         try std.testing.expect(frame.origin.x + frame.size.width <= width);
         try std.testing.expectEqual(w.strip_tabs, send(ui.native.id(cell.root), "superview", Id, .{}));
         try std.testing.expectEqual(@as(isize, @intCast(i)), cell.button.tag());
@@ -873,7 +872,7 @@ fn expectFaviconPixelGrowth(cell: tab_cell.Cell) !void {
     }
 }
 
-test "tabs retain the new-tab backdrop through their first paint in light and dark appearances" {
+test "tabs show the new-tab backdrop only until their first page paints in light and dark appearances" {
     const pool = o.pool();
     defer o.release(pool);
     try prepareTestApplication();
@@ -894,7 +893,7 @@ test "tabs retain the new-tab backdrop through their first paint in light and da
         send(w.native, "setAppearance:", void, .{send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str(appearance)})});
         try perform(w, .new_tab);
         const tab = w.selected().?;
-        for (0..3) |attempt| {
+        for (0..3) |visit| {
             try load(w, tab, url);
             const requested = model.now() + 5;
             while (true) {
@@ -903,12 +902,19 @@ test "tabs retain the new-tab backdrop through their first paint in light and da
                 if (send(data, "length", usize, .{}) == 1 and send(data, "bytes", [*]const u8, .{})[0] == '1') break;
                 if (model.now() > requested) return error.RequestDidNotReachServer;
             }
-            try std.testing.expectEqual(@as(f64, 0), send(tab.web, "alphaValue", f64, .{}));
-            try std.testing.expectEqual(@as(f64, 0), broder_test_layer_point_alpha(layer, 100, 100));
-            if (attempt == 2) {
+            if (visit == 0) {
+                // A new tab shows its backdrop until the first page paints.
+                try std.testing.expectEqual(@as(f64, 0), send(tab.web, "alphaValue", f64, .{}));
+                try std.testing.expectEqual(@as(f64, 0), broder_test_layer_point_alpha(layer, 100, 100));
+            } else {
+                // Later pages replace the shown one without uncovering the backdrop.
+                try std.testing.expectEqual(@as(f64, 1), send(tab.web, "alphaValue", f64, .{}));
+                try std.testing.expect(CGColorGetAlpha(send(layer, "backgroundColor", Id, .{})) > 0);
+            }
+            if (visit == 2) {
                 send(tab.web, "stopLoading", void, .{});
                 const cancelled = model.now() + 3;
-                while (send(tab.web, "alphaValue", f64, .{}) == 0 and model.now() < cancelled) pump();
+                while (send(tab.web, "isLoading", bool, .{}) and model.now() < cancelled) pump();
                 try std.testing.expectEqual(@as(f64, 1), send(tab.web, "alphaValue", f64, .{}));
                 _ = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{headers});
                 break;
@@ -1085,7 +1091,7 @@ fn testTabSelectionPreviews() !void {
     }
     const Variant = struct { style: tab_cell.SelectionStyle, caption: []const u8, description: []const u8 };
     const variants = [_]Variant{
-        .{ .style = .classic, .caption = "Glass · brighter selection", .description = "A frosted selected tab with quieter glass on inactive tabs." },
+        .{ .style = .classic, .caption = "Glass · brighter selection", .description = "A frosted selected tab; the others are bare favicon and title." },
         .{ .style = .soft, .caption = "Soft gray · Dia-inspired", .description = "A muted gray pill, dark text, and quieter inactive tabs." },
         .{ .style = .contrast, .caption = "1 · Bright surface", .description = "A bright selected tab with dark text; inactive tabs recede." },
         .{ .style = .filled, .caption = "2 · Blue fill", .description = "A solid blue selected tab with white text." },
@@ -1154,6 +1160,17 @@ fn testFittingTabs() !void {
     }
     try std.testing.expectEqual(original_button, original.cell.?.button);
     try std.testing.expectEqual(original_web, original.web);
+    // Only the selected tab shows its glass; another shows a quieter one while hovered.
+    for (w.tabs.items) |tab| if (tab.cell.?.glass) |glass| {
+        const root = ui.native.id(tab.cell.?.root);
+        const selected = tab == w.selected();
+        try std.testing.expectEqual(selected, send(glass, "superview", Id, .{}) == root);
+        send(root, "mouseEntered:", void, .{@as(Id, null)});
+        try std.testing.expect(send(glass, "superview", Id, .{}) == root);
+        try std.testing.expectEqual(@as(f64, if (selected) 1 else 0.25), send(glass, "alphaValue", f64, .{}));
+        send(root, "mouseExited:", void, .{@as(Id, null)});
+        try std.testing.expectEqual(selected, send(glass, "superview", Id, .{}) == root);
+    };
     // Every icon-only tab remains selectable, including the final tab.
     send(w.native, "setContentSize:", void, .{o.Size{ .width = 680, .height = 480 }});
     for (0..w.tabs.items.len) |index| {
@@ -1212,7 +1229,7 @@ fn testTabOpening() !void {
     const added = w.tabs.items[1];
     try std.testing.expect(w.tabs.items[2] == neighbor);
     try std.testing.expectEqual(button, neighbor.cell.?.button);
-    try std.testing.expectApproxEqAbs(old_x + 239, neighbor.cell.?.root.frame().origin.x, 0.00001);
+    try std.testing.expectApproxEqAbs(old_x + tab_strip.max_width, neighbor.cell.?.root.frame().origin.x, 0.00001);
     try expectFittingTabs(w);
     if (tab_motion.enabled()) {
         const layer = send(ui.native.id(added.cell.?.root), "layer", Id, .{});
@@ -4279,8 +4296,8 @@ fn testTabDragging() !void {
         try std.testing.expectEqual(@as(usize, 16), send(w.strip_doc, "draggingUpdated:", usize, .{unchanged}));
         try std.testing.expect(send(indicator, "isHidden", bool, .{}));
     }
-    // Entering the next tab's leading edge swaps immediately, while its gutter
-    // and the source gap hold the preview steady through repeated updates.
+    // Entering the next tab's leading edge swaps immediately and holds the
+    // preview steady through repeated updates.
     const boundary = broder_test_drag_create(w.strip_doc, button, null, w.tabLayout().x(1) - 0.1);
     defer broder_test_drag_dispose(boundary);
     broder_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(1) - 0.1, 20);
@@ -4295,15 +4312,11 @@ fn testTabDragging() !void {
         try std.testing.expectEqual(w.tabLayout().x(0), second.cell.?.root.frame().origin.x);
     }
     try dragSnapshot("reordering", "at-right-boundary", "At the leading edge: Documentation moves left, without a blue insertion marker.", button, &.{w});
-    broder_test_drag_location(boundary, w.strip_doc, w.tabLayout().x(0) + w.tabLayout().width + 0.1, 20);
-    broder_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(0) + w.tabLayout().width + 0.1, 20);
+    // Horizontal tabs touch, so just before that edge is the left tab again.
+    broder_test_drag_location(boundary, w.strip_doc, w.tabLayout().x(1) - 0.1, 20);
+    broder_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(1) - 0.1, 20);
     _ = send(w.strip_doc, "draggingUpdated:", usize, .{boundary});
-    try dragSnapshot("reordering", "gutter-holds-order", "Moving into the gutter retains the preview order.", button, &.{w});
-    try std.testing.expectEqual(@as(?usize, 1), first.cell.?.drag_index);
-    broder_test_drag_location(boundary, w.strip_doc, w.tabLayout().x(0) + w.tabLayout().width, 20);
-    broder_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(0) + w.tabLayout().width, 20);
-    _ = send(w.strip_doc, "draggingUpdated:", usize, .{boundary});
-    try dragSnapshot("reordering", "at-left-boundary", "At the left tab's trailing edge: Workspace returns to its original slot.", button, &.{w});
+    try dragSnapshot("reordering", "back-before-boundary", "Back before Documentation's leading edge: Workspace returns to its original slot.", button, &.{w});
     try std.testing.expectEqual(@as(?usize, 0), first.cell.?.drag_index);
     const moving = broder_test_drag_create(w.strip_doc, button, null, w.tabLayout().x(2));
     defer broder_test_drag_dispose(moving);

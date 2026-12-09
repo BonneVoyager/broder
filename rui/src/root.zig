@@ -58,7 +58,7 @@ pub fn Stack(scope: *Scope, props: anytype, children: anytype) Node {
 }
 
 pub fn Scroll(scope: *Scope, props: anytype, children: anytype) Node {
-    return build(scope, .scroll, .{ .props = &.{ .axis, .shows_indicators } }, props, children);
+    return build(scope, .scroll, .{ .props = &.{ .axis, .shows_indicators, .edge_fade, .style } }, props, children);
 }
 
 pub fn Divider(scope: *Scope) Node {
