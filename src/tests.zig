@@ -1,6 +1,22 @@
 // Objective-C translation units reference these exported callbacks regardless of
 // the selected test filter. Import their containers outside filtered test bodies
 // so Zig's lazy analysis always emits the native ABI entry points.
+/// test/fixture.zig's program, for the native tests to start: a whole path,
+/// since the build gives one relative to the repository.
+pub export fn broder_test_fixture() [*:0]const u8 {
+    const resolved = struct {
+        var path: [std.fs.max_path_bytes:0]u8 = undefined;
+        var once = false;
+    };
+    if (!resolved.once) {
+        const relative = std.fmt.comptimePrint("{s}", .{@import("test_fixture").path});
+        if (std.c.realpath(relative, @ptrCast(&resolved.path)) == null) @panic("the test fixture program is missing: " ++ relative);
+        resolved.once = true;
+    }
+    return &resolved.path;
+}
+const std = @import("std");
+
 comptime {
     _ = @import("app.zig");
     _ = @import("tab_drag.zig");

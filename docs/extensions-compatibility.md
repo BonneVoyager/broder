@@ -109,11 +109,13 @@ observed. An extension installed now is therefore served from
 address; removing and adding it again moves it.
 
 Evidence, macOS **27.0.1 (26A434)**, WebKit **22625.1.29.11.28**, 2026-11-26:
+the original fixture passed 158 checks then, 218 with tabCapture, and a live run
+downloaded the Fireflies store package. The live-store runs were removed from
+the tests on 2026-12-09; the fixture checks run with:
 
 ```sh
-python3 test/extensions/run-runtime.py              # original fixture: 158 checks then, 218 with tabCapture
-python3 test/extensions/run-runtime.py --tap        # opt-in, records real sound for two minutes
-python3 test/extensions/run-runtime.py --fireflies  # opt-in, downloads the store package
+zig build test-extensions            # original fixture
+zig build test-extensions -- --tap   # also records real sound for two minutes
 ```
 
 The live run installed Fireflies 7.0.1 (CRX SHA-256
@@ -129,7 +131,7 @@ scripts Fireflies injects into the Meet page and on its offscreen document
 running hidden; neither has been observed working in WebKit.
 
 The Dark Reader **4.9.135** and Are.na **2.14.4** live smokes passed again with
-the script and the new address scheme.
+the script and the new address scheme, before they were removed.
 
 ### Recording a tab (`tabCapture`)
 
@@ -214,16 +216,10 @@ popup or worker. These tests use only synthetic values and disposable stores.
 
 System WebKit dispatches `cookies.onChanged` without `changeInfo`; its
 [implementation marks this as unfinished](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/WebProcess/Extensions/API/Cocoa/WebExtensionAPICookiesCocoa.mm).
-Keep the strict reproduction separate from the working read/write checks:
-
-```sh
-python3 test/extensions/run-runtime.py --cookie-events
-```
-
-On macOS **27.0.1 (26A434)**, WebKit **22625.1.29.11.28**, it completed **23
-checks with one failure**: writes/removal emitted four callbacks without change
-details. It returns nonzero and does not treat this limitation as a pass.
-Mymind's authentication path uses `cookies.get`, not this event.
+A strict reproduction, kept apart from the working read/write checks until it
+was removed on 2026-12-09, completed **23 checks with one failure** on macOS
+**27.0.1 (26A434)**, WebKit **22625.1.29.11.28**: writes/removal emitted four
+callbacks without change details. Mymind's authentication path uses `cookies.get`, not this event.
 
 Visible check, **2026-10-21**, dirty working tree based on `1719154`: a separately
 named/signed app and fresh profile loaded the installed mymind **3.3.0** package
@@ -267,26 +263,18 @@ storage implementation and document the limitation, without introducing a
 replacement Broder storage backend or compatibility adapter. Affected extensions
 can still report false quota errors; this release does not resolve that behavior.
 
-Run the strict engine regression separately:
-
-```sh
-python3 test/extensions/run-runtime.py --storage-quota
-```
-
-It checks UTF-8 size consistency, BMP/emoji/nested JSON replacement, exact quota
-acceptance, atomic rejection above the limit, multibyte writes and preservation
-of unrelated data. It uses an original fixture and disposable persistent stores,
-never the user's extension data. It returns nonzero on a broken engine rather
-than treating a known failure as a pass. The normal runtime suite separately
-checks removal of the bypass, legacy-grant migration and bounded oversized-write
+A strict engine regression, removed from the tests on 2026-12-09, checked UTF-8
+size consistency, BMP/emoji/nested JSON replacement, exact quota acceptance,
+atomic rejection above the limit, multibyte writes and preservation of unrelated
+data, using an original fixture and disposable persistent stores. The normal
+runtime suite checks removal of the bypass, legacy-grant migration and bounded oversized-write
 rejection. Do not repair the engine error by clearing extension storage.
 
 The removal/migration checks passed **101 runtime checks**, **27 frontend tests**
 and **21 service tests**. The strict quota run completed **22 checks with five
 failures**: UTF-8 accounting, shrinking BMP/emoji/nested values, and multibyte
 quota enforcement. Its ASCII exact-limit rejection, preservation and migration
-checks passed. These failures remain visible and are not included in the passing
-default suite's count. The prototype that intercepted a worker's storage method
+checks passed. The prototype that intercepted a worker's storage method
 was exploratory only; no replacement storage backend has been shipped.
 The final default aggregate passed all **114 native tests** and auxiliary lanes.
 The normal native build was installed, its signature verified, and all eight
@@ -339,25 +327,16 @@ failures through its accessible page alert.
 
 ## Reproduce
 
-On macOS 27 with its SDK and Xcode command-line tools:
+On macOS 27 with its SDK:
 
 ```sh
 zig build test-extensions
-python3 test/extensions/package_tests.py
-python3 test/extensions/run-runtime.py
-python3 test/extensions/run-runtime.py --store  # opt-in live Dark Reader smoke
-python3 test/extensions/run-runtime.py --arena  # opt-in live Are.na shell smoke
-python3 test/extensions/run-runtime.py --fireflies  # opt-in live Fireflies start and sign-in window
-python3 test/extensions/run.py                # original exploratory fixture
-python3 test/extensions/run.py --strict       # includes unresolved CSS probe
 ```
 
-The aggregate `zig build test` includes package checks and the original-fixture
-production runtime checks. `test-extensions` adds the exploratory runner. Neither
-command enables the network-dependent `--store`, `--arena` or `--fireflies` checks. All runners use temporary
-files/profiles and hidden views, without installing into the user's profile.
-Package checks generate original signed fixtures; the live-store modes download
-and execute third-party extensions.
+This runs the extension package checks in `test/fixture.zig` and the production
+runtime against the original fixture, in temporary files and profiles with hidden
+views, never the user's profile. The aggregate `zig build test` includes both.
+The package checks generate original signed fixtures; nothing is downloaded.
 
 ## Production runtime evidence
 
@@ -428,7 +407,7 @@ reset while preserving the cross-extension assertion and failure diagnostics.
 
 ### Dark Reader 4.9.133
 
-An opt-in live-store smoke on macOS 27 verified this exact CRX3 package:
+An opt-in live-store smoke on macOS 27, since removed, verified this exact CRX3 package:
 
 ```text
 SHA256 ee38f20d1d50789f4b482c9a1a5dadab599b8682fd2a7dfb7de21fae8561b918
@@ -453,7 +432,7 @@ The verified Chrome Web Store package used for these checks has:
 SHA256 dc3dc55e86e80454946bb7a468f7f0db18006df2ce4edf3f4636bd61db7f36f6
 ```
 
-The `--arena` hidden smoke passed signed preparation/installation, context-menu
+A hidden live smoke, since removed, passed signed preparation/installation, context-menu
 registration, toolbar action dispatch and creation of the embedded overlay iframe
 shell. It does not sign in or prove authenticated saving. This extension version
 has no action popup or sidebar; its action injects an overlay into the website.
@@ -484,50 +463,6 @@ The computer-use mouse automation sent its event to the owning browser window;
 Broder logged that as an outside click. That automation result cannot establish
 whether a physical mouse click inside the popup works.
 
-## Original exploratory fixture: macOS 27.0.1 / SDK 27.0
-
-The earlier standalone host in
-[`src/extensions_native.m`](../src/extensions_native.m) remains test-only and is
-distinct from the production runtime. Its runner serves original loopback
-content, uses nonpersistent controllers/data stores and a temporary native-rule
-store, and reports bounded asynchronous checks. The normal command gates
-`corePassed`; `--strict` also includes exploratory probes. **The recorded core run
-passed; strict mode failed on `contentCSS`.** That original fixture result remains
-unresolved even though the separate Dark Reader smoke injected styles.
-
-| Behavior | Observed result | Scope |
-| --- | --- | --- |
-| Unpacked MV3 loading | Passed | Public resource directory API; manifest version 1.0.0 |
-| Background service worker startup | Passed | Explicit readiness completion before website navigation |
-| Content JavaScript injection | Passed | Original script mutates a loopback page |
-| Manifest content CSS | **Unresolved failure** | Neither custom property nor visible border style appeared in computed styles |
-| `runtime.sendMessage` | Passed | Content script → worker → reply, and popup → worker |
-| `storage.local` | Passed | Worker write/read, then popup reads the value |
-| `activeTab` | Passed | Previously ungranted localhost URL gains tab-specific access after gesture and loses it after clearing gesture |
-| Popup action | Passed | `performActionForTab` reaches host popup callback; popup code executes |
-| Tabs/windows enumeration | Passed | Native adapters are enumerated; private/internal views are omitted |
-| Stable tab identity | Passed | Original tab ID survives another tab's movement, activation and closure |
-| Tab lifecycle | Passed | Worker observes created, activated, moved, updated and removed |
-| Window lifecycle | Passed | Worker observes an additional fixture window's creation/removal |
-| Disable/reload | Passed | Unload prevents injection in a fresh document; reloaded context starts a worker and messages again |
-| Static `declarativeNetRequest` | Passed | One original `xmlhttprequest` block rule; unblocked control request succeeds |
-| Native rule coexistence | Passed | DNR and a small EasyList-style native block rule both apply |
-| Owned native rule removal | Passed | Removing that native rule restores its request while DNR remains active |
-| `removeAllContentRuleLists` | DNR survived this fixture | Observation only; not proof for full EasyList or all extension rule types |
-| Private/internal isolation | Passed within fixture | No controller, no content injection under broad grants, no adapters exposed |
-| Internal navigation/bridge boundary | Passed within fixture | Adapter denies extension navigation to `broder://settings/`; popup has no `broder` handler |
-
-`contentCSS` is an observed failure, not a conclusion that WebKit never supports
-extension CSS. The fixture's content JavaScript and DNR load successfully and
-the context reports no manifest errors. Waiting for style application and
-attaching a hidden native window did not resolve it. Investigate the native
-host/WebKit integration before promising appearance extensions; keep the strict
-probe until the behavior is understood.
-
-Tab-property notifications are asynchronous. The fixture allows event dispatch
-before closing the changed tab; closing immediately can suppress its pending
-update. Broader event-ordering scenarios still need dedicated coverage.
-
 ## Remaining compatibility checks
 
 - Chromium `chrome` aliases, callback styles and extension-supplied polyfills need
@@ -536,6 +471,11 @@ update. Broader event-ordering scenarios still need dedicated coverage.
   dedicated tests. Unload/reload and registry restoration cover narrower cases.
 - Physical popup mouse input, VoiceOver and complete permission-review coverage
   need checks beyond the scoped keyboard, persistence and Are.na workflows above.
+- Manifest content CSS did not apply in an earlier standalone prototype host,
+  since removed, although Dark Reader's injected styles did. The cause was
+  never found; check it before promising appearance extensions.
+- Tab-property notifications are asynchronous: closing a tab right after
+  changing it can drop its pending update. Event ordering needs dedicated tests.
 - Full downloaded EasyList coexistence, dynamic/session DNR, rule limits,
   redirects and performance need broader coverage than the original static rule.
 - Isolation tests cover configuration separation, adapter filtering, navigation

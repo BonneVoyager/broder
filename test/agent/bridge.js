@@ -1,11 +1,10 @@
-// Node stand-in for the native bridge (src/agent.zig): it starts harness
+// Stand-in for the native bridge (src/agent.zig): it starts harness
 // processes, and it carries HTTP requests into the server and its responses
-// back out through the same serialized messages the real bridge uses.
-import { spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createServer } from '../../resources/agent/server/server.js';
+// back out through the same serialized messages the real bridge uses. A
+// "process" here is a WebSocket to test/fixture.zig's fake Codex, which
+// takes stdin as text messages and answers {"stdout"|"stderr": text} and
+// {"exit": code}.
+import { createServer } from '/resources/agent/server/server.js';
 
 /** One streamed response: an async queue of body text that ends with the response. */
 function createResponse() {
@@ -45,14 +44,17 @@ function createResponse() {
   };
 }
 
+/** A new workspace name; the fixture keeps each workspace's saved threads apart. */
+const newWorkspace = () => `broder-agent-${crypto.randomUUID()}`;
+
 /**
- * @param {{ executables: Record<string, string[]>, verbose?: boolean, idle?: number, grace?: number, workspace?: string }} options
- *   `executables` maps a harness id to its command line, like the native launch table.
+ * @param {{ harnesses?: string[], verbose?: boolean, idle?: number, grace?: number, workspace?: string }} options
+ *   `harnesses` are the installed harness ids, like the native launch table.
  *   `idle` shortens how long an unused harness process is kept, and `grace` how long a
  *   chat outlives its last tab; `workspace` reuses a
- *   directory, as a restarted browser does.
+ *   workspace, as a restarted browser does.
  */
-export function createBridge({ executables, verbose = false, idle, grace, workspace = mkdtempSync(join(tmpdir(), 'broder-agent-')) }) {
+export function createBridge({ harnesses = ['codex'], verbose = false, idle, grace, workspace = newWorkspace() }) {
   const children = new Map();
   const responses = new Map();
   const posted = [];
@@ -60,33 +62,50 @@ export function createBridge({ executables, verbose = false, idle, grace, worksp
   let sequence = 0;
   let server;
 
+  /** A fake Codex process for `process`, in `workspace`. */
+  function start(process) {
+    const event = (name, extra) => server.dispatch({ type: 'process', process, event: name, ...extra });
+    const socket = new WebSocket(`ws://${location.host}/codex?workspace=${workspace}`);
+    const child = { socket, queue: [], code: undefined };
+    children.set(process, child);
+    socket.onopen = () => { for (const data of child.queue.splice(0)) socket.send(data); };
+    socket.onmessage = ({ data }) => {
+      const message = JSON.parse(data);
+      if ('stdout' in message) {
+        if (verbose) console.log(`← ${message.stdout}`);
+        event('stdout', { data: message.stdout });
+      }
+      if ('stderr' in message) event('stderr', { data: message.stderr });
+      if ('exit' in message) child.code = message.exit;
+    };
+    socket.onclose = () => { if (children.delete(process)) event('exit', { code: child.code }); };
+  }
+
   function post(message) {
     posted.push(message);
     switch (message.op) {
       case 'log':
         logs.push(message);
-        if (verbose) console.error(`[${message.level}] ${message.message}`);
+        if (verbose) console.log(`[${message.level}] ${message.message}`);
         break;
       case 'http.head': responses.get(message.id)?.setHead({ status: message.status, headers: message.headers }); break;
       case 'http.body': responses.get(message.id)?.push(message.data); break;
       case 'http.end': responses.get(message.id)?.end(); responses.delete(message.id); break;
-      case 'process.spawn': {
-        const event = (name, extra) => server.dispatch({ type: 'process', process: message.process, event: name, ...extra });
-        const command = executables[message.harness];
-        if (!command) { queueMicrotask(() => event('exit', { message: `${message.harness} is not installed.` })); break; }
-        const child = spawn(command[0], command.slice(1), { stdio: ['pipe', 'pipe', 'pipe'], cwd: workspace });
-        children.set(message.process, child);
-        child.stdout.setEncoding('utf8').on('data', data => { if (verbose) process.stderr.write(`← ${data}`); event('stdout', { data }); });
-        child.stderr.setEncoding('utf8').on('data', data => event('stderr', { data }));
-        child.on('error', error => { children.delete(message.process); event('exit', { message: error.message }); });
-        child.on('close', code => { if (children.delete(message.process)) event('exit', { code: code ?? undefined }); });
+      case 'process.spawn':
+        if (!harnesses.includes(message.harness)) {
+          queueMicrotask(() => server.dispatch({ type: 'process', process: message.process, event: 'exit', message: `${message.harness} is not installed.` }));
+          break;
+        }
+        start(message.process);
+        break;
+      case 'process.write': {
+        if (verbose) console.log(`→ ${message.data}`);
+        const child = children.get(message.process);
+        if (child?.socket.readyState === WebSocket.OPEN) child.socket.send(message.data);
+        else child?.queue.push(message.data);
         break;
       }
-      case 'process.write':
-        if (verbose) process.stderr.write(`→ ${message.data}`);
-        children.get(message.process)?.stdin.write(message.data);
-        break;
-      case 'process.kill': children.get(message.process)?.kill(); break;
+      case 'process.kill': children.get(message.process)?.socket.close(); break;
     }
   }
 
@@ -116,6 +135,6 @@ export function createBridge({ executables, verbose = false, idle, grace, worksp
       server.dispatch({ type: 'http.request', id, method, url, headers: body === undefined ? {} : { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
       return Object.assign(response, { id, abort: () => { server.dispatch({ type: 'http.abort', id }); response.end(); } });
     },
-    stop() { for (const child of children.values()) child.kill(); },
+    stop() { for (const child of children.values()) child.socket.close(); },
   };
 }

@@ -4,7 +4,6 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = optimizeOption(b);
     const strip = b.option(bool, "strip", "Omit debug information (faster optimized builds; reduced crash diagnostics)") orelse false;
-    const llvm = b.option(bool, "llvm", "Use LLVM code generation (false is experimental on macOS ARM64)");
     const sdk = std.mem.trim(u8, b.run(&.{ "xcrun", "--sdk", "macosx", "--show-sdk-path" }), "\r\n ");
 
     const rui_module = b.addModule("rui", .{
@@ -14,7 +13,6 @@ pub fn build(b: *std.Build) void {
 
     const app = b.addExecutable(.{ .name = "broder", .root_module = nativeModule(b, target, optimize, sdk, rui_module, rui_swift_lib, "src/main.zig") });
     app.root_module.strip = strip;
-    app.use_llvm = llvm;
     const bundle = addBundle(b, app);
     b.getInstallStep().dependOn(&bundle.install.step);
     b.step("bundle", "Build the cached signed Broder.app artifact without installing").dependOn(&bundle.sign.step);
@@ -25,14 +23,21 @@ pub fn build(b: *std.Build) void {
     run.setCwd(b.path("."));
     run.step.dependOn(&bundle.install.step);
     b.step("run", "Install and open Broder.app").dependOn(&run.step);
+    // Everything the tests need besides Broder itself is one program, test/fixture.zig.
+    const fixture = b.addExecutable(.{
+        .name = "broder-test-fixture",
+        .root_module = b.createModule(.{ .root_source_file = b.path("test/fixture.zig"), .target = target, .optimize = optimize, .link_libc = true }),
+    });
+    const fixture_options = b.addOptions();
+    fixture_options.addOptionPath("path", fixture.getEmittedBin());
+
     const filter = b.option([]const u8, "test-filter", "Run native tests matching this name");
     const tests = b.addTest(.{ .root_module = nativeModule(b, target, optimize, sdk, rui_module, rui_swift_lib, "src/tests.zig"), .filters = if (filter) |f| &.{f} else &.{} });
+    tests.root_module.addOptions("test_fixture", fixture_options);
     tests.root_module.addAnonymousImport("fido_vectors", .{ .root_source_file = b.path("test/fido_vectors.zig") });
     tests.root_module.strip = strip;
-    tests.use_llvm = llvm;
     tests.root_module.addCSourceFile(.{ .file = b.path("test/native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     tests.root_module.addCSourceFile(.{ .file = b.path("test/permissions.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
-    tests.root_module.addCSourceFile(.{ .file = b.path("test/drag_artifacts.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     tests.root_module.addCSourceFile(.{ .file = b.path("test/fido_native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     tests.root_module.addCSourceFile(.{ .file = b.path("test/tab_snapshots.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     tests.root_module.addCSourceFile(.{ .file = b.path("test/internal/host.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
@@ -50,8 +55,6 @@ pub fn build(b: *std.Build) void {
             }
         }
     }
-    run_tests.addFileInput(b.path("test/fixtures/browser-server.py"));
-    run_tests.addFileInput(b.path("test/fixtures/fake-codex-app-server.py"));
     run_tests.addFileInput(b.path("test/fixtures/playback.mp4"));
     if (b.option(bool, "visible-tests", "Show test windows on the desktop (default: hidden)") orelse false) {
         run_tests.setEnvironmentVariable("BRODER_VISIBLE_TESTS", "1");
@@ -66,54 +69,49 @@ pub fn build(b: *std.Build) void {
         run_tests.setEnvironmentVariable("BRODER_TAB_SNAPSHOTS", path);
         run_tests.has_side_effects = true;
     }
-    if (b.option([]const u8, "selection-snapshots", "Directory for native selected-tab design previews")) |path| {
-        run_tests.setEnvironmentVariable("BRODER_SELECTION_SNAPSHOTS", path);
-        run_tests.has_side_effects = true;
-    }
-    if (b.option([]const u8, "drag-snapshots", "Directory for drag-stage screenshots and comparison reports")) |path| {
-        run_tests.setEnvironmentVariable("BRODER_DRAG_SNAPSHOTS", path);
-        run_tests.setEnvironmentVariable("BRODER_DRAG_REPORT_TEMPLATE", "test/drag_artifacts.html");
-        run_tests.setCwd(b.path("."));
-        run_tests.has_side_effects = true;
-    } else run_tests.removeEnvironmentVariable("BRODER_DRAG_SNAPSHOTS");
-    if (b.option(bool, "palette-benchmark", "Measure live palette filtering and drawing") orelse false) {
-        run_tests.setEnvironmentVariable("BRODER_PALETTE_BENCHMARK", "1");
-        run_tests.has_side_effects = true;
-    }
-    // Off by default: it talks to the installed Codex CLI with the user's own login and quota.
-    const agent_live = b.option(bool, "agent-live", "Also ask the installed agent a real question (uses your Codex login)") orelse false;
-    if (agent_live) {
-        run_tests.setEnvironmentVariable("BRODER_AGENT_LIVE", "1");
-        run_tests.has_side_effects = true;
-    } else run_tests.removeEnvironmentVariable("BRODER_AGENT_LIVE");
-    const test_step = b.step("test", "Run hidden native, UI API, and signed installer tests");
+    const test_step = b.step("test", "Run every test: native, fixture, JavaScript and extension runtime");
     test_step.dependOn(&run_tests.step);
-    const api_checks = b.addSystemCommand(&.{ "python3", "test/test_ui_compile.py" });
-    api_checks.setCwd(b.path("."));
-    api_checks.setEnvironmentVariable("ZIG", b.graph.zig_exe);
-    test_step.dependOn(&api_checks.step);
-    const installer_checks = b.addSystemCommand(&.{ "python3", "test/test_bundle.py" });
-    installer_checks.addFileArg(bundle.packager.getEmittedBin());
-    installer_checks.setCwd(b.path("."));
-    test_step.dependOn(&installer_checks.step);
-    const ui_checks = b.addSystemCommand(&.{ "node", "--experimental-vm-modules", "--test", "test/internal/ui/test.mjs" });
-    ui_checks.setCwd(b.path("."));
+
+    // The installer, extension package and UI API tests in test/fixture.zig.
+    const package_helper = addObjcProgram(b, target, sdk, "broder-package-helper", &.{ "src/extension_package.m", "src/extension_patterns.m", "test/extensions/package_main.m" }, &.{ "Foundation", "Security", "WebKit" }, &.{ "-fobjc-arc", "-fblocks", "-Wno-deprecated-declarations", "-DBRODER_EXTENSION_PACKAGE_TESTING=1" });
+    const fixture_paths = b.addOptions();
+    fixture_paths.addOptionPath("fixture", fixture.getEmittedBin());
+    fixture_paths.addOptionPath("packager", bundle.packager.getEmittedBin());
+    fixture_paths.addOptionPath("package_helper", package_helper.getEmittedBin());
+    fixture_paths.addOption([]const u8, "zig", b.graph.zig_exe);
+    const fixture_tests = b.addTest(.{
+        .name = "broder-fixture-tests",
+        .root_module = b.createModule(.{ .root_source_file = b.path("test/fixture.zig"), .target = target, .optimize = optimize, .link_libc = true }),
+    });
+    fixture_tests.root_module.addOptions("fixture_paths", fixture_paths);
+    const run_fixture_tests = b.addRunArtifact(fixture_tests);
+    run_fixture_tests.setCwd(b.path("."));
+    // The UI API test compiles programs against src/ui.zig, and the installer packs these.
+    run_fixture_tests.addFileInput(b.path("src/ui.zig"));
+    for ([_][]const u8{ "resources/Info.plist", "resources/AppIcon.icns", "resources/Broder.entitlements" }) |input| run_fixture_tests.addFileInput(b.path(input));
+    test_step.dependOn(&run_fixture_tests.step);
+    b.step("test-fixture", "Run the installer, extension package and UI API tests").dependOn(&run_fixture_tests.step);
+    // The JavaScript suites, in a hidden web view the fixture opens.
+    const ui_checks = addJavaScriptSuite(b, fixture, "internal/ui/test.js", &.{ "resources/internal", "test/internal/ui" });
     test_step.dependOn(&ui_checks.step);
     b.step("test-ui", "Run internal-page UI and bridge-client tests").dependOn(&ui_checks.step);
-    // The agent's modules have no package.json; Node detecting their module syntax is expected.
-    const agent_checks = b.addSystemCommand(&.{ "node", "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--test", "test/agent/test.mjs" });
-    agent_checks.setCwd(b.path("."));
+    const agent_checks = addJavaScriptSuite(b, fixture, "agent/test.js", &.{ "resources/agent", "test/agent" });
     test_step.dependOn(&agent_checks.step);
-    const extension_checks = b.addSystemCommand(&.{ "python3", "test/extensions/run.py" });
-    extension_checks.setCwd(b.path("."));
+
+    // The extension runtime in a real WebKit extension controller. With
+    // `zig build test-extensions -- --tap` it also records the test's own sound.
+    const runtime = addObjcProgram(b, target, sdk, "broder-extension-runtime", &.{ "test/extensions/runtime.m", "src/extension_package.m", "src/extension_patterns.m", "src/extension_diagnostics.m" }, &.{ "AppKit", "WebKit", "Security", "ImageIO", "UniformTypeIdentifiers", "CoreAudio" }, &.{ "-fobjc-arc", "-fblocks" });
+    const run_runtime = b.addRunArtifact(fixture);
+    run_runtime.setCwd(b.path("."));
+    run_runtime.addArg("extension-runtime");
+    run_runtime.addArtifactArg(runtime);
+    run_runtime.addPassthruArgs();
+    run_runtime.addFileInput(b.path("src/extensions_runtime.m"));
+    addDirectoryInputs(b, run_runtime, "test/extensions/fixture");
     const extension_step = b.step("test-extensions", "Run WebExtension package, runtime, and compatibility checks");
-    extension_step.dependOn(&extension_checks.step);
-    for ([_][]const u8{ "test/extensions/package_tests.py", "test/extensions/run-runtime.py" }) |runner| {
-        const checks = b.addSystemCommand(&.{ "python3", runner });
-        checks.setCwd(b.path("."));
-        extension_step.dependOn(&checks.step);
-        test_step.dependOn(&checks.step);
-    }
+    extension_step.dependOn(&run_runtime.step);
+    extension_step.dependOn(&run_fixture_tests.step);
+    test_step.dependOn(&run_runtime.step);
     const lanes = .{
         .{ "test-services", "Run internal page service and route tests", &.{ "internal history", "bookmark", "settings mutations", "internal routes", "extension requests" } },
         .{ "test-internal", "Run actual WebKit internal page integration tests", &.{ "internal host", "internal pages" } },
@@ -121,10 +119,10 @@ pub fn build(b: *std.Build) void {
     };
     inline for (lanes) |lane| {
         const selected = b.addTest(.{ .root_module = nativeModule(b, target, optimize, sdk, rui_module, rui_swift_lib, "src/tests.zig"), .filters = lane[2] });
-        selected.use_llvm = llvm;
         selected.root_module.strip = strip;
         selected.root_module.addAnonymousImport("fido_vectors", .{ .root_source_file = b.path("test/fido_vectors.zig") });
-        for ([_][]const u8{ "test/native.m", "test/permissions.m", "test/drag_artifacts.m", "test/fido_native.m", "test/tab_snapshots.m", "test/internal/host.m" }) |source|
+        selected.root_module.addOptions("test_fixture", fixture_options);
+        for ([_][]const u8{ "test/native.m", "test/permissions.m", "test/fido_native.m", "test/tab_snapshots.m", "test/internal/host.m" }) |source|
             selected.root_module.addCSourceFile(.{ .file = b.path(source), .flags = &.{ "-fobjc-arc", "-fblocks" } });
         const run_selected = b.addRunArtifact(selected);
         run_selected.setCwd(b.path("."));
@@ -134,25 +132,66 @@ pub fn build(b: *std.Build) void {
             run_selected.setEnvironmentVariable("BRODER_SNAPSHOT", path);
             run_selected.has_side_effects = true;
         } else run_selected.removeEnvironmentVariable("BRODER_SNAPSHOT");
-        if (agent_live) {
-            run_selected.setEnvironmentVariable("BRODER_AGENT_LIVE", "1");
-            run_selected.has_side_effects = true;
-        } else run_selected.removeEnvironmentVariable("BRODER_AGENT_LIVE");
         const lane_step = b.step(lane[0], lane[1]);
         lane_step.dependOn(&run_selected.step);
         if (comptime std.mem.eql(u8, lane[0], "test-agent")) lane_step.dependOn(&agent_checks.step);
     }
     addUpdateTlds(b);
-    addReactiveUi(b, target, optimize, sdk, llvm, strip);
+    addReactiveUi(b, target, optimize, sdk, strip);
     // Without requesting an emitted binary, this checks semantics without LLVM code generation.
     const check = b.addExecutable(.{ .name = "broder-check", .root_module = app.root_module });
-    check.use_llvm = llvm;
     const check_step = b.step("check", "Check the application and its tests without generating a binary");
     check_step.dependOn(&check.step);
     // A filtered test run never analyses the tests it skips; this analyses all of them.
     const check_tests = b.addTest(.{ .name = "broder-check-tests", .root_module = tests.root_module });
-    check_tests.use_llvm = llvm;
     check_step.dependOn(&check_tests.step);
+    check_step.dependOn(&b.addExecutable(.{ .name = "broder-test-fixture-check", .root_module = fixture.root_module }).step);
+    check_step.dependOn(&b.addTest(.{ .name = "broder-fixture-tests-check", .root_module = fixture_tests.root_module }).step);
+}
+
+/// Runs a JavaScript suite (a path under test/) with the fixture. Like every
+/// run without outputs it runs each time; `inputs` are the files it reads.
+fn addJavaScriptSuite(b: *std.Build, fixture: *std.Build.Step.Compile, suite: []const u8, inputs: []const []const u8) *std.Build.Step.Run {
+    const run = b.addRunArtifact(fixture);
+    run.setCwd(b.path("."));
+    run.addArgs(&.{ "js", suite });
+    for ([_][]const u8{ "test/harness.js", "test/runner.html" }) |input| run.addFileInput(b.path(input));
+    for (inputs) |input| addDirectoryInputs(b, run, input);
+    return run;
+}
+
+/// Every file under `directory`, so that changing one reruns `run`.
+fn addDirectoryInputs(b: *std.Build, run: *std.Build.Step.Run, directory: []const u8) void {
+    var dir = b.root.openDir(b.graph.io, directory, .{ .iterate = true }) catch @panic(directory);
+    defer dir.close(b.graph.io);
+    var walker = dir.walk(b.allocator) catch @panic("out of memory");
+    defer walker.deinit();
+    while (walker.next(b.graph.io) catch @panic(directory)) |entry| {
+        if (entry.kind == .file) run.addFileInput(b.path(b.pathJoin(&.{ directory, entry.path })));
+    }
+}
+
+/// A test program in Objective-C, against the macOS SDK. Built as clang
+/// builds by default, unoptimized and without sanitizers: the extension
+/// runtime test's timing checks were written against that.
+fn addObjcProgram(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    sdk: []const u8,
+    name: []const u8,
+    sources: []const []const u8,
+    frameworks: []const []const u8,
+    flags: []const []const u8,
+) *std.Build.Step.Compile {
+    const m = b.createModule(.{ .target = target, .optimize = .debug, .sanitize_c = .off, .link_libc = true });
+    m.addSystemIncludePath(.{ .cwd_relative = b.fmt("{s}/usr/include", .{sdk}) });
+    m.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/usr/lib", .{sdk}) });
+    m.addFrameworkPath(.{ .cwd_relative = b.fmt("{s}/System/Library/Frameworks", .{sdk}) });
+    for (frameworks) |framework| m.linkFramework(framework, .{});
+    m.linkSystemLibrary("z", .{});
+    m.linkSystemLibrary("objc", .{});
+    for (sources) |source| m.addCSourceFile(.{ .file = b.path(source), .flags = flags });
+    return b.addExecutable(.{ .name = name, .root_module = m });
 }
 
 fn optimizeOption(b: *std.Build) std.builtin.Optimize {
@@ -331,7 +370,6 @@ fn addReactiveUi(
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.Optimize,
     sdk: []const u8,
-    llvm: ?bool,
     strip: bool,
 ) void {
     const core_tests = b.addTest(.{
@@ -342,7 +380,6 @@ fn addReactiveUi(
             .optimize = optimize,
         }),
     });
-    core_tests.use_llvm = llvm;
     core_tests.root_module.strip = strip;
     const run_core_tests = b.addRunArtifact(core_tests);
 
@@ -356,7 +393,6 @@ fn addReactiveUi(
             .link_libc = true,
         }),
     });
-    test_fixture_lib.use_llvm = llvm;
     test_fixture_lib.root_module.strip = strip;
 
     const swift_tests_bin = addSwiftBinary(
@@ -431,4 +467,3 @@ fn addSwiftBinary(
     swiftc.addArg("-o");
     return swiftc.addOutputFileArg(output_name);
 }
-

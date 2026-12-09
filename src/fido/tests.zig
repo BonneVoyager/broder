@@ -19,7 +19,7 @@ fn scalar(n: u8) [32]u8 {
     key[31] = n;
     return key;
 }
-test "FIDO QR, BLE advertisements and Noise match independent Python vectors" {
+test "FIDO QR, BLE advertisements and Noise match independently generated vectors" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

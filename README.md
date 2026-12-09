@@ -6,9 +6,9 @@ Objective-C bridges handle blocks and native event ownership. The build does
 not use Swift, SwiftUI, a shell bundling script, or image conversion tools.
 
 Requires **macOS 27 or newer**, Apple's developer tools with the macOS 27 SDK,
-and **Zig 0.17.0**. Python 3 and Node.js 22 or newer are used by development
-tests; the application has no JavaScript package-manager dependency. This toolchain
-names optimization modes `debug`, `safe`, `fast`, and `small`.
+and **Zig 0.17.0**. The tests need nothing else, and the application has no
+JavaScript package-manager dependency. This toolchain names optimization modes
+`debug`, `safe`, `fast`, and `small`.
 
 ## Build and install
 
@@ -502,16 +502,14 @@ zig build test -Dsnapshot=/tmp/broder.png --summary all
 zig build test-ui                      # frontend behavior with mocked native replies
 zig build test-services -Doptimize=debug
 zig build test-internal -Doptimize=debug
-zig build test-extensions               # package, production runtime and exploratory checks
+zig build test-extensions               # extension package and production runtime checks
 zig build test-agent -Doptimize=debug   # agent server, HTTP bridge and chat tab
 zig build test -Doptimize=debug -Dtest-filter=FIDO --summary all
 zig build test -Doptimize=fast -Dstrip=true --summary all
-zig build test -Dpalette-benchmark=true -Doptimize=fast -Dstrip=true
 ```
 
-See [TESTING.md](TESTING.md) for coverage, limitations, and the explicit visible
-mode. Benchmark output identifies hidden versus visible presentation; view
-update timings are not input-to-screen latency.
+See [TESTING.md](TESTING.md) for what runs, the test fixture, limitations and
+the explicit visible mode.
 
 FIDO tests use the preserved independently generated protocol vectors, malformed
 and tampered messages, a local WebSocket fixture, and hidden native WebKit views.

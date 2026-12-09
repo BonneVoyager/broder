@@ -1,22 +1,16 @@
-// Agent server and chat-page tests. The production modules run under Node:
-// the server against test/fixtures/fake-codex-app-server.py through the same
+// Agent server and chat-page tests. The production modules run in the test
+// page: the server against test/fixture.zig's fake Codex, through the same
 // serialized messages the native bridge exchanges with the realm.
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { createBridge } from './bridge.mjs';
-import { document, html } from './dom.mjs';
-import { createRpc } from '../../resources/agent/server/jsonrpc.js';
-import { createApi, events } from '../../resources/agent/ui/api.js';
-import { renderMarkdown } from '../../resources/agent/ui/markdown.js';
+import { test, assert } from '/test/harness.js';
+import { createBridge } from './bridge.js';
+import { createRpc } from '/resources/agent/server/jsonrpc.js';
+import { createApi, events } from '/resources/agent/ui/api.js';
+import { renderMarkdown } from '/resources/agent/ui/markdown.js';
 
-const fake = fileURLToPath(new URL('../fixtures/fake-codex-app-server.py', import.meta.url));
+const randomUUID = () => crypto.randomUUID();
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
-function fixture(t, executables = { codex: [fake] }, options = {}) {
-  const bridge = createBridge({ executables, ...options });
+function fixture(t, harnesses = ['codex'], options = {}) {
+  const bridge = createBridge({ harnesses, ...options });
   t.after(() => bridge.stop());
   return bridge;
 }
@@ -45,6 +39,21 @@ function transcript(all) {
     else if (event.type === 'state') active = event.active;
   }
   return { items, active };
+}
+/** Saves a thread in `workspace`, as another Codex client would have. */
+async function seed(workspace, thread) {
+  const response = await fetch(`/codex/thread?workspace=${workspace}&id=${thread.id}`, { method: 'PUT', body: JSON.stringify(thread) });
+  assert.equal(response.status, 204);
+}
+// Markup as the expected strings below write it: every `"` escaped, in text too.
+const escape = text => text.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+function html(nodes) {
+  return nodes.map(node => {
+    if (node.nodeType === Node.TEXT_NODE) return escape(node.data);
+    const tag = node.tagName.toLowerCase();
+    const attributes = [...node.attributes].map(({ name, value }) => ` ${name}="${escape(value)}"`).join('');
+    return ['br', 'hr', 'img'].includes(tag) ? `<${tag}${attributes}>` : `<${tag}${attributes}>${html([...node.childNodes])}</${tag}>`;
+  }).join('');
 }
 const render = (source, options) => html(renderMarkdown(source, { document, ...options }));
 
@@ -248,8 +257,7 @@ test('a chat is its saved thread: it reopens after a restart and continues', asy
 
   // Only conversations Broder started open here, not the user's other Codex threads.
   const foreign = randomUUID();
-  mkdirSync(join(second.workspace, 'fake-codex-threads'), { recursive: true });
-  writeFileSync(join(second.workspace, 'fake-codex-threads', `${foreign}.json`), JSON.stringify({ id: foreign, originator: 'codex_cli_rs', turns: [] }));
+  await seed(second.workspace, { id: foreign, originator: 'codex_cli_rs', turns: [] });
   assert.equal((await second.request('GET', `/api/chats/${foreign}/stream`).head).status, 404);
   assert.equal((await second.request('POST', `/api/chats/${foreign}/messages`, { text: 'let me in' }).head).status, 404);
   assert.equal(second.sent('thread/resume').length, 1);
@@ -418,7 +426,7 @@ test('failed turns and a crashed harness become error items, and the next messag
 });
 
 test('a missing harness reports why instead of hanging', async t => {
-  const bridge = fixture(t, {});
+  const bridge = fixture(t, []);
   const id = randomUUID();
   bridge.open(id, 'anyone there');
   const { items, active } = transcript(await collect(bridge.request('GET', `/api/chats/${id}/stream`)));

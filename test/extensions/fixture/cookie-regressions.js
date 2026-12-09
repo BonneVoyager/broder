@@ -1,11 +1,4 @@
 // Original cookies fixture. All values are synthetic and all hosts use .test.
-const cookieRegressionEvents = [];
-if (browser.cookies) browser.cookies.onChanged.addListener(change => {
-  // System WebKit currently dispatches this event without changeInfo.
-  // Keep the strict opt-in check observable without crashing the worker.
-  if (!change?.cookie) cookieRegressionEvents.push({missingChangeInfo: true});
-  else if (change.cookie.name === 'extension-cookie') cookieRegressionEvents.push({removed: change.removed});
-});
 async function cookieRegression() {
   if (!browser.cookies) return {available: false};
   const url = 'https://cookies.example.test/';

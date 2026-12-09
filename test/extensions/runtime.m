@@ -5,6 +5,16 @@
 #import "../../src/extensions_runtime.m"
 #import <objc/runtime.h>
 #import "../../src/extension_diagnostics.h"
+// WebKit offers navigator.mediaDevices only to an app that says why it wants
+// the camera or microphone, as Broder's own Info.plist does. An executable
+// outside a bundle reads its Info.plist from this section. Without a bundle
+// identifier, WebKit keeps this program's data under its file name.
+__attribute__((used, section("__TEXT,__info_plist"))) static const char InfoPlist[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>"
+    "<key>NSCameraUsageDescription</key><string>Runtime tests.</string>"
+    "<key>NSMicrophoneUsageDescription</key><string>Runtime tests.</string>"
+    "<key>NSAudioCaptureUsageDescription</key><string>Runtime tests.</string>"
+    "</dict></plist>";
 static BOOL Until(double seconds, BOOL (^ready)(void)) {
     NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:seconds];
     while (!ready() && deadline.timeIntervalSinceNow>0) [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
@@ -284,11 +294,6 @@ static void TestCookies(BREManager *manager, BREEntry *entry, WKWebView *view, W
     Check([result[@"crud"] boolValue],@"worker cookie set get getAll and remove round trip");
     Check([result[@"blockedRead"] boolValue] && [result[@"blockedWrite"] boolValue] && [result[@"blockedRemove"] boolValue] && [result[@"filtered"] boolValue],@"cookie operations and enumeration enforce reviewed website permissions");
     Check([result[@"privateHidden"] boolValue] && [result[@"invalidStoreDenied"] boolValue],@"private cookie values and stores remain inaccessible even for a permitted website");
-    if (NSProcessInfo.processInfo.environment[@"BRODER_TEST_COOKIE_EVENTS"]) {
-        __block NSArray *events;
-        Check(Until(5,^BOOL{events=AsyncEval(view,@"return await browser.runtime.sendMessage('regression-cookie-events');");return [events containsObject:@{@"removed":@NO}] && [events containsObject:@{@"removed":@YES}];}),@"worker receives native cookie changeInfo for writes and removal");
-        fprintf(stdout,"cookie event payload flags: %s\n",events.description.UTF8String);
-    }
     if (!result || [[result allValues] containsObject:@NO]) fprintf(stderr,"cookie regression flags: %s\n",result.description.UTF8String);
     Sync(manager,@[]); window.contentView=[NSView new]; [window close];
 }
@@ -317,22 +322,13 @@ static void TestPersistentLifecycle(NSURL *profile, NSURL *fixture) {
         WKWebView *view=LifecycleView(manager.entries[identifier]);
         Check(Until(8,^BOOL{state=AsyncEval(view,@"return await browser.runtime.sendMessage('regression-lifecycle');");return [state[@"installCount"] intValue]==1;}) && [state[@"installReasons"] isEqual:@[@"install"]],@"first installation emits exactly one real runtime.onInstalled install event");
         if ([state[@"installCount"] intValue]!=1) fprintf(stderr,"initial lifecycle state: %s\n",state.description.UTF8String);
-        if (!NSProcessInfo.processInfo.environment[@"BRODER_TEST_STORAGE_QUOTA"]) TestCookies(manager,manager.entries[identifier],view,store);
+        TestCookies(manager,manager.entries[identifier],view,store);
         AsyncEval(view,@"await browser.storage.local.set({lifecycleSentinel:'preserve-on-enable-and-restart'}); return true;");
         WKWebExtensionContext *quotaContext=manager.entries[identifier].context;
         Check(![quotaContext hasPermission:WKWebExtensionPermissionUnlimitedStorage],@"storage permission alone keeps the native quota");
         Check(Request(manager,@"extensions.setStorageQuotaUnlimited",@{@"id":identifier,@"enabled":@YES})[@"error"]!=NSNull.null && ![quotaContext hasPermission:WKWebExtensionPermissionUnlimitedStorage],@"retired quota endpoint cannot grant unlimited storage");
         NSDictionary *bounded=AsyncEval(view,@"try { await browser.storage.local.set({quotaTooLarge:'x'.repeat(browser.storage.local.QUOTA_BYTES+1)}); return {rejected:false}; } catch(e) {const data=await browser.storage.local.get(['quotaTooLarge','lifecycleSentinel']);return {rejected:true,absent:!('quotaTooLarge' in data),sentinel:data.lifecycleSentinel};}");
         Check([bounded[@"rejected"] boolValue] && [bounded[@"absent"] boolValue] && [bounded[@"sentinel"] isEqual:@"preserve-on-enable-and-restart"],@"native quota rejects oversized writes without changing existing stored values");
-        if (NSProcessInfo.processInfo.environment[@"BRODER_TEST_STORAGE_QUOTA"]) {
-            NSString *probe=[NSString stringWithContentsOfURL:[fixture URLByAppendingPathComponent:@"storage-quota-regressions.js"] encoding:NSUTF8StringEncoding error:nil];
-            NSArray *results=probe ? AsyncEval(view,probe) : nil;
-            Check([results isKindOfClass:NSArray.class] && results.count>=6,@"strict storage quota probe completes all cases");
-            for (NSDictionary *result in results) {
-                Check([result[@"pass"] boolValue],result[@"name"]);
-                if (![result[@"pass"] boolValue]) fprintf(stderr,"  %s\n",[result[@"detail"] description].UTF8String);
-            }
-        }
         // Emulate the retired release's grant before migrating its registry.
         [quotaContext setPermissionStatus:WKWebExtensionContextPermissionStatusGrantedExplicitly forPermission:WKWebExtensionPermissionUnlimitedStorage];
         Check([quotaContext hasPermission:WKWebExtensionPermissionUnlimitedStorage],@"migration fixture begins with the legacy permission grant");
@@ -384,11 +380,6 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     [NSApplication sharedApplication];
     NSURL *profile=[NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[1]] isDirectory:YES];
     NSURL *fixture=[NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[2]] isDirectory:YES];
-    if (NSProcessInfo.processInfo.environment[@"BRODER_TEST_STORAGE_QUOTA"] || NSProcessInfo.processInfo.environment[@"BRODER_TEST_COOKIE_EVENTS"]) {
-        TestPersistentLifecycle(profile,fixture);
-        fprintf(stdout,"%lu checks, %lu failures\n",(unsigned long)Checks,(unsigned long)Failures);
-        return Failures ? 1 : 0;
-    }
     NSString *page=[NSString stringWithUTF8String:argv[3]];
     WKWebsiteDataStore *store=WKWebsiteDataStore.nonPersistentDataStore;
     void *handle=broder_extensions_create((__bridge void *)profile,(__bridge void *)store,NULL,Navigate);

@@ -155,11 +155,6 @@ test "AppKit window palette and live WebKit tab identity" {
     defer finishTestApplication();
     const w = try makeWindow(null, null);
     try std.testing.expect(broder_test_desktop_isolated());
-    if (getenv("BRODER_PALETTE_BENCHMARK") != null) {
-        try benchmarkPalette(w);
-        try std.testing.expect(broder_test_desktop_isolated());
-        return;
-    }
     try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
     try std.testing.expect(w.input != null);
     try std.testing.expectEqual(native_ui.bounds(w.root), native_ui.bounds(w.backdrop));
@@ -424,7 +419,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try testTabOpening();
     try testTabLoading();
     try testTabInsertion();
-    try testTabDragArtifacts();
+    try testTabDragAppearances();
     try testWebFileDrops();
     try testWebFilePanels();
     try testPopupClosure();
@@ -435,7 +430,6 @@ test "AppKit window palette and live WebKit tab identity" {
     try testDownloadInitiation();
     try testDownloadProgressEvents();
     try testPrivateWindows(w);
-    try testTabSelectionPreviews();
     try std.testing.expect(broder_test_desktop_isolated());
 }
 
@@ -1058,67 +1052,6 @@ fn testTabLoading() !void {
         try tabGoldenView(ui.native.id(cell.root), appearance_name, "favicon-loading-filled");
         cell.setLoading(false);
         cell.setStyle(.classic);
-    }
-}
-
-fn testTabSelectionPreviews() !void {
-    const directory = getenv("BRODER_SELECTION_SNAPSHOTS") orelse return;
-    const w = try makeWindowWithInitial(null, null, false);
-    defer send(w.native, "performClose:", void, .{@as(Id, null)});
-    for ([_][]const u8{ "ChatGPT", "OpenAI Help Center" }) |title| {
-        const id = try w.store.add(.web, null, false);
-        try w.store.db.execute("UPDATE tabs SET title=? WHERE id=?", &.{ .{ .text = title }, value(id) });
-    }
-    try w.sync();
-    // Assign addresses after construction so the preview never fetches remote pages.
-    for (w.tabs.items, [_][]const u8{ "https://chatgpt.com", "https://help.openai.com/en" }) |tab, url| {
-        o.release(tab.url);
-        tab.url = o.retain(str(url));
-    }
-    send(w.native, "setContentSize:", void, .{o.Size{ .width = 700, .height = 480 }});
-    const caption_box = native_ui.view("BroderView", o.rect(0, 41, 700, 71));
-    native_ui.add(w.root, caption_box);
-    o.release(caption_box);
-    const caption = ui.label(v(caption_box), .{ .frame = o.rect(20, 10, 660, 22), .font_size = 14, .weight = .medium });
-    const detail = ui.label(v(caption_box), .{ .frame = o.rect(20, 36, 660, 20), .font_size = 12, .color = .secondary });
-    const old_appearance = o.retain(send(app.application, "appearance", Id, .{}));
-    const old_current = o.retain(send(o.cls("NSAppearance"), "currentAppearance", Id, .{}));
-    defer {
-        send(app.application, "setAppearance:", void, .{old_appearance});
-        send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{old_current});
-        o.release(old_current);
-        o.release(old_appearance);
-    }
-    const Variant = struct { style: tab_cell.SelectionStyle, caption: []const u8, description: []const u8 };
-    const variants = [_]Variant{
-        .{ .style = .classic, .caption = "Glass · brighter selection", .description = "A frosted selected tab; the others are bare favicon and title." },
-        .{ .style = .soft, .caption = "Soft gray · Dia-inspired", .description = "A muted gray pill, dark text, and quieter inactive tabs." },
-        .{ .style = .contrast, .caption = "1 · Bright surface", .description = "A bright selected tab with dark text; inactive tabs recede." },
-        .{ .style = .filled, .caption = "2 · Blue fill", .description = "A solid blue selected tab with white text." },
-        .{ .style = .underline, .caption = "3 · Blue underline", .description = "A blue bottom edge identifies the selected tab." },
-        .{ .style = .outline, .caption = "4 · Blue outline", .description = "A two-point blue border frames the selected tab." },
-    };
-    for ([_][]const u8{ "dark", "light" }) |appearance_name| {
-        const appearance = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str(if (std.mem.eql(u8, appearance_name, "dark")) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua")});
-        send(app.application, "setAppearance:", void, .{appearance});
-        send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{appearance});
-        native_ui.background(caption_box, native_ui.color("windowBackgroundColor"), 0);
-        for (variants) |variant| {
-            for (w.tabs.items) |tab| tab.cell.?.setStyle(variant.style);
-            caption.setText(variant.caption);
-            detail.setText(variant.description);
-            // Capture either tab selected and exercise native selection/address hit testing.
-            for ([_]usize{ 1, 0 }) |selected_index| {
-                try w.store.select(w.tabs.items[selected_index].id);
-                try w.sync();
-                try expectFittingTabs(w);
-                const selected_cell = w.tabs.items[selected_index].cell.?;
-                try std.testing.expectEqual(variant.style == .underline, !send(selected_cell.indicator, "isHidden", bool, .{}));
-                var filename: [4096]u8 = undefined;
-                const path = try std.fmt.bufPrint(&filename, "{s}/{s}-{s}-{s}.png", .{ std.mem.span(directory), appearance_name, @tagName(variant.style), if (selected_index == 1) "right" else "left" });
-                try snapshotRegion(w.root, o.rect(0, 0, 700, 112), path);
-            }
-        }
     }
 }
 
@@ -3685,77 +3618,6 @@ fn pump() void {
     _ = send(runloop, "runMode:beforeDate:", bool, .{ str("kCFRunLoopDefaultMode"), until });
 }
 
-extern "c" fn broder_test_clock() f64;
-fn benchmarkPalette(w: *Window) !void {
-    std.debug.print("PALETTE_MODE hidden={any} render=update_and_displayIfNeeded\n", .{hiddenTests()});
-    const db = w.store.db;
-    const queries = [_][]const u8{ "", "e", "ex", "exa", "example", "example 9", "zz-no-such-page-zz", "example 9", "example", "exa", "ex", "" };
-    for ([_]usize{ 1000, 10000, 100000 }) |count| {
-        try db.exec("DELETE FROM visits");
-        var buffer: [1024]u8 = undefined;
-        const insert = try std.fmt.bufPrint(&buffer, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < {d}) INSERT INTO visits(url,title,visited_at) SELECT 'https://example.test/page/' || i,'Example page ' || i,i FROM n", .{count});
-        try db.execute(insert, &.{});
-        try db.exec("VACUUM");
-        const bytes = try db.scalar("PRAGMA page_count", &.{}) * try db.scalar("PRAGMA page_size", &.{});
-        std.debug.print("PALETTE_STORAGE visits={d} database_bytes={d}\n", .{ count, bytes });
-        var query_ms: [24]f64 = undefined;
-        var render_ms: [24]f64 = undefined;
-        var total_ms: [24]f64 = undefined;
-        // One complete warmup, then two measured typing/backspace sequences.
-        for (0..3) |pass| for (queries, 0..) |query, i| {
-            const pool = o.pool();
-            ui.native.textField(w.input).setText(query);
-            const began = broder_test_clock();
-            try w.filterResults();
-            const searched = broder_test_clock();
-            w.renderResults();
-            send(w.native, "displayIfNeeded", void, .{});
-            const finished = broder_test_clock();
-            if (pass == 2) std.debug.print("PALETTE_QUERY query={s} query_ms={d:.3} render_ms={d:.3}\n", .{ query, (searched - began) * 1000, (finished - searched) * 1000 });
-            if (pass > 0) {
-                const index = (pass - 1) * queries.len + i;
-                query_ms[index] = (searched - began) * 1000;
-                render_ms[index] = (finished - searched) * 1000;
-                total_ms[index] = (finished - began) * 1000;
-            }
-            o.release(pool);
-        };
-        inline for (.{ .{ "query", &query_ms }, .{ "render", &render_ms }, .{ "total", &total_ms } }) |entry| {
-            std.mem.sort(f64, entry[1], {}, struct {
-                fn less(_: void, x: f64, y: f64) bool {
-                    return x < y;
-                }
-            }.less);
-            std.debug.print("PALETTE_BENCH visits={d} stage={s} median_ms={d:.3} p95_ms={d:.3} max_ms={d:.3} samples=24\n", .{ count, entry[0], (entry[1][11] + entry[1][12]) / 2, entry[1][22], entry[1][23] });
-        }
-    }
-    try benchmarkScans(w);
-}
-fn benchmarkScans(w: *Window) !void {
-    const queries = [_][]const u8{ "absentneedle", "example", "cafe", "é", "ＴＹＰＥ" };
-    for ([_]bool{ false, true }) |unicode| {
-        if (unicode) try w.store.db.exec("UPDATE visits SET title='Café Ｔｙｐｅ—safe page '||id");
-        for (queries) |query| {
-            var samples: [5]f64 = undefined;
-            for (0..6) |pass| {
-                const pool = o.pool();
-                ui.native.textField(w.input).setText(query);
-                const began = broder_test_clock();
-                try w.filterResults();
-                const finished = broder_test_clock();
-                if (pass > 0) samples[pass - 1] = (finished - began) * 1000;
-                o.release(pool);
-            }
-            std.mem.sort(f64, &samples, {}, struct {
-                fn less(_: void, x: f64, y: f64) bool {
-                    return x < y;
-                }
-            }.less);
-            std.debug.print("PALETTE_SCAN visits=100000 unicode={any} query={s} median_ms={d:.3} max_ms={d:.3} samples=5\n", .{ unicode, query, samples[2], samples[4] });
-        }
-    }
-}
-
 extern "c" fn broder_test_cookie_set(Id, [*:0]const u8) bool;
 extern "c" fn broder_test_cookie_has(Id, [*:0]const u8) c_int;
 extern "c" fn broder_test_private_download() Id;
@@ -4177,15 +4039,8 @@ extern "c" fn broder_test_tab_drag_end(Id, bool) void;
 extern "c" fn broder_test_tab_drag_release(Id, f64, f64, bool) void;
 extern "c" fn broder_test_tab_preview_contents(Id) bool;
 extern "c" fn broder_test_tab_drag_move(Id, Id, f64, f64) void;
-const DragArtifactWindow = extern struct { native: Id, hidden: bool, closed: bool, tabs: Id };
-extern "c" fn broder_test_drag_artifacts_begin() bool;
-extern "c" fn broder_test_drag_artifacts_finish(bool) void;
-extern "c" fn broder_test_drag_artifact([*:0]const u8, [*:0]const u8, [*:0]const u8, Id, [*]const DragArtifactWindow, usize) bool;
 
-fn testTabDragArtifacts() !void {
-    try std.testing.expect(broder_test_drag_artifacts_begin());
-    var passed = false;
-    defer broder_test_drag_artifacts_finish(passed);
+fn testTabDragAppearances() !void {
     const old_appearance = o.retain(send(app.application, "appearance", Id, .{}));
     const old_current = o.retain(send(o.cls("NSAppearance"), "currentAppearance", Id, .{}));
     defer {
@@ -4200,7 +4055,6 @@ fn testTabDragArtifacts() !void {
     send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{appearance});
     try testTabDragging();
     try testMultiWindowTabDragging();
-    passed = true;
 }
 
 fn testTabGhostAppearance() !void {
@@ -4224,7 +4078,6 @@ fn testTabGhostAppearance() !void {
         cell.update(0, "Glass tab drag", true, favicon, "globe");
         try std.testing.expect(broder_test_tab_drag_start(button));
         defer broder_test_tab_drag_end(button, false);
-        try dragSnapshot("glass-ghost", name, "Actual tab ghost: transparent corners, translucent capsule, opaque favicon and title.", button, &.{w});
         if (cell.glass != null) try std.testing.expect(broder_test_tab_ghost_pixels(button));
         // Render the production ghost panel itself, including its clear
         // background, without ever ordering it onto the desktop.
@@ -4236,27 +4089,6 @@ fn testTabGhostAppearance() !void {
         send(overlay, "setAppearance:", void, .{appearance});
         try tabGoldenView(send(overlay, "contentView", Id, .{}), name, "tab-drag-ghost");
     }
-}
-
-fn dragSnapshot(scenario: [:0]const u8, stage: [:0]const u8, description: [:0]const u8, source: Id, fixtures: []const *Window) !void {
-    if (getenv("BRODER_DRAG_SNAPSHOTS") == null) return;
-    var entries: [8]DragArtifactWindow = undefined;
-    std.debug.assert(fixtures.len <= entries.len);
-    for (fixtures, 0..) |w, i| {
-        var buffer: [8192]u8 = undefined;
-        var used: usize = 0;
-        for (w.tabs.items, 0..) |tab, index| {
-            const cell = tab.cell orelse continue;
-            const line = try std.fmt.bufPrint(buffer[used..], "[{d}] {s}{s}: x={d:.1}, preview_index={?}, hidden={any}\n", .{
-                index,                      o.text(tab.title), if (tab == w.selected()) " (selected)" else "",
-                cell.root.frame().origin.x, cell.drag_index,   send(ui.native.id(cell.root), "isHidden", bool, .{}),
-            });
-            used += line.len;
-        }
-        entries[i] = .{ .native = w.native, .hidden = w.tab_drag_window_hidden, .closed = w.closed, .tabs = str(buffer[0..used]) };
-    }
-    try std.testing.expect(broder_test_drag_artifact(scenario.ptr, stage.ptr, description.ptr, source, entries[0..fixtures.len].ptr, fixtures.len));
-    try std.testing.expect(broder_test_desktop_isolated());
 }
 
 fn dragFixtureWindow(w: *Window, x: f64, y: f64) void {
@@ -4275,7 +4107,6 @@ fn testTabDragging() !void {
     dragFixtureWindow(w, 100, 300);
     // Later click regressions need the reordered tab to remain in the viewport.
     send(w.native, "setFrame:display:", void, .{ o.rect(100, 300, 1180, 540), true });
-    errdefer dragSnapshot("reordering", "failure", "State at the failing assertion, before fixture teardown.", ui.native.id(w.selected().?.cell.?.button), &.{w}) catch {};
     const first = w.tabs.items[0];
     const second = w.tabs.items[1];
     const third = w.tabs.items[2];
@@ -4283,9 +4114,7 @@ fn testTabDragging() !void {
     const web = first.web;
     const cell = ui.native.id(first.cell.?.root);
     const indicator = send(w.strip_doc, "insertion", Id, .{});
-    try dragSnapshot("reordering", "before-drag", "Original order. The source is Workspace.", button, &.{w});
     try std.testing.expect(broder_test_tab_drag_start(button));
-    try dragSnapshot("reordering", "drag-start", "The source cell is hidden and its tab image becomes the ghost.", button, &.{w});
     try std.testing.expect(broder_test_tab_drag_fixed_size(button, false));
     try std.testing.expect(w.palette_embedded and w.input != null and w.selected() == first);
     try std.testing.expect(send(cell, "isHidden", bool, .{}));
@@ -4302,7 +4131,6 @@ fn testTabDragging() !void {
     defer broder_test_drag_dispose(boundary);
     broder_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(1) - 0.1, 20);
     _ = send(w.strip_doc, "draggingUpdated:", usize, .{boundary});
-    try dragSnapshot("reordering", "before-right-boundary", "Just before the next tab's bounds: no reorder.", button, &.{w});
     try std.testing.expectEqual(@as(?usize, 0), first.cell.?.drag_index);
     broder_test_drag_location(boundary, w.strip_doc, w.tabLayout().x(1), 20);
     broder_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(1), 20);
@@ -4311,18 +4139,15 @@ fn testTabDragging() !void {
         try std.testing.expectEqual(@as(?usize, 1), first.cell.?.drag_index);
         try std.testing.expectEqual(w.tabLayout().x(0), second.cell.?.root.frame().origin.x);
     }
-    try dragSnapshot("reordering", "at-right-boundary", "At the leading edge: Documentation moves left, without a blue insertion marker.", button, &.{w});
     // Horizontal tabs touch, so just before that edge is the left tab again.
     broder_test_drag_location(boundary, w.strip_doc, w.tabLayout().x(1) - 0.1, 20);
     broder_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(1) - 0.1, 20);
     _ = send(w.strip_doc, "draggingUpdated:", usize, .{boundary});
-    try dragSnapshot("reordering", "back-before-boundary", "Back before Documentation's leading edge: Workspace returns to its original slot.", button, &.{w});
     try std.testing.expectEqual(@as(?usize, 0), first.cell.?.drag_index);
     const moving = broder_test_drag_create(w.strip_doc, button, null, w.tabLayout().x(2));
     defer broder_test_drag_dispose(moving);
     broder_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(2), 20);
     try std.testing.expectEqual(@as(usize, 16), send(w.strip_doc, "draggingEntered:", usize, .{moving}));
-    try dragSnapshot("reordering", "jump-two-slots", "Both neighbors move left; saved order remains unchanged until drop.", button, &.{w});
     try std.testing.expectEqual(@as(usize, 3), w.tab_drop_slot);
     try std.testing.expect(send(indicator, "isHidden", bool, .{}));
     try std.testing.expectEqual(w.tabLayout().x(0), second.cell.?.root.frame().origin.x);
@@ -4336,13 +4161,11 @@ fn testTabDragging() !void {
     try std.testing.expect(send(w.strip_doc, "prepareForDragOperation:", bool, .{moving}));
     try std.testing.expect(!send(moving, "animatesToDestination", bool, .{}));
     try std.testing.expect(send(w.strip_doc, "performDragOperation:", bool, .{moving}));
-    try dragSnapshot("reordering", "drop-before-handoff", "Order is committed while the real source cell remains hidden.", button, &.{w});
     try std.testing.expect(w.tabs.items[0] == second and w.tabs.items[1] == third and w.tabs.items[2] == first);
     try std.testing.expect(w.selected() == first and first.web == web and ui.native.id(first.cell.?.button) == button);
     try std.testing.expect(!w.tab_drag_active and send(indicator, "isHidden", bool, .{}));
     try std.testing.expect(send(cell, "isHidden", bool, .{}));
     broder_test_tab_drag_end(button, true);
-    try dragSnapshot("reordering", "drag-end", "The real cell is visible at its new position and the ghost is gone.", button, &.{w});
     try std.testing.expect(!send(cell, "isHidden", bool, .{}));
     // Cancelling and incompatible-window drops cannot change either order.
     try std.testing.expect(broder_test_tab_drag_start(button));
@@ -4350,13 +4173,11 @@ fn testTabDragging() !void {
     defer broder_test_drag_dispose(cancelled);
     broder_test_tab_drag_move(button, w.strip_doc, 30, 20);
     _ = send(w.strip_doc, "draggingEntered:", usize, .{cancelled});
-    try dragSnapshot("cancellation", "active-reorder", "A second drag previews Workspace at the left edge.", button, &.{w});
     try std.testing.expectEqual(w.tabLayout().x(0), first.cell.?.root.frame().origin.x);
     try std.testing.expectEqual(w.tabLayout().x(1), second.cell.?.root.frame().origin.x);
     try std.testing.expectEqual(w.tabLayout().x(2), third.cell.?.root.frame().origin.x);
     send(w.strip_doc, "draggingExited:", void, .{cancelled});
     broder_test_tab_drag_move(button, w.root, 400, 200);
-    try dragSnapshot("cancellation", "outside-strip", "Leaving the strip restores neighbors while keeping the source cell hidden.", button, &.{w});
     try std.testing.expect(w.tabs.items[2] == first and !w.tab_drag_active);
     try std.testing.expectEqual(w.tabLayout().x(0), second.cell.?.root.frame().origin.x);
     try std.testing.expectEqual(w.tabLayout().x(1), third.cell.?.root.frame().origin.x);
@@ -4378,17 +4199,14 @@ fn testTabDragging() !void {
         try std.testing.expect(w.tabs.items[2] == first and send(cell, "isHidden", bool, .{}));
     }
     broder_test_tab_drag_end(button, false);
-    try dragSnapshot("cancellation", "cancelled", "Cancellation restores the committed order and reveals the source cell.", button, &.{w});
     try std.testing.expect(!send(cell, "isHidden", bool, .{}));
     // Escape can end the source while the destination still has a live preview.
     // Restore its final frame while hidden, before handing back the real cell.
     try std.testing.expect(broder_test_tab_drag_start(button));
     broder_test_tab_drag_move(button, w.strip_doc, 30, 20);
     _ = send(w.strip_doc, "draggingEntered:", usize, .{cancelled});
-    try dragSnapshot("cancellation", "cancel-with-active-preview", "Cancellation can begin with a destination preview still active.", button, &.{w});
     try std.testing.expectEqual(w.tabLayout().x(0), first.cell.?.root.frame().origin.x);
     broder_test_tab_drag_end(button, false);
-    try dragSnapshot("cancellation", "active-preview-restored", "The preview is cleared before the real cell is revealed.", button, &.{w});
     try std.testing.expect(!w.tab_drag_active and !send(cell, "isHidden", bool, .{}));
     try std.testing.expect(w.tabs.items[2] == first and first.cell.?.drag_index == null);
     try std.testing.expectEqual(w.tabLayout().x(2), first.cell.?.root.frame().origin.x);
@@ -4551,7 +4369,6 @@ fn testMultiWindowTabDragging() !void {
     _ = try source.store.add(.web, null, false);
     try source.sync();
     dragFixtureWindow(source, 100, 300);
-    errdefer dragSnapshot("cross-window", "failure-source", "Source state at the failing assertion, before teardown.", null, &.{source}) catch {};
     const page = source.selected().?;
     try testDragFixturePage(source);
     const web = page.web;
@@ -4570,40 +4387,31 @@ fn testMultiWindowTabDragging() !void {
     for (0..2) |_| _ = try destination.store.add(.web, null, false);
     try destination.sync();
     dragFixtureWindow(destination, 1100, 200);
-    errdefer dragSnapshot("cross-window", "failure", "Both windows at the failing assertion, before teardown.", button, &.{ source, destination }) catch {};
     const before = destination.tabs.items[0];
     const after = destination.tabs.items[1];
-    try dragSnapshot("cross-window", "before-drag", "Two compatible windows; the blue page will move into the right window.", button, &.{ source, destination });
     try std.testing.expect(broder_test_tab_drag_start(button));
-    try dragSnapshot("cross-window", "drag-start", "The web tab starts with a normal tab-shaped ghost.", button, &.{ source, destination });
     try std.testing.expect(broder_test_tab_drag_fixed_size(button, true));
     broder_test_tab_drag_move(button, source.root, 450, 220);
-    try dragSnapshot("cross-window", "outside-source-strip", "Over page content, the ghost changes to the same titleless WebKit preview used on hover.", button, &.{ source, destination });
     const drop = broder_test_drag_create(destination.strip_doc, button, null, destination.tabLayout().x(1));
     defer broder_test_drag_dispose(drop);
     broder_test_tab_drag_move(button, destination.strip_doc, destination.tabLayout().x(1), 20);
     try std.testing.expectEqual(@as(usize, 16), send(destination.strip_doc, "draggingEntered:", usize, .{drop}));
-    try dragSnapshot("cross-window", "destination-enter", "Entering the other tab strip restores the tab image and opens an insertion gap.", button, &.{ source, destination });
     try std.testing.expect(destination.tab_drag_external);
     try std.testing.expectEqual(destination.tabLayout().x(2), after.cell.?.root.frame().origin.x);
     try std.testing.expectEqual(@as(usize, 2), destination.tabs.items.len);
     try std.testing.expect(!send(button, "dragShowingContents", bool, .{}));
     send(destination.strip_doc, "draggingExited:", void, .{drop});
     broder_test_tab_drag_move(button, destination.root, 450, 220);
-    try dragSnapshot("cross-window", "destination-exit", "Leaving the destination removes its gap and restores the contents preview.", button, &.{ source, destination });
     try std.testing.expect(send(button, "dragShowingContents", bool, .{}));
     try std.testing.expectEqual(destination.tabLayout().x(1), after.cell.?.root.frame().origin.x);
     broder_test_tab_drag_move(button, destination.strip_doc, destination.tabLayout().x(1), 20);
     _ = send(destination.strip_doc, "draggingEntered:", usize, .{drop});
-    try dragSnapshot("cross-window", "destination-reenter", "Re-entry recreates the same tab image and target gap.", button, &.{ source, destination });
     try std.testing.expect(send(destination.strip_doc, "performDragOperation:", bool, .{drop}));
-    try dragSnapshot("cross-window", "drop-before-handoff", "The live page has moved; its destination cell stays hidden until the ghost handoff.", button, &.{ source, destination });
     try std.testing.expectEqual(@as(usize, 1), source.tabs.items.len);
     try std.testing.expect(destination.tabs.items[0] == before and destination.tabs.items[1] == page and destination.tabs.items[2] == after);
     try std.testing.expect(destination.selected() == page and page.web == web);
     try std.testing.expect(send(ui.native.id(page.cell.?.root), "isHidden", bool, .{}));
     broder_test_tab_drag_end(button, true);
-    try dragSnapshot("cross-window", "drag-end", "The page and its real tab now belong to the destination window; the ghost is gone.", button, &.{ source, destination });
     try std.testing.expect(!send(ui.native.id(page.cell.?.root), "isHidden", bool, .{}));
     const state = try testJavaScript(web, "window.dragSentinel");
     defer o.release(state);
@@ -4620,28 +4428,16 @@ fn testMultiWindowTabDragging() !void {
         dragFixtureWindow(native, 100, 300);
         if (native.web() != null) try testWaitScript(native.web(), "document.readyState === 'complete'");
         const native_button = ui.native.id(native.selected().?.cell.?.button);
-        const scenario: [:0]const u8 = switch (kind) {
-            .settings => "native-settings",
-            .history => "native-history",
-            .downloads => "native-downloads",
-            else => unreachable,
-        };
-        errdefer dragSnapshot(scenario, "failure", "Native-page state at the failing assertion.", native_button, &.{native}) catch {};
-        try dragSnapshot(scenario, "before-drag", "A built-in page uses native views.", native_button, &.{native});
         try std.testing.expect(broder_test_tab_drag_start(native_button));
-        try dragSnapshot(scenario, "drag-start", "The native page starts with a normal tab ghost.", native_button, &.{native});
         try std.testing.expect(broder_test_tab_drag_fixed_size(native_button, kind != .downloads));
         // The size helper visits outside coordinates; end that session before
         // checking an inside-to-outside sequence with a fresh visibility latch.
         broder_test_tab_drag_end(native_button, false);
         try std.testing.expect(broder_test_tab_drag_start(native_button));
         broder_test_tab_drag_move(native_button, native.root, 450, 220);
-        try dragSnapshot(scenario, "outside-strip", "The ghost stays tab-shaped over native page content.", native_button, &.{native});
         const native_frame = v(native.native).frame();
         broder_test_tab_drag_move(native_button, null, native_frame.origin.x - 80, native_frame.origin.y - 80);
-        try dragSnapshot(scenario, "outside-window", "The single-tab source hides; its ghost remains a normal tab image.", native_button, &.{native});
         broder_test_tab_drag_end(native_button, false);
-        try dragSnapshot(scenario, "cancelled", "Cancellation restores the native-page window and its tab.", native_button, &.{native});
         try std.testing.expect(!native.tab_drag_window_hidden);
     }
     // A one-tab source hides as the cursor exits; Escape restores it. Releasing
@@ -4654,45 +4450,35 @@ fn testMultiWindowTabDragging() !void {
     const single_tab = solo.selected().?;
     const single_web = single_tab.web;
     const single_button = ui.native.id(single_tab.cell.?.button);
-    errdefer dragSnapshot("single-tab", "failure", "Single-tab source state at the failing assertion.", single_button, &.{solo}) catch {};
     const frame = v(solo.native).frame();
     const x = frame.origin.x - 80;
     const y = frame.origin.y - 80;
-    try dragSnapshot("single-tab", "before-drag", "A one-tab window with a real web page.", single_button, &.{solo});
     try std.testing.expect(broder_test_tab_drag_start(single_button));
-    try dragSnapshot("single-tab", "drag-start", "The source window is still present at drag start.", single_button, &.{solo});
     broder_test_tab_drag_move(single_button, solo.root, 450, 220);
-    try dragSnapshot("single-tab", "outside-strip-inside-window", "Leaving the strip shows page contents while the source window stays present.", single_button, &.{solo});
     broder_test_tab_drag_move(single_button, null, x, y);
-    try dragSnapshot("single-tab", "source-hidden", "Leaving the window latches its hidden state; only the contents ghost remains in the scene.", single_button, &.{solo});
     try std.testing.expect(solo.tab_drag_window_hidden and !solo.closed);
     // Passing through either the old content area or its former tab strip must
     // not make the source reappear while the ghost is still being dragged.
     broder_test_tab_drag_move(single_button, null, frame.origin.x + frame.size.width / 2, frame.origin.y + frame.size.height / 2);
-    try dragSnapshot("single-tab", "back-through-old-content", "Returning to the former content area keeps the source window hidden.", single_button, &.{solo});
     try std.testing.expect(solo.tab_drag_window_hidden);
     broder_test_tab_drag_move(single_button, null, frame.origin.x + 200, frame.origin.y + frame.size.height - 20);
-    try dragSnapshot("single-tab", "back-through-old-strip", "Returning to the former tab strip also keeps the source hidden.", single_button, &.{solo});
     try std.testing.expect(solo.tab_drag_window_hidden);
     broder_test_tab_drag_move(single_button, null, x, y);
     try std.testing.expect(solo.tab_drag_window_hidden);
     try std.testing.expect(solo.selected() == single_tab);
     const window_count = app.windows.items.len;
     broder_test_tab_drag_release(single_button, x, y, true);
-    try dragSnapshot("single-tab", "escape-restored", "A simulated Escape cancellation restores the original window and removes the ghost.", single_button, &.{solo});
     try std.testing.expect(!solo.tab_drag_window_hidden and !solo.closed);
     try std.testing.expectEqual(window_count, app.windows.items.len);
     try std.testing.expect(broder_test_tab_drag_start(single_button));
     broder_test_tab_drag_move(single_button, null, frame.origin.x + 200, frame.origin.y + frame.size.height - 20);
     try std.testing.expect(!solo.tab_drag_window_hidden);
     broder_test_tab_drag_move(single_button, null, x, y);
-    try dragSnapshot("single-tab", "release-outside-before-drop", "A fresh drag hides the source again before release outside every strip.", single_button, &.{solo});
     try std.testing.expect(solo.tab_drag_window_hidden);
     broder_test_tab_drag_release(single_button, x, y, false);
     try std.testing.expect(solo.closed and solo.tabs.items.len == 0);
     const detached = app.windows.items[app.windows.items.len - 1];
     defer if (!detached.closed) send(detached.native, "performClose:", void, .{@as(Id, null)});
-    try dragSnapshot("single-tab", "new-window", "Release creates a new window at the drop location and closes the empty source.", null, &.{ solo, detached });
     try std.testing.expectEqual(window_count + 1, app.windows.items.len);
     try std.testing.expect(detached.selected() == single_tab and single_tab.web == single_web);
     try std.testing.expectEqual(@as(i64, 0), try detached.store.db.scalar("SELECT count(*) FROM windows WHERE id=?", &.{value(solo.store.window)}));
@@ -4716,16 +4502,13 @@ fn testMultiWindowTabDragging() !void {
     try std.testing.expect(!broder_tab_drag_accept(independent.strip_doc, private.strip_doc, private_tab.id));
     try std.testing.expect(broder_tab_drag_accept(related.strip_doc, private.strip_doc, private_tab.id));
     const private_button = ui.native.id(private_tab.cell.?.button);
-    try dragSnapshot("private-transfer", "before-drag", "Related private windows can share a live tab; incompatible storage groups are rejected.", private_button, &.{ private, related });
     try std.testing.expect(broder_test_tab_drag_start(private_button));
     const private_drop = broder_test_drag_create(related.strip_doc, private_button, null, 30);
     defer broder_test_drag_dispose(private_drop);
     broder_test_tab_drag_move(private_button, related.strip_doc, 30, 20);
     try std.testing.expectEqual(@as(usize, 16), send(related.strip_doc, "draggingEntered:", usize, .{private_drop}));
-    try dragSnapshot("private-transfer", "destination-enter", "The related private destination accepts the normal tab ghost.", private_button, &.{ private, related });
     try std.testing.expect(send(related.strip_doc, "performDragOperation:", bool, .{private_drop}));
     broder_test_tab_drag_end(private_button, true);
-    try dragSnapshot("private-transfer", "drag-end", "The empty private source closes while its live tab and shared storage survive in the destination.", null, &.{ private, related });
     try std.testing.expect(private.closed and related.selected() == private_tab);
     try std.testing.expect(private_tab.web == private_web and websiteData(private_web) == private_data);
     try std.testing.expect(private.session == null);
@@ -6314,7 +6097,7 @@ test "agent search asks the chosen agent in a chat tab and streams its answer" {
     try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ profile, true, @as(Id, null), @as(Id, null) }));
     defer _ = send(files, "removeItemAtURL:error:", bool, .{ profile, @as(Id, null) });
     // A stand-in for `codex app-server`, selected the way an install is overridden.
-    const fake = send(send(files, "currentDirectoryPath", Id, .{}), "stringByAppendingPathComponent:", Id, .{str("test/fixtures/fake-codex-app-server.py")});
+    const fake = str(std.mem.span(@import("tests.zig").broder_test_fixture()));
     try std.testing.expectEqual(@as(c_int, 0), setenv("BRODER_CODEX_PATH", send(fake, "UTF8String", [*:0]const u8, .{}), 1));
     defer _ = unsetenv("BRODER_CODEX_PATH");
     // Nothing below may reach a real Codex install and the developer's account.
@@ -6549,51 +6332,6 @@ test "agent search asks the chosen agent in a chat tab and streams its answer" {
     }
 }
 extern "c" fn broder_test_web_png(Id, Id) bool;
-// Opt-in with -Dagent-live=true: the same path against the installed Codex CLI,
-// using the developer's own login and quota. Never part of a normal run.
-test "agent search live asks the installed agent a real question" {
-    if (getenv("BRODER_AGENT_LIVE") == null) return;
-    const pool = o.pool();
-    defer o.release(pool);
-    try prepareTestApplication();
-    defer finishTestApplication();
-    const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
-    const profile = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
-    try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ profile, true, @as(Id, null), @as(Id, null) }));
-    defer _ = send(files, "removeItemAtURL:error:", bool, .{ profile, @as(Id, null) });
-    agent.start(app.database.?, send(profile, "path", Id, .{}));
-    defer agent.stop();
-    try std.testing.expect(agent.ready(.codex));
-    try app.database.?.setSetting("search.agent", "codex");
-    const w = try makeWindow(null, null);
-    send(w.native, "setContentSize:", void, .{o.Size{ .width = 1180, .height = 800 }});
-    w.layout();
-    ui.native.textField(w.input).setText("What is the capital of France? Answer in one short sentence.");
-    try w.search();
-    try std.testing.expect(textCommand(w, ui.native.textField(w.input), .down));
-    try std.testing.expectEqualStrings("Codex", o.text(w.results.items[w.selection].subtitle));
-    try w.activateResult(0);
-    const tab = w.selected().?;
-    const deadline = model.now() + 120;
-    var finished = false;
-    while (!finished and model.now() < deadline) {
-        const state = testJavaScript(tab.web, "document.getElementById('thread').getAttribute('aria-busy') === 'false' && document.querySelectorAll('.assistant, .error').length > 0") catch null;
-        defer o.release(state);
-        finished = state != null and send(state, "boolValue", bool, .{});
-        pump();
-    }
-    const transcript = try testJavaScript(tab.web, "[...document.querySelectorAll('.row:not(.pending)')].filter(row => !row.hidden).map(row => `${row.classList[1]}: ${row.textContent.trim()}`).join('\\n')");
-    defer o.release(transcript);
-    std.debug.print("AGENT_LIVE transcript\n{s}\n", .{o.text(transcript)});
-    try std.testing.expect(finished);
-    try testWaitScript(tab.web, "document.querySelector('.error') === null && /Paris/.test([...document.querySelectorAll('.assistant')].at(-1).textContent)");
-    if (getenv("BRODER_SNAPSHOT")) |path| {
-        var buffer: [1024]u8 = undefined;
-        o.release(try testJavaScript(tab.web, "document.styleSheets[0].insertRule('* { transition: none !important; }', document.styleSheets[0].cssRules.length); true"));
-        for (0..20) |_| pump();
-        try std.testing.expect(broder_test_web_png(tab.web, str(try std.fmt.bufPrint(&buffer, "{s}.agent-live.png", .{std.mem.span(path)}))));
-    }
-}
 test "vertical tabs header shares the selected tab menu and palette switches both orientations" {
     const pool = o.pool();
     defer o.release(pool);

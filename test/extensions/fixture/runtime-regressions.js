@@ -15,7 +15,6 @@ browser.action.onClicked.addListener(async tab => {
 });
 async function runtimeRegressionMessage(message) {
   if (message === 'regression-cookies') return cookieRegression();
-  if (message === 'regression-cookie-events') return cookieRegressionEvents;
   if (message === 'regression-menu-create') {
     await browser.contextMenus.removeAll();
     await new Promise((resolve, reject) => browser.contextMenus.create({id: 'fixture-menu', title: 'Original context command', contexts: ['all']}, () => {

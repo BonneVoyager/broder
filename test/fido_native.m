@@ -9,10 +9,12 @@ static BOOL until(BOOL (^predicate)(void), NSTimeInterval seconds) {
     return predicate();
 }
 
+extern const char *broder_test_fixture(void);
+
 bool broder_test_fido_transport(void) {
     NSTask *server = [NSTask new];
-    server.executableURL = [NSURL fileURLWithPath:@"/usr/bin/python3"];
-    server.arguments = @[@"test/fixtures/fido/websocket-fixture.py"];
+    server.executableURL = [NSURL fileURLWithPath:@(broder_test_fixture())];
+    server.arguments = @[@"serve"];
     NSPipe *output = [NSPipe pipe]; server.standardOutput = output; server.standardError = NSFileHandle.fileHandleWithNullDevice;
     if (![server launchAndReturnError:nil]) return false;
     BOOL valid = YES;
@@ -27,7 +29,7 @@ bool broder_test_fido_transport(void) {
         if (port < 1 || port > 65535) return false;
         for (NSString *path in @[@"echo", @"text", @"missing-protocol", @"redirect"]) {
             @autoreleasepool {
-                BRTunnelSocket *socket = [[BRTunnelSocket alloc] initWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"ws://127.0.0.1:%ld/%@", port, path]]];
+                BRTunnelSocket *socket = [[BRTunnelSocket alloc] initWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"ws://127.0.0.1:%ld/fido/%@", port, path]]];
                 __block BOOL done = NO, failed = NO; __block NSData *received;
                 __block BOOL main = YES;
                 NSData *sent = [NSData dataWithBytes:(uint8_t[]){1,2,3,4,5} length:5];

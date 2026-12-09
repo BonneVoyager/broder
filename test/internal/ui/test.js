@@ -1,28 +1,63 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { createContext, SourceTextModule } from 'node:vm';
-import { Document } from './dom.mjs';
-import { settingsFixture, historyItem, extensionFixture, extensionsFixture } from './fixtures.mjs';
+// Internal-page tests. Each page runs in a frame of its own: its real HTML,
+// page module and client, with the native bridge replaced by a handler that
+// each test supplies. Real WebKit loading of broder:// pages, their CSP and
+// the bridge's authorization are covered by the native tests.
+import { test, assert, afterEach, watch } from '/test/harness.js';
+import { settingsFixture, historyItem, extensionFixture, extensionsFixture } from './fixtures.js';
 
-const root = new URL('../../../', import.meta.url);
-const asset = file => readFile(new URL(`resources/internal/${file}`, root), 'utf8');
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+const list = elements => [...elements];
+/** A click with Shift held, which checks or unchecks the range up to it. */
+const shiftClick = element => element.dispatchEvent(new MouseEvent('click', { shiftKey: true, bubbles: true, cancelable: true }));
+
+const frames = [];
+const setups = new WeakMap();
+afterEach(() => { for (const frame of frames.splice(0)) frame.remove(); });
+// Each frame calls this before its modules run.
+window.frameSetup = frameWindow => setups.get(frameWindow.frameElement)(frameWindow);
+
+/**
+ * The page as Broder serves it from broder://<page>/: its absolute paths
+ * point under resources/internal/ here, by rewriting the HTML and, for module
+ * imports, by an import map.
+ */
+async function source(page) {
+  const setup = '<script type="importmap">{"imports":{"/shared/":"/resources/internal/shared/"}}</script><script>parent.frameSetup(window)</script>';
+  if (!page) return `<!doctype html><head>${setup}</head>`;
+  const html = await (await fetch(`/resources/internal/${page}/index.html`)).text();
+  return html.replace('<head>', `<head>${setup}`)
+    .replace('src="/page.js"', `src="/resources/internal/${page}/page.js"`)
+    .replaceAll('href="/shared/', 'href="/resources/internal/shared/');
+}
+
+/**
+ * Loads `page` (or, for null, only the client) with `handler` as the native
+ * bridge: it receives each message and returns the reply or a promise of it.
+ * Without a handler there is no bridge at all, as in an ordinary browser.
+ */
 async function environment(page, handler) {
-  const document = new Document(page ? await asset(`${page}/index.html`) : '');
-  const events = new EventTarget();
-  const context = createContext({ document, Event, AbortController, TextEncoder, setTimeout, clearTimeout, console,
-    addEventListener: events.addEventListener.bind(events), __broderDocument: 'fixture-document',
-    scrollX: 0, scrollY: 0, scrollTo: (x, y) => { context.scrollX = x; context.scrollY = y; },
-    webkit: handler ? { messageHandlers: { broder: { postMessage: handler } } } : undefined });
-  const client = new SourceTextModule(await asset('shared/client.js'), { context });
-  await client.link(() => {}); await client.evaluate();
-  if (page) {
-    const module = new SourceTextModule(await asset(`${page}/page.js`), { context });
-    await module.link(() => client); await module.evaluate();
-  }
+  const frame = document.createElement('iframe');
+  frames.push(frame);
+  setups.set(frame, frameWindow => {
+    watch(frameWindow);
+    frameWindow.__broderDocument = 'fixture-document';
+    if (handler) frameWindow.webkit = { messageHandlers: { broder: { postMessage: handler } } };
+    // Scrolling is recorded rather than done, so position checks do not depend on layout.
+    for (const name of ['scrollX', 'scrollY']) Object.defineProperty(frameWindow, name, { value: 0, writable: true, configurable: true });
+    frameWindow.scrollTo = (x, y) => { frameWindow.scrollX = x; frameWindow.scrollY = y; };
+    // WebKit fires pageshow when the page first loads too, and the pages
+    // refresh on it, which would add a request or two to every count below.
+    // Only the tests' own pageshow events, standing for a return to the page, get through.
+    frameWindow.addEventListener('pageshow', event => { if (event.isTrusted) event.stopImmediatePropagation(); });
+  });
+  const loaded = new Promise(resolve => frame.addEventListener('load', resolve, { once: true }));
+  frame.srcdoc = await source(page);
+  document.body.append(frame);
+  await loaded;
+  const context = frame.contentWindow;
+  const client = await context.eval('import("/resources/internal/shared/client.js")');
   await tick();
-  return { document, context, client: client.namespace, events, get: id => document.getElementById(id) };
+  return { document: context.document, context, client, events: context, get: id => context.document.getElementById(id) };
 }
 function reply(message, result) { return Promise.resolve({ id: message.id, result }); }
 
@@ -163,7 +198,7 @@ test('history keeps newest-first order when Load More follows a new visit and re
   env.context.__broderChanged({ kind: 'history' }); await tick();
   assert.equal(env.get('history').children[0].querySelector('button').textContent, 'Visit 101');
   env.get('load-more').click(); await tick();
-  assert.deepEqual(env.get('history').children.map(root => root.querySelector('button').textContent),
+  assert.deepEqual(list(env.get('history').children).map(root => root.querySelector('button').textContent),
     visits.map(item => item.title));
   assert.equal(env.get('history').children[51].querySelector('button'), focused);
   assert.equal(env.document.activeElement, focused);
@@ -304,8 +339,8 @@ test('settings selects the search engine and any installed agent independently',
     return reply(message, message.method === 'settings.get' ? data : {});
   });
   const engine = env.get('search-engine'), agent = env.get('search-agent');
-  assert.deepEqual(engine.options.map(o => o.textContent), ['DuckDuckGo', 'Brave Search', 'Kagi', 'Ecosia', 'Google']);
-  assert.deepEqual(agent.options.map(o => o.textContent), ['None', 'Codex', 'Fixture Agent']);
+  assert.deepEqual(list(engine.options).map(o => o.textContent), ['DuckDuckGo', 'Brave Search', 'Kagi', 'Ecosia', 'Google']);
+  assert.deepEqual(list(agent.options).map(o => o.textContent), ['None', 'Codex', 'Fixture Agent']);
   assert.equal(agent.value, '');
   engine.value = 'brave'; engine.dispatchEvent(new Event('change')); await tick();
   agent.value = 'fixture'; agent.dispatchEvent(new Event('change')); await tick();
@@ -316,7 +351,7 @@ test('settings selects the search engine and any installed agent independently',
   assert.equal(agent.options[2].textContent, 'Fixture Agent (not installed)');
   agent.value = ''; agent.dispatchEvent(new Event('change')); await tick();
   assert.equal(engine.value, 'brave');
-  assert.deepEqual(agent.options.map(o => o.textContent), ['None', 'Codex']);
+  assert.deepEqual(list(agent.options).map(o => o.textContent), ['None', 'Codex']);
   assert.deepEqual(patches, [{ 'search.engine': 'brave' }, { 'search.agent': 'fixture' }, { 'search.agent': null }]);
 });
 
@@ -384,7 +419,7 @@ test('extensions require explicit permission-review consent and open the store w
   });
   assert.equal(env.get('review').hidden, false);
   assert.equal(env.get('review-name').textContent, 'Reading Helper');
-  assert.deepEqual(env.get('review-permissions').children.map(child => child.textContent), ['storage', 'activeTab']);
+  assert.deepEqual(list(env.get('review-permissions').children).map(child => child.textContent), ['storage', 'activeTab']);
   assert.equal(messages.some(message => message.method === 'extensions.install' || message.method === 'extensions.setEnabled'), false);
   env.get('install').click(); await tick();
   const install = messages.find(message => message.method === 'extensions.install');
@@ -394,7 +429,7 @@ test('extensions require explicit permission-review consent and open the store w
   env.get('browse-store').click(); await tick();
   assert.ok(messages.some(message => message.method === 'extensions.openStore'));
   assert.equal(messages.some(message => message.method === 'extensions.prepare'), false);
-  assert.equal(env.get('source'), undefined);
+  assert.equal(env.get('source'), null);
   env.events.dispatchEvent(new Event('pagehide')); await tick();
 });
 
@@ -668,8 +703,7 @@ test('extension manager offers no quota bypass even when an older snapshot conta
   });
   const card = env.get('installed').children[0];
   assert.doesNotMatch(card.textContent, /Unlimited local storage|Removes the local storage size limit/);
-  const descendants = node => [node, ...node.children.flatMap(descendants)];
-  assert.equal(descendants(card).filter(node => node.tagName === 'INPUT').length, 1); // Only enable/disable.
+  assert.equal(card.querySelectorAll('input').length, 1); // Only enable/disable.
   assert.equal(messages.some(message => message.method === 'extensions.setStorageQuotaUnlimited'), false);
   env.events.dispatchEvent(new Event('pagehide')); await tick();
 });
@@ -681,19 +715,19 @@ test('history Shift-click checks and unchecks inclusive ranges in either directi
     cursor: message.params.cursor ? null : 'next', private: false,
   }));
   const box = i => env.get('history').children[i].querySelector('input');
-  const checked = () => env.get('history').children.flatMap((row, i) => row.querySelector('input').checked ? [i] : []);
+  const checked = () => list(env.get('history').children).flatMap((row, i) => row.querySelector('input').checked ? [i] : []);
   assert.equal(env.get('delete-selected').disabled, true);
-  box(0).click({ shiftKey: true }); // No anchor: a normal toggle.
+  shiftClick(box(0)); // No anchor: a normal toggle.
   box(98).click();
   env.get('load-more').click(); await tick();
-  box(102).click({ shiftKey: true });
+  shiftClick(box(102));
   assert.deepEqual(checked(), [0, 98, 99, 100, 101, 102]);
-  box(100).click({ shiftKey: true });
+  shiftClick(box(100));
   assert.deepEqual(checked(), [0, 98, 99]);
-  box(96).click({ shiftKey: true });
+  shiftClick(box(96));
   assert.deepEqual(checked(), [0, 96, 97, 98, 99, 100]);
   box(96).click();
-  box(100).click({ shiftKey: true });
+  shiftClick(box(100));
   assert.deepEqual(checked(), [0]);
   assert.equal(env.get('selection-status').textContent, '1 selected');
   box(0).click();
@@ -708,17 +742,17 @@ test('history selection follows IDs through refresh and resets its anchor after 
   visits.unshift(historyItem('5'));
   env.context.__broderChanged({ kind: 'history' }); await tick();
   assert.equal(box(2).checked, true);
-  box(4).click({ shiftKey: true });
+  shiftClick(box(4));
   assert.equal(env.get('selection-status').textContent, '3 selected');
   visits = visits.filter(item => item.id !== '4');
   env.context.__broderChanged({ kind: 'history' }); await tick();
-  box(0).click({ shiftKey: true });
+  shiftClick(box(0));
   assert.equal(box(1).checked, false, 'removed anchor must not select unrelated rows');
   env.get('search').value = 'new';
   env.get('search').dispatchEvent(new Event('input'));
   assert.equal(env.get('delete-selected').disabled, true);
   await new Promise(resolve => setTimeout(resolve, 200));
-  box(3).click({ shiftKey: true });
+  shiftClick(box(3));
   assert.equal(env.get('selection-status').textContent, '1 selected');
 });
 
@@ -779,7 +813,7 @@ test('bookmarks list groups, open and move links by ID and treat titles as text'
   info.children[0].click(); await tick();
   assert.deepEqual(plain([messages.at(-1).method, messages.at(-1).params]), ['bookmarks.open', { id: '3' }]);
   const group = actions.children[0];
-  assert.deepEqual(plain(group.options.map(option => option.textContent)), ['No Group', 'Work']);
+  assert.deepEqual(plain(list(group.options).map(option => option.textContent)), ['No Group', 'Work']);
   group.value = '1';
   group.dispatchEvent(new Event('change')); await tick();
   assert.deepEqual(plain(messages.at(-2).params), { id: '3', parentId: '1' });

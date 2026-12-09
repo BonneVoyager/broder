@@ -793,13 +793,6 @@ bool broder_test_key_up(void *windowValue, const char *characters, NSUInteger mo
     return broder_test_desktop_isolated();
 }
 
-#include <time.h>
-double broder_test_clock(void) {
-    struct timespec time;
-    clock_gettime(CLOCK_MONOTONIC_RAW, &time);
-    return time.tv_sec + time.tv_nsec / 1e9;
-}
-
 // Exercise the production ephemeral session without network/DNS dependencies.
 #import <stdatomic.h>
 static NSData *iconFixture;
@@ -948,10 +941,12 @@ void *broder_test_tls_delegate(void *value, int port) {
     return (__bridge_retained void *)delegate;
 }
 
+extern const char *broder_test_fixture(void);
+
 static void *startBrowserServer(int *port, BOOL tls) {
     NSTask *task = [NSTask new];
-    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/python3"];
-    task.arguments = tls ? @[@"test/fixtures/browser-server.py", @"--tls"] : @[@"test/fixtures/browser-server.py"];
+    task.executableURL = [NSURL fileURLWithPath:@(broder_test_fixture())];
+    task.arguments = tls ? @[@"serve", @"--tls"] : @[@"serve"];
     NSPipe *output = [NSPipe pipe];
     task.standardOutput = output;
     NSError *error = nil;
