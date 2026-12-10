@@ -238,8 +238,10 @@
               let next = 0, skipping = false;
               hear = piece => {
                 // Sound that arrives before this clock runs would wait for it, and
-                // then play late for as long as the capture lasts.
-                if (sound.state !== "running") {
+                // then play late for as long as the capture lasts. A context says
+                // that it runs a moment before its clock leaves zero, and sound
+                // placed on a clock at zero gets no head start.
+                if (sound.state !== "running" || !sound.currentTime) {
                   if (sound.state !== "closed") sound.resume().catch(() => {});
                   return;
                 }

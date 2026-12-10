@@ -45,6 +45,8 @@ pub fn build(b: *std.Build) void {
     tests.root_module.addOptions("test_fixture", fixture_options);
     tests.root_module.addAnonymousImport("fido_vectors", .{ .root_source_file = b.path("test/fido_vectors.zig") });
     tests.root_module.strip = strip;
+    // A failing test says where it failed, in an optimized build too.
+    tests.root_module.error_tracing = true;
     for ([_][]const u8{ "test/native.m", "test/permissions.m", "test/fido_native.m", "test/tab_snapshots.m", "test/internal/host.m" }) |source|
         tests.root_module.addCSourceFile(.{ .file = b.path(source), .flags = &.{ "-fobjc-arc", "-fblocks" } });
 

@@ -27,6 +27,14 @@ globalThis.captureRegression = {
     for (const track of this.stream.getTracks()) track.addEventListener('ended', () => { this.ended = true; });
     return {tracks: this.stream.getTracks().map(track => `${track.kind}:${track.readyState}`).sort().join()};
   },
+  // The seconds by which the Mac's audio clock, on which a track plays, is
+  // ahead of this page's ordinary clock. The first call starts a clock to
+  // read, and there is no answer until that runs.
+  ahead() {
+    if (!this.clock) (this.clock = new AudioContext()).resume();
+    const stamp = this.clock.getOutputTimestamp();
+    return stamp.contextTime ? stamp.contextTime - stamp.performanceTime / 1000 : null;
+  },
   // What the audio track carries on each side: how loud that side's own tone
   // and the other side's are, and how often the wave jumps. A steady tone obeys
   // x[n+1] = 2cos(w)x[n] - x[n-1] at every sample, and a lost, doubled or

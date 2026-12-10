@@ -374,12 +374,12 @@ private struct SlimThumbs: View {
         GeometryReader { geometry in
             let size = geometry.size
             if axes.contains(.vertical), let span = span(size.height, overflow.top, overflow.bottom) {
-                Capsule().fill(Color.primary.opacity(0.25))
+                Capsule().fill(ReactiveColor.system(.primary).resolved.opacity(0.25))
                     .frame(width: 3, height: span.length)
                     .offset(x: size.width - 5, y: span.offset)
             }
             if axes.contains(.horizontal), let span = span(size.width, overflow.leading, overflow.trailing) {
-                Capsule().fill(Color.primary.opacity(0.25))
+                Capsule().fill(ReactiveColor.system(.primary).resolved.opacity(0.25))
                     .frame(width: span.length, height: 3)
                     .offset(x: span.offset, y: size.height - 5)
             }
@@ -543,7 +543,7 @@ private struct RingSpinnerView: View {
                 let angle = (context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.9) / 0.9) * 360.0 - 90.0
                 ZStack {
                     Circle()
-                        .stroke(Color.primary.opacity(0.16), lineWidth: 1.5)
+                        .stroke(ReactiveColor.system(.primary).resolved.opacity(0.16), lineWidth: 1.5)
                     Circle()
                         .trim(from: 0, to: 0.72)
                         .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
@@ -554,7 +554,7 @@ private struct RingSpinnerView: View {
         } else {
             ZStack {
                 Circle()
-                    .stroke(Color.primary.opacity(0.16), lineWidth: 1.5)
+                    .stroke(ReactiveColor.system(.primary).resolved.opacity(0.16), lineWidth: 1.5)
                 Circle()
                     .trim(from: 0, to: indeterminate ? 0.72 : CGFloat(fraction))
                     .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
@@ -957,8 +957,10 @@ extension ReactiveColor.Base {
     var color: Color {
         switch system {
         case .custom: Color(red: Double(red) / 255, green: Double(green) / 255, blue: Double(blue) / 255)
-        case .primary: .primary
-        case .secondary: .secondary
+        // AppKit's label colours, not SwiftUI's `.primary`/`.secondary`: on glass AppKit
+        // blends them with what is behind (vibrancy), as it does for its own labels.
+        // SwiftUI's are fixed black and grey there, harsh and washed out in light mode.
+        case .primary, .secondary: Color(nsColor: nsColor)
         case .accent: .accentColor
         case .destructive: .red
         case .success: .green

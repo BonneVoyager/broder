@@ -116,8 +116,10 @@ selected-tab style other than the default `classic`: `soft`, `contrast`,
 
 `zig build test-extensions` builds `test/extensions/runtime.m`, and the fixture
 runs it against a temporary profile. A few tab capture checks measure how far
-captured sound lags behind the tab; they assume an otherwise idle Mac and can
-fail on a busy one.
+captured sound lags behind the tab and whether it has gaps. They hold on a busy
+Mac too: the test tone keeps the pace of the page's audio clock, as a tab's
+sound does, and a gap is looked at again only if the test saw the Mac hold a
+piece of sound up.
 
 ```sh
 zig build test-extensions -- --tap

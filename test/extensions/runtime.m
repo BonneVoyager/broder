@@ -15,10 +15,15 @@ __attribute__((used, section("__TEXT,__info_plist"))) static const char InfoPlis
     "<key>NSMicrophoneUsageDescription</key><string>Runtime tests.</string>"
     "<key>NSAudioCaptureUsageDescription</key><string>Runtime tests.</string>"
     "</dict></plist>";
+// Waits until `ready` says yes, which is the answer this returns. Asking it again
+// after a yes could get a no, from sound just loud enough or a page just in time.
 static BOOL Until(double seconds, BOOL (^ready)(void)) {
     NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:seconds];
-    while (!ready() && deadline.timeIntervalSinceNow>0) [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
-    return ready();
+    for (;;) {
+        if (ready()) return YES;
+        if (deadline.timeIntervalSinceNow<=0) return NO;
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+    }
 }
 static id Eval(WKWebView *web,NSString *script) {
     if (!web) return nil;
@@ -96,25 +101,47 @@ static WKWebView *FindWebView(NSView *view) {
 @end
 static BOOL SimulatedPopupFocus;
 // Stands in for the tap on WebKit's GPU process: a steady tone on each side,
-// handed out at the pace of the clock, as sound from a device is.
+// handed out at the pace of the Mac's audio clock, as a tab's sound is.
 @interface TestTone : NSObject <BRECaptureSound>
 @property BOOL stale;
+// How many samples the tone has had to make by now.
+@property (readonly) NSUInteger due;
 @end
-static NSUInteger TonesMade,TonesStopped; static double ToneRate,ToneLevel=0.25,ToneDelay; static __weak TestTone *Tone;
+static NSUInteger TonesMade,TonesStopped; static double ToneRate,ToneDelay; static __weak TestTone *Tone;
+// The seconds by which the Mac's audio clock is ahead of its ordinary one, as a page last read them, if one has.
+// The two drift apart by up to a tenth of a second and back while other programs start and stop sound, as the
+// other tests do when all run at once. A track plays on the audio clock, so a tone made on the ordinary one would
+// run ahead of its track, or short of it, as no tab does.
+static double ToneAhead=NAN;
+// The sample from which the tone is quiet.
+static NSUInteger ToneHushed=NSUIntegerMax;
+// When the Mac last held sound up for about as long as the head start Broder gives it over what plays, a fifth of
+// a second: a piece was long in coming, or the page had yet to take the pieces before it.
+static NSTimeInterval ToneLate; static __weak BRECapture *ToneTaker;
 @implementation TestTone {
     NSTimeInterval _made;
+    NSTimeInterval _drained;
+    double _ahead;
     NSUInteger _frames;
 }
 @synthesize rate=_rate;
 - (instancetype)initWithProcess:(pid_t)process {
     if (ToneDelay) [NSThread sleepForTimeInterval:ToneDelay];
-    if ((self=[super init])) { _rate=ToneRate; _made=NSProcessInfo.processInfo.systemUptime; TonesMade++; Tone=self; }
+    if ((self=[super init])) { _rate=ToneRate; _made=_drained=NSProcessInfo.processInfo.systemUptime; _ahead=ToneAhead; TonesMade++; Tone=self; }
     return self;
 }
+- (NSUInteger)due {
+    // The audio clock may first be read after the tone began.
+    if (isnan(_ahead)) _ahead=ToneAhead;
+    return MAX((NSProcessInfo.processInfo.systemUptime-_made+(isnan(_ahead) ? 0 : ToneAhead-_ahead))*_rate,(double)_frames);
+}
 - (NSData *)drain {
-    NSUInteger due=(NSProcessInfo.processInfo.systemUptime-_made)*_rate;
+    NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+    if (now-_drained+0.04*ToneTaker.unheard>=0.2 || ToneTaker.unheard>2) ToneLate=now;
+    _drained=now;
+    NSUInteger due=self.due;
     NSMutableData *sound=[NSMutableData dataWithLength:(due-_frames)*2*sizeof(float)]; float *samples=sound.mutableBytes;
-    for (;_frames<due;_frames++) { *samples++=ToneLevel*sin(2*M_PI*440*_frames/_rate); *samples++=ToneLevel*sin(2*M_PI*1000*_frames/_rate); }
+    for (;_frames<due;_frames++) { double level=_frames<ToneHushed ? 0.25 : 0.05; *samples++=level*sin(2*M_PI*440*_frames/_rate); *samples++=level*sin(2*M_PI*1000*_frames/_rate); }
     return sound;
 }
 - (void)stop { TonesStopped++; }
@@ -127,13 +154,16 @@ static BOOL Carries(NSDictionary *heard,double level) {
     return YES;
 }
 // The seconds by which the sound in a page's track is behind its source. The
-// source turns quiet, and the page says since when it has heard that.
+// source turns quiet, and the page says since when it has heard that. This
+// returns once the track is loud again.
 static double Behind(WKWebView *page,double level,void (^turn)(BOOL)) {
     turn(YES); NSTimeInterval turned=NSDate.date.timeIntervalSince1970;
-    Until(0.6,^BOOL{return NO;});
-    NSDictionary *quiet=AsyncEval(page,[NSString stringWithFormat:@"return captureRegression.quiet(%f);",level*0.4]);
+    __block NSDictionary *quiet;
+    Until(1.5,^BOOL{ quiet=AsyncEval(page,[NSString stringWithFormat:@"return captureRegression.quiet(%f);",level*0.4]); return [quiet[@"seconds"] doubleValue]>0.02; });
     turn(NO);
-    return [quiet[@"at"] doubleValue]/1000-[quiet[@"seconds"] doubleValue]-turned;
+    double behind=[quiet[@"at"] doubleValue]/1000-[quiet[@"seconds"] doubleValue]-turned;
+    Until(MIN(MAX(behind,0),1.5)+0.1,^BOOL{return NO;});
+    return behind;
 }
 // The real tap, counted: how much sound it has handed over.
 @interface CountedTap : BRETap
@@ -707,28 +737,45 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     BOOL (^hears)(WKWebView *,double)=^BOOL(WKWebView *listener,double level) { return Until(10,^BOOL{ heard=AsyncEval(listener,listen); return Carries(heard,level); }); };
     manager.captureSoundClass=TestTone.class; ToneRate=pageRate;
     started=AsyncEval(optionsWeb,@"return await captureRegression.start({maxFrameRate:5},true);");
-    running=manager.captures.firstObject;
+    running=ToneTaker=manager.captures.firstObject;
+    // The tone keeps to the page's audio clock, which the page reads fifty times a second from here on. It reads
+    // none before, because a capture begins differently in a page that already plays sound.
+    NSTimer *clock=[NSTimer scheduledTimerWithTimeInterval:0.02 repeats:YES block:^(NSTimer *timer) {
+        [optionsWeb evaluateJavaScript:@"captureRegression.ahead()" completionHandler:^(id ahead,NSError *error) { if ([ahead isKindOfClass:NSNumber.class]) ToneAhead=[ahead doubleValue]; }];
+    }];
     Check([started[@"tracks"] isEqual:@"audio:live,video:live"] && running.audio && running.video && Until(5,^BOOL{return manager.captureSound!=nil;}) && TonesMade==1,@"a capture that asks for sound gets an audio track beside the video one");
     Check(hears(optionsWeb,0.25),@"the audio track carries the sound, left and right each on its side");
-    Until(0.8,^BOOL{return NO;}); heard=AsyncEval(optionsWeb,listen);
+    // Whether the track plays whole for two thirds of a second after `first` ran. A gap is Broder's own doing,
+    // unless the Mac held sound up shortly before, as a busy one does. Then the track is looked at again.
+    BOOL (^whole)(void (^)(void))=^BOOL(void (^first)(void)) {
+        for (int look=0;look<4;look++) {
+            if (first) first();
+            Until(0.8,^BOOL{return NO;}); heard=AsyncEval(optionsWeb,listen);
+            if (Carries(heard,0.25) && !Jumps(heard)) return YES;
+            fprintf(stdout,"tab capture sound had a gap, %s: %s\n",NSProcessInfo.processInfo.systemUptime-ToneLate<1.5 ? "after the Mac held sound up" : "with every piece in time",Text(heard).UTF8String);
+            if (NSProcessInfo.processInfo.systemUptime-ToneLate>=1.5) return NO;
+        }
+        return NO;
+    };
+    Check(whole(nil),@"pieces of sound join up with nothing lost, doubled or out of place");
     fprintf(stdout,"tab capture sound at %.0f Hz: %s\n",pageRate,Text(heard).UTF8String);
-    Check(Carries(heard,0.25) && !Jumps(heard),@"pieces of sound join up with nothing lost, doubled or out of place");
+    void (^hush)(BOOL)=^(BOOL quiet) { ToneHushed=quiet ? Tone.due : NSUIntegerMax; };
+    double behind=Behind(optionsWeb,0.25,hush);
+    fprintf(stdout,"tab capture sound is %.0f ms behind its source\n",behind*1000);
+    Check(behind>0.2 && behind<0.5,@"the sound in the track is behind the tab by its head start of a fifth of a second, and by less than half a second");
+    Check(whole(^{ usleep(100000); }),@"a Broder held up for a tenth of a second leaves no gap in the sound");
     NSDictionary *file=AsyncEval(optionsWeb,@"return await captureRegression.record(2);");
     fprintf(stdout,"tab capture kept by a MediaRecorder: %s\n",Text(file).UTF8String);
     Check(silent(optionsWeb) && [file[@"seconds"] doubleValue]>1.5 && [file[@"sides"] count] && [file[@"sides"][0] doubleValue]>0.1 && [file[@"sides"][0] doubleValue]<0.4 && [file[@"width"] intValue]>=320,@"a MediaRecorder in the page, which Broder keeps silent, saves a file with the tab's sound and picture");
-    usleep(100000); Until(0.5,^BOOL{return NO;}); heard=AsyncEval(optionsWeb,listen);
-    Check(Carries(heard,0.25) && !Jumps(heard),@"a Broder held up for a tenth of a second leaves no gap in the sound");
-    void (^hush)(BOOL)=^(BOOL quiet) { ToneLevel=quiet ? 0.05 : 0.25; };
-    double behind=Behind(optionsWeb,0.25,hush);
-    fprintf(stdout,"tab capture sound is %.0f ms behind its source\n",behind*1000);
-    Check(behind>0.05 && behind<0.5,@"the sound in the track is less than half a second behind the tab");
     [optionsWeb evaluateJavaScript:[NSString stringWithFormat:busy,2000] completionHandler:nil];
     Until(1.6,^BOOL{return NO;});
     Check(running.unheard==25,@"a page too busy to listen is owed no more than a second of sound");
     Check(Until(10,^BOOL{ heard=AsyncEval(optionsWeb,listen); return Carries(heard,0.25) && !Jumps(heard); }) && running.unheard<25,@"sound flows whole again once that page answers");
-    Until(1.5,^BOOL{return NO;}); behind=Behind(optionsWeb,0.25,hush);
+    // Sound that was not let go would stay more than a second behind.
+    behind=Behind(optionsWeb,0.25,hush);
     fprintf(stdout,"tab capture sound is %.0f ms behind its source after the page was held up\n",behind*1000);
-    Check(behind>0.05 && behind<0.5,@"and is close behind the tab again, having let go of what it could not catch up on");
+    Check(behind>0.05 && behind<0.8,@"and is well under a second behind the tab again, having let go of what it could not catch up on");
+    [clock invalidate];
     ToneRate=32000; Tone.stale=YES;
     Check(Until(3,^BOOL{return TonesMade==2 && TonesStopped==1 && manager.captureSound.rate==32000;}) && hears(optionsWeb,0.25),@"a source whose sound changed is replaced, and the track keeps its pitch at the new sample rate");
     AsyncEval(optionsWeb,@"return captureRegression.stop();");

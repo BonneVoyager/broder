@@ -1383,6 +1383,10 @@ extern "c" fn broder_test_link_policy(Id, Id, usize) bool;
 extern "c" fn broder_test_playback_probe(Id) Id;
 extern "c" fn broder_test_playback_ticks(Id) usize;
 
+/// Loads the test video in the selected tab and returns once it plays: its page
+/// says so, WebKit says that the tab makes sound, and the page's timer has run.
+/// A busy Mac can be slow to start a video, and WebKit may refuse or pause one
+/// that it was asked to play too early, so a paused video is asked again.
 fn testPlayingVideo(w: *Window, port: c_int) !Id {
     const tab = w.selected().?;
     w.ensureWebView(tab);
@@ -1393,14 +1397,22 @@ fn testPlayingVideo(w: *Window, port: c_int) !Id {
     try w.sync();
     try waitForPath(tab.web, "/playback");
     o.release(try testJavaScript(tab.web, "video.volume=0.01; video.play().catch(e => window.playbackError=String(e)); true"));
-    const deadline = model.now() + 10;
+    const deadline = model.now() + 20;
+    var asked = model.now();
     while (model.now() < deadline) {
         const result = try testJavaScript(tab.web, "!video.paused && video.currentTime > 0.1 && video.videoWidth > 0");
         const playing = send(result, "boolValue", bool, .{});
         o.release(result);
         if (playing and send(tab.web, "_isPlayingAudio", bool, .{}) and broder_test_playback_ticks(probe) > 1) return probe;
+        if (model.now() > asked + 2) {
+            asked = model.now();
+            o.release(try testJavaScript(tab.web, "if (video.paused) video.play().catch(e => window.playbackError=String(e)); true"));
+        }
         pump();
     }
+    const state = testJavaScript(tab.web, "JSON.stringify({paused:video.paused,time:video.currentTime,width:video.videoWidth,ready:video.readyState,network:video.networkState,error:video.error && video.error.message,refused:window.playbackError})") catch null;
+    defer o.release(state);
+    std.debug.print("The test video did not start: {s}; tab makes sound={}, timer ran {d} times\n", .{ o.text(state), send(tab.web, "_isPlayingAudio", bool, .{}), broder_test_playback_ticks(probe) });
     return error.VideoDidNotStart;
 }
 

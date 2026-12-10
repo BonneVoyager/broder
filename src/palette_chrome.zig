@@ -16,16 +16,9 @@ fn place(view: ui.View, rect: o.Rect) void {
     if (!std.meta.eql(view.frame(), rect)) view.setFrame(rect);
 }
 
-pub fn secondary(label: ui.Label) void {
-    // Match SwiftUI ink.opacity(0.65). AppKit's vibrant semantic text colors
-    // can ignore colorWithAlphaComponent, so apply opacity to the control.
-    label.setColor(.primary);
-    o.send(ui.native.id(label), "setAlphaValue:", void, .{@as(f64, 0.65)});
-}
-
+/// The same grey as the palette rows below, which `rui` draws with AppKit's label colours.
 pub fn secondaryImage(image: ui.Image) void {
-    o.send(ui.native.id(image), "setContentTintColor:", void, .{n.color("labelColor")});
-    o.send(ui.native.id(image), "setAlphaValue:", void, .{@as(f64, 0.65)});
+    o.send(ui.native.id(image), "setContentTintColor:", void, .{n.color("secondaryLabelColor")});
 }
 
 fn textWidth(label: ui.Label) f64 {
@@ -45,8 +38,7 @@ pub const Keycap = struct {
         const root = node(parent, true);
         n.background(ui.native.id(root), n.alpha(n.color("labelColor"), 0.05), 5);
         n.border(ui.native.id(root), 0.16);
-        const label = ui.label(root, .{ .font_size = 11, .weight = .medium, .monospaced = true, .alignment = .center });
-        secondary(label);
+        const label = ui.label(root, .{ .font_size = 11, .weight = .medium, .monospaced = true, .alignment = .center, .color = .secondary });
         for ([_]o.Id{ ui.native.id(root), ui.native.id(label) }) |control| {
             o.send(control, "setAccessibilityElement:", void, .{false});
         }
