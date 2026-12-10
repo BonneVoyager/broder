@@ -49,6 +49,7 @@ const rui_host = @import("rui_host.zig");
 pub var blocker: ?adblock.Blocker = null;
 pub var download_manager: ?downloads.Manager = null;
 pub var extension_manager: Id = null;
+pub var website_data: Id = null;
 pub const ExtensionReply = *const fn (Id, Id, Id, Id) callconv(.c) void;
 pub extern "c" fn broder_extensions_create(Id, Id, *const fn () callconv(.c) void, *const fn (c_int, Id, Id, Id) callconv(.c) Id) Id;
 extern "c" fn broder_extensions_destroy(Id) void;
@@ -413,7 +414,7 @@ pub const Window = struct {
     }
     pub fn configureWeb(self: *Window, config: Id) void {
         std.debug.assert(!self.closed);
-        web_host.configure(config, if (self.session) |session| session.website_data else null, if (blocker) |*b| b else null, highRefreshRate());
+        web_host.configure(config, if (self.session) |session| session.website_data else website_data, if (blocker) |*b| b else null, highRefreshRate());
         // Explicitly clear inherited controllers in private popup configurations.
         send(config, "setWebExtensionController:", void, .{if (self.mode == .regular and extension_manager != null) broder_extensions_controller(extension_manager) else @as(Id, null)});
     }
@@ -1316,7 +1317,8 @@ pub const Window = struct {
         }
         const query = str(ui.native.textField(self.find_input).text());
         if (o.text(query).len == 0) return;
-        broder_find(self.web(), query, backwards, self, findDone);
+        const view = self.web() orelse return;
+        broder_find(view, query, backwards, view, findDone);
     }
     pub fn clearNativePage(self: *Window) void {
         if (self.downloads_page) |page| {
@@ -2682,8 +2684,9 @@ fn bookmarkRemove(w: *Window, _: ui.Button) void {
     w.finishDialog(false);
 }
 fn findDone(context: ?*anyopaque, found: bool) callconv(.c) void {
-    const w: *Window = @ptrCast(@alignCast(context orelse return));
-    if (w.closed) return;
+    const entry = forWeb(@ptrCast(context)) orelse return;
+    const w = entry.window;
+    if (w.selected() != entry.tab) return;
     if (w.find_message != null) ui.native.label(w.find_message).setText(if (found) "" else "No matches");
 }
 fn textChanged(w: *Window, field: ui.TextField) void {

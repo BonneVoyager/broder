@@ -47,12 +47,25 @@ pub fn main(init: std.process.Init) !void {
     const rest = args[@min(args.len, 2)..];
     if (eql(u8, mode, "serve")) {
         if (rest.len > 1 or (rest.len == 1 and !eql(u8, rest[0], "--tls"))) usage();
+        if (init.environ_map.get("BRODER_WATCH_STDIN") != null) {
+            const watcher = try std.Thread.spawn(.{}, watchStdinExit, .{});
+            watcher.detach();
+        }
         return serve(rest.len == 1);
     }
     if (eql(u8, mode, "app-server")) return codexStdio();
     if (eql(u8, mode, "extension-runtime") and rest.len > 0) std.process.exit(try extensionRuntime(init.environ_map, rest[0], rest[1..]));
     if (eql(u8, mode, "js") and rest.len > 0) return javascriptSuites(rest);
     usage();
+}
+
+fn watchStdinExit() void {
+    var byte: [1]u8 = undefined;
+    while (true) {
+        const n = c.read(0, &byte, 1);
+        if (n == 0) std.process.exit(0);
+        if (n < 0 and std.c._errno().* != @backingInt(std.c.E.INTR)) std.process.exit(0);
+    }
 }
 
 fn usage() noreturn {
@@ -1199,7 +1212,7 @@ fn codexAnswer(session: *CodexSession, arena: Allocator, thread: []const u8, tur
     } else for (pieces.items) |piece| {
         try answer.appendSlice(arena, piece);
         session.notify("item/agentMessage/delta", .{ .threadId = thread, .turnId = turn, .itemId = message_id, .delta = piece });
-        sleep(10);
+        sleep(2);
     }
     const message = .{ .type = "agentMessage", .id = message_id, .text = std.mem.trimEnd(u8, answer.items, " \t\r\n\x0b\x0c"), .phase = "final_answer" };
     session.notify("item/completed", .{ .item = message, .threadId = thread, .turnId = turn });
@@ -2566,19 +2579,55 @@ test "UI API: valid programs compile and mistakes fail with their own diagnostic
     defer work.deinit();
     const arena = work.alloc();
     const ui_module = try std.fmt.allocPrint(arena, "-Mui={s}", .{try cwd.realPathFileAlloc(io, "src/ui.zig", arena)});
-    for (ui_cases) |case| {
-        const name, const body, const diagnostic = case;
+
+    const CaseJob = struct {
+        index: usize,
+        root_arg: []const u8,
+        ui_module: []const u8,
+        message: ?[]const u8 = null,
+
+        fn run(job: *@This()) void {
+            const name, _, const diagnostic = ui_cases[job.index];
+            const alloc = std.heap.page_allocator;
+            const result = std.process.run(alloc, io, .{
+                .argv = &.{ paths.zig, "build-obj", "-fno-emit-bin", "--dep", "ui", job.root_arg, job.ui_module, "-lc" },
+                .timeout = seconds(120),
+            }) catch |err| {
+                job.message = std.fmt.allocPrint(alloc, "{s}: failed to run zig: {s}", .{ name, @errorName(err) }) catch "zig failed";
+                return;
+            };
+            defer alloc.free(result.stdout);
+            defer alloc.free(result.stderr);
+            const output = std.mem.concat(alloc, u8, &.{ result.stdout, result.stderr }) catch "out of memory";
+            defer alloc.free(output);
+            if (diagnostic) |expected| {
+                if (result.term.success()) {
+                    job.message = std.fmt.allocPrint(alloc, "{s}: the mistake compiled", .{name}) catch "mistake compiled";
+                } else if (std.mem.indexOf(u8, output, expected) == null) {
+                    job.message = std.fmt.allocPrint(alloc, "{s}: expected \"{s}\", got:\n{s}", .{ name, expected, output }) catch "unexpected diagnostic";
+                }
+            } else if (!result.term.success()) {
+                job.message = std.fmt.allocPrint(alloc, "{s}: a valid program was rejected:\n{s}", .{ name, output }) catch "valid program rejected";
+            }
+        }
+    };
+
+    var jobs: [ui_cases.len]CaseJob = undefined;
+    var threads: [ui_cases.len]std.Thread = undefined;
+    for (ui_cases, 0..) |case, i| {
+        const name, const body, _ = case;
         const program = try work.path(try std.fmt.allocPrint(arena, "{s}.zig", .{name}));
         try cwd.writeFile(io, .{ .sub_path = program, .data = try std.mem.concat(arena, u8, &.{ ui_prelude, body, "\n}\n" }) });
-        const result = try std.process.run(arena, io, .{
-            .argv = &.{ paths.zig, "build-obj", "-fno-emit-bin", "--dep", "ui", try std.fmt.allocPrint(arena, "-Mroot={s}", .{program}), ui_module, "-lc" },
-            .timeout = seconds(120),
-        });
-        const output = try std.mem.concat(arena, u8, &.{ result.stdout, result.stderr });
-        if (diagnostic) |expected| {
-            if (result.term.success()) return fail("{s}: the mistake compiled", .{name});
-            if (std.mem.indexOf(u8, output, expected) == null) return fail("{s}: expected \"{s}\", got:\n{s}", .{ name, expected, output });
-        } else if (!result.term.success()) return fail("{s}: a valid program was rejected:\n{s}", .{ name, output });
+        jobs[i] = .{
+            .index = i,
+            .root_arg = try std.fmt.allocPrint(arena, "-Mroot={s}", .{program}),
+            .ui_module = ui_module,
+        };
+        threads[i] = try std.Thread.spawn(.{}, CaseJob.run, .{&jobs[i]});
+    }
+    for (&threads) |*t| t.join();
+    for (jobs) |job| {
+        if (job.message) |msg| return fail("{s}", .{msg});
     }
 }
 
@@ -2589,10 +2638,9 @@ test "UI API: valid programs compile and mistakes fail with their own diagnostic
 
 const KeyAlgorithm = enum { rsa, ec };
 
-/// A developer key: the private key in PEM, for openssl to sign with, and
-/// the public key in DER, as a CRX carries it. Zig's std cannot sign with
-/// RSA, so openssl makes and uses both kinds. Made once per test run.
-const DeveloperKey = struct { private: []const u8, public: []const u8 };
+/// A developer key: ECDSA P-256 keys are generated and signed directly in Zig;
+/// RSA keys use openssl since Zig's std has no RSA signer. Made once per test run.
+const DeveloperKey = struct { private: []const u8 = "", public: []const u8, ec: ?Ecdsa.KeyPair = null };
 var rsa_key: ?DeveloperKey = null;
 var ec_key: ?DeveloperKey = null;
 
@@ -2606,17 +2654,27 @@ fn developerKey(algorithm: KeyAlgorithm) !DeveloperKey {
 }
 
 fn makeDeveloperKey(algorithm: KeyAlgorithm) !DeveloperKey {
+    // The keys outlive every test, so they stay out of the leak-checked allocator.
+    const lasting = std.heap.page_allocator;
+    if (algorithm == .ec) {
+        const key = Ecdsa.KeyPair.generate(io);
+        const public_sec1 = key.public_key.toUncompressedSec1();
+        var arena: std.heap.ArenaAllocator = .init(lasting);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const spki = try derElement(a, 0x30, &.{
+            // id-ecPublicKey, prime256v1
+            &.{ 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07 },
+            try derElement(a, 0x03, &.{ &.{0}, &public_sec1 }),
+        });
+        return .{ .public = try lasting.dupe(u8, spki), .ec = key };
+    }
     var work: Work = try .init();
     defer work.deinit();
     const private = try work.path("key.pem");
     const public = try work.path("key.der");
-    switch (algorithm) {
-        .rsa => try openssl(&.{ "genrsa", "-out", private, "2048" }),
-        .ec => try openssl(&.{ "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", private }),
-    }
+    try openssl(&.{ "genrsa", "-out", private, "2048" });
     try openssl(&.{ "pkey", "-in", private, "-pubout", "-outform", "DER", "-out", public });
-    // The keys outlive every test, so they stay out of the leak-checked allocator.
-    const lasting = std.heap.page_allocator;
     return .{
         .private = try cwd.readFileAlloc(io, private, lasting, .limited(1 << 16)),
         .public = try cwd.readFileAlloc(io, public, lasting, .limited(1 << 16)),
@@ -2676,19 +2734,52 @@ fn openssl(args: []const []const u8) !void {
 
 const HelperOutput = struct { code: u8, stdout: []const u8, stderr: []const u8 };
 
+const HelperServer = struct {
+    stdin: c.fd_t,
+    stdout: c.fd_t,
+    buf: std.ArrayList(u8) = .empty,
+    start: usize = 0,
+};
+var helper_server: ?HelperServer = null;
+
 fn packageHelper(w: *Work, args: []const []const u8) !HelperOutput {
-    var argv: [5][]const u8 = undefined;
-    argv[0] = paths.package_helper;
-    @memcpy(argv[1..][0..args.len], args);
-    const result = try std.process.run(w.alloc(), io, .{ .argv = argv[0 .. args.len + 1], .timeout = test_timeout });
-    return .{
-        .code = switch (result.term) {
-            .exited => |code| code,
-            else => 255,
-        },
-        .stdout = result.stdout,
-        .stderr = result.stderr,
-    };
+    if (helper_server == null) {
+        const child = try std.process.spawn(io, .{
+            .argv = &.{ paths.package_helper, "--serve" },
+            .stdin = .pipe,
+            .stdout = .pipe,
+            .stderr = .inherit,
+        });
+        closeOnExec(child.stdin.?.handle);
+        closeOnExec(child.stdout.?.handle);
+        helper_server = .{ .stdin = child.stdin.?.handle, .stdout = child.stdout.?.handle };
+    }
+    const server = &helper_server.?;
+    var req: Allocating = .init(w.alloc());
+    try std.json.Stringify.value(args, .{}, &req.writer);
+    try req.writer.writeByte('\n');
+    try writeFd(server.stdin, req.written());
+    while (true) {
+        const unread = server.buf.items[server.start..];
+        if (std.mem.indexOfScalar(u8, unread, '\n')) |nl| {
+            const line = unread[0..nl];
+            server.start += nl + 1;
+            const parsed = try std.json.parseFromSliceLeaky(struct { code: u8, stdout: []const u8 }, w.alloc(), line, .{ .allocate = .alloc_always });
+            return .{ .code = parsed.code, .stdout = parsed.stdout, .stderr = "" };
+        }
+        if (server.start > 0) {
+            std.mem.copyForwards(u8, server.buf.items[0..unread.len], unread);
+            server.buf.shrinkRetainingCapacity(unread.len);
+            server.start = 0;
+        }
+        var chunk: [4096]u8 = undefined;
+        const received = try readFd(server.stdout, &chunk);
+        if (received == 0) {
+            helper_server = null;
+            return error.HelperCrashed;
+        }
+        try server.buf.appendSlice(std.heap.page_allocator, chunk[0..received]);
+    }
 }
 
 const HelperResult = struct { code: u8, json: Value };
@@ -2789,7 +2880,7 @@ fn zipDeflate(w: *Work, data: []const u8) ![]const u8 {
     return out.written();
 }
 
-const Signing = struct { algorithm: KeyAlgorithm = .rsa, claimed: ?[]const u8 = null };
+const Signing = struct { algorithm: KeyAlgorithm = .ec, claimed: ?[]const u8 = null };
 
 /// A CRX3: the payload signed by a developer key, whose header claims
 /// the id `claimed` (by default the one the key really has).
@@ -2805,15 +2896,21 @@ fn signedCrx(w: *Work, payload: ?[]const u8, options: Signing) ![]u8 {
     try message.writer.writeInt(u32, @intCast(signed_header.written().len), .little);
     try message.writer.writeAll(signed_header.written());
     try message.writer.writeAll(zip);
-    const key_path = try w.path("developer.pem");
-    const message_path = try w.path("signed-data");
-    const signature_path = try w.path("signature");
-    try cwd.writeFile(io, .{ .sub_path = key_path, .data = developer.private });
-    try cwd.writeFile(io, .{ .sub_path = message_path, .data = message.written() });
-    try openssl(&.{ "dgst", "-sha256", "-sign", key_path, "-out", signature_path, message_path });
+    var ec_der: [Ecdsa.Signature.der_encoded_length_max]u8 = undefined;
+    const signature: []const u8 = if (developer.ec) |ec|
+        (try ec.sign(message.written(), null)).toDer(&ec_der)
+    else blk: {
+        const key_path = try w.path("developer.pem");
+        const message_path = try w.path("signed-data");
+        const signature_path = try w.path("signature");
+        try cwd.writeFile(io, .{ .sub_path = key_path, .data = developer.private });
+        try cwd.writeFile(io, .{ .sub_path = message_path, .data = message.written() });
+        try openssl(&.{ "dgst", "-sha256", "-sign", key_path, "-out", signature_path, message_path });
+        break :blk try cwd.readFileAlloc(io, signature_path, w.alloc(), .limited(4096));
+    };
     var proof: Allocating = .init(w.alloc());
     try protobufField(&proof.writer, 1, developer.public);
-    try protobufField(&proof.writer, 2, try cwd.readFileAlloc(io, signature_path, w.alloc(), .limited(4096)));
+    try protobufField(&proof.writer, 2, signature);
     var header: Allocating = .init(w.alloc());
     try protobufField(&header.writer, if (options.algorithm == .rsa) 2 else 3, proof.written());
     try protobufField(&header.writer, 10000, signed_header.written());
@@ -2830,7 +2927,7 @@ fn crxFile(w: *Work, version: u32, header_len: u32, header: []const u8, payload:
     return out.written();
 }
 
-const PrepareOptions = struct { algorithm: KeyAlgorithm = .rsa, expected: ?[]const u8 = null, publisher: bool = false, staging: ?[]const u8 = null };
+const PrepareOptions = struct { algorithm: KeyAlgorithm = .ec, expected: ?[]const u8 = null, publisher: bool = false, staging: ?[]const u8 = null };
 
 fn preparePackage(w: *Work, data: []const u8, options: PrepareOptions) !HelperResult {
     const package_path = try w.path("fixture.crx");
@@ -2847,9 +2944,7 @@ fn expectRefused(w: *Work, data: []const u8, options: PrepareOptions) !void {
 }
 
 fn checkPatterns(w: *Work, request: []const u8) !HelperResult {
-    const request_path = try w.path("patterns.json");
-    try cwd.writeFile(io, .{ .sub_path = request_path, .data = request });
-    return helperAnswer(w, &.{ "--patterns", request_path });
+    return helperAnswer(w, &.{ "--patterns-inline", request });
 }
 
 fn expectPatternsRefused(w: *Work, request: []const u8) !void {
@@ -3207,7 +3302,7 @@ test "extension package: a symlinked or world-writable staging root is refused" 
 test "extension package: store listing and redirect allowlists" {
     var w: Work = try .init();
     defer w.deinit();
-    const id = extensionId((try developerKey(.rsa)).public);
+    const id = extensionId((try developerKey(.ec)).public);
     const valid = [_][]const u8{
         &id,
         "https://chromewebstore.google.com/detail/original-fixture/" ++ id,

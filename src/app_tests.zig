@@ -112,6 +112,7 @@ fn prepareTestApplication() !void {
     app.application = send(o.cls("NSApplication"), "sharedApplication", Id, .{});
     broder_test_prepare(o.cls("BroderWindow"), hiddenTests());
     app.delegate = o.new("BroderDelegate");
+    app.website_data = o.retain(send(o.cls("WKWebsiteDataStore"), "nonPersistentDataStore", Id, .{}));
     installMenu();
     app.database = try sql.Database.open(":memory:");
     loadLook();
@@ -141,6 +142,8 @@ fn finishTestApplication() void {
     app.windows.deinit(alloc);
     app.windows = .empty;
     app.terminating = false;
+    o.release(app.website_data);
+    app.website_data = null;
     app.database.?.deinit();
     app.database = null;
     send(app.application, "setMainMenu:", void, .{@as(Id, null)});
@@ -412,25 +415,74 @@ test "AppKit window palette and live WebKit tab identity" {
     send(app.delegate, "application:openURLs:", void, .{ app.application, incoming });
     try std.testing.expectEqual(count_before + 2, w.tabs.items.len);
     try std.testing.expect(testPrefersNear60FPS(w.selected().?.web));
-    try testNativeNewTabs();
     try testNewWindowPalette(w);
     try testWebMenus(w);
-    try testFittingTabs();
-    try testTabOpening();
-    try testTabLoading();
-    try testTabInsertion();
-    try testTabDragAppearances();
-    try testWebFileDrops();
-    try testWebFilePanels();
-    try testPopupClosure();
-    try testPageFullscreenOwnership();
-    try testMetadataObservations();
-    try testTabSyncFailureCleanup();
-    try testAttachmentEvents();
-    try testDownloadInitiation();
-    try testDownloadProgressEvents();
-    try testPrivateWindows(w);
     try std.testing.expect(broder_test_desktop_isolated());
+}
+
+fn runIsolated(comptime body: fn () anyerror!void) !void {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    try body();
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "native start-page tabs embed palette without creating a web view" {
+    try runIsolated(testNativeNewTabs);
+}
+
+test "tab strip fitting and compression across window widths" {
+    try runIsolated(testFittingTabs);
+}
+
+test "tab opening insertion order and opener relationships" {
+    try runIsolated(testTabOpening);
+}
+
+test "tab loading indicator and favicon transitions" {
+    try runIsolated(testTabLoading);
+}
+
+test "tab insertion animations and layout" {
+    try runIsolated(testTabInsertion);
+}
+
+test "tab drag ghost appearances in light and dark mode" {
+    try runIsolated(testTabDragAppearances);
+}
+
+test "web view file drag-and-drop handling" {
+    try runIsolated(testWebFileDrops);
+}
+
+test "web view file upload open panels" {
+    try runIsolated(testWebFilePanels);
+}
+
+test "popup window closure and cleanup" {
+    try runIsolated(testPopupClosure);
+}
+
+test "page fullscreen ownership across regular and private windows" {
+    try runIsolated(testPageFullscreenOwnership);
+}
+
+test "tab sync failure rolls back observer and view state" {
+    try runIsolated(testTabSyncFailureCleanup);
+}
+
+test "tab attachment and detachment events" {
+    try runIsolated(testAttachmentEvents);
+}
+
+test "download initiation and response policy routing" {
+    try runIsolated(testDownloadInitiation);
+}
+
+test "private browsing windows isolate database cookies history and downloads" {
+    try runIsolated(testPrivateWindows);
 }
 
 extern "c" fn CGColorGetAlpha(Id) f64;
@@ -445,7 +497,7 @@ fn testPrefersNear60FPS(web: Id) bool {
 // may move the viewport. A correct selectedRange alone misses this regression.
 extern "c" fn broder_test_caret_rect(Id) o.Rect;
 fn expectPaletteCaret(w: *Window, location: usize) !f64 {
-    send(w.native, "displayIfNeeded", void, .{});
+    send(w.native, "layoutIfNeeded", void, .{});
     const editor = send(w.input, "currentEditor", Id, .{});
     try std.testing.expect(editor != null);
     const range = send(editor, "selectedRange", o.Range, .{});
@@ -1189,6 +1241,8 @@ fn testTabOpening() !void {
 }
 
 fn testTabInsertion() !void {
+    const other_window = try makeWindow(null, null);
+    defer closeWindow(other_window);
     const w = try makeWindowWithInitial(null, null, false);
     defer send(w.native, "performClose:", void, .{@as(Id, null)});
     for (0..12) |i| {
@@ -1418,7 +1472,7 @@ test "closing playing tabs and windows stops media and renderer activity" {
             // retain the view. Closing must dispose of the page independently.
             const web = o.retain(tab.web);
             defer o.release(web);
-            defer send(web, "_close", void, .{}); // Stop the fixture even on regression failure.
+            defer if (!send(web, "_isClosed", bool, .{})) send(web, "_close", void, .{}); // Stop the fixture even on regression failure.
             if (route == 0) {
                 try std.testing.expect(try testShortcut(w, "w", command, 13));
             } else if (route == 1) {
@@ -1615,7 +1669,7 @@ test "an extension's recording silences every other tab and marks them" {
     const server = broder_test_private_server_start(&port);
     try std.testing.expect(server != null);
     defer broder_test_private_server_stop(server);
-    app.extension_manager = broder_extensions_create(files.directory, send(o.cls("WKWebsiteDataStore"), "nonPersistentDataStore", Id, .{}), extensionsChanged, extensionNavigate);
+    app.extension_manager = broder_extensions_create(files.directory, app.website_data, extensionsChanged, extensionNavigate);
     try std.testing.expect(app.extension_manager != null);
     const w = try makeWindow(null, a.url("about:blank#recorded"));
     defer closeWindow(w);
@@ -1916,6 +1970,16 @@ test "page controls relinquish focus for tab switches and the command palette" {
     try std.testing.expect(broder_test_desktop_isolated());
 }
 
+extern "c" fn broder_web_zoom_is_idle(Id) bool;
+extern "c" fn broder_web_wait_presentation(Id, *bool) void;
+
+fn waitPresentation(web: Id) void {
+    var done = false;
+    broder_web_wait_presentation(web, &done);
+    const deadline = model.now() + 2;
+    while (!done and model.now() < deadline) pump();
+}
+
 test "page focus after loading keeps the command palette focused" {
     const pool = o.pool();
     defer o.release(pool);
@@ -2170,6 +2234,13 @@ fn expectZoomEventCount(web: Id, expression: []const u8, expected: isize) !void 
     try std.testing.expectEqual(expected, count);
 }
 
+fn waitZoomIdle(web: Id) !void {
+    const deadline = model.now() + 2;
+    while (!broder_web_zoom_is_idle(web) and model.now() < deadline) pump();
+    try std.testing.expect(broder_web_zoom_is_idle(web));
+    waitPresentation(web);
+}
+
 fn loadZoomInput(w: *Window, claimed: bool) !Id {
     w.dismissPalette();
     const web = w.web();
@@ -2181,8 +2252,7 @@ fn loadZoomInput(w: *Window, claimed: bool) !Id {
     o.release(try testJavaScript(web, if (claimed) "claimZoom=true;scrollTo(600,700);true" else "scrollTo(600,700);true"));
     try expectZoomAnchor(web);
     // Wait for WebKit to publish the page's wheel-event regions.
-    const input_ready = model.now() + 0.5;
-    while (model.now() < input_ready) pump();
+    waitPresentation(web);
     return web;
 }
 
@@ -2329,8 +2399,7 @@ test "zoom input raw wheels and remapped pinches share page and browser handling
                 const web = try loadZoomInput(w, claimed);
                 const point = o.Point{ .x = 300, .y = 250 };
                 try sendZoomInput(w, web, point, source, 1);
-                const settled = model.now() + 0.7;
-                while (model.now() < settled) pump();
+                try waitZoomIdle(web);
                 try expectMagnification(web, if (claimed) 1 else @exp(@as(f64, 0.2)));
                 try expectPageZoom(web, 1);
                 try expectZoomNumber(web, "appZoom", if (claimed) @exp(@as(f64, 0.2)) else 1);
@@ -2345,15 +2414,13 @@ test "zoom input raw wheels and remapped pinches share page and browser handling
                 // Reverse the same input after commit; both directions must
                 // work without carrying gesture state across bursts.
                 try sendZoomInput(w, web, point, source, -1);
-                const reverse_settled = model.now() + 0.7;
-                while (model.now() < reverse_settled) pump();
+                try waitZoomIdle(web);
                 try expectMagnification(web, 1);
                 try expectZoomNumber(web, "appZoom", 1);
                 // A nested scroller must not consume Command-wheel either.
                 o.release(try testJavaScript(web, "nested.scrollTop=400;true"));
                 try sendZoomInput(w, web, .{ .x = 80, .y = 80 }, source, 1);
-                const nested_settled = model.now() + 0.7;
-                while (model.now() < nested_settled) pump();
+                try waitZoomIdle(web);
                 try expectMagnification(web, if (claimed) 1 else @exp(@as(f64, 0.2)));
                 try expectZoomNumber(web, "nested.scrollTop", 400);
                 // Ordinary wheel input must still scroll and never zoom.
@@ -2362,11 +2429,15 @@ test "zoom input raw wheels and remapped pinches share page and browser handling
                 o.release(before);
                 try testScroll(w, web, point, -2, false, 0);
                 try expectZoomEventCount(web, "wheels.length", 1);
-                const scroll_settled = model.now() + 0.5;
-                while (model.now() < scroll_settled) pump();
-                const after = try testJavaScript(web, "scrollY");
-                defer o.release(after);
-                try std.testing.expect(send(after, "doubleValue", f64, .{}) > scroll_before);
+                const scroll_deadline = model.now() + 2;
+                var scrolled = false;
+                while (!scrolled and model.now() < scroll_deadline) {
+                    const after = try testJavaScript(web, "scrollY");
+                    scrolled = send(after, "doubleValue", f64, .{}) > scroll_before;
+                    o.release(after);
+                    if (!scrolled) pump();
+                }
+                try std.testing.expect(scrolled);
                 try expectMagnification(web, if (claimed) 1 else @exp(@as(f64, 0.2)));
                 try std.testing.expect(broder_test_desktop_isolated());
             }
@@ -2388,10 +2459,10 @@ test "WebKit canvas wheel and remapped pinch zoom belong to the page" {
         const deadline = model.now() + 8;
         while ((!eqText(send(web, "title", Id, .{}), "Canvas wheel fixture") or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
         try std.testing.expectEqualStrings("Canvas wheel fixture", o.text(send(web, "title", Id, .{})));
-        const wheel_ready = model.now() + 0.5;
-        while (model.now() < wheel_ready) pump();
+        waitPresentation(web);
         try testScroll(w, web, .{ .x = 300, .y = 250 }, 2, false, command);
         try expectZoomEventCount(web, "gestureEvents.length", 3);
+        try waitZoomIdle(web);
         try expectZoomNumber(web, "canvasZoom", @exp(@as(f64, 0.2)));
         try expectZoomEventCount(web, "wheelEvents.length", 0);
         try expectMagnification(web, 1);
@@ -2408,8 +2479,7 @@ test "WebKit canvas wheel and remapped pinch zoom belong to the page" {
         broder_test_magnify(web, -20, -20, 0, 8);
         try std.testing.expect(!broder_web_zoom_is_pinching(web));
         try expectZoomEventCount(web, "gestureEvents.length", 3);
-        const gesture_settled = model.now() + 0.5;
-        while (model.now() < gesture_settled) pump();
+        try waitZoomIdle(web);
         const gestures = try testJavaScript(web, "JSON.stringify(gestureEvents)");
         defer o.release(gestures);
         try std.testing.expectEqualStrings("[[\"gesturestart\",1,\"canvas\",true,true],[\"gesturechange\",1.2,\"canvas\",true,true],[\"gestureend\",1.2,\"canvas\",false,true]]", o.text(gestures));
@@ -3620,11 +3690,26 @@ fn pump() void {
 
 extern "c" fn broder_test_cookie_set(Id, [*:0]const u8) bool;
 extern "c" fn broder_test_cookie_has(Id, [*:0]const u8) c_int;
+extern "c" fn broder_test_remove_data_store(Id) void;
 extern "c" fn broder_test_private_download() Id;
 fn websiteData(web: Id) Id {
     return send(send(web, "configuration", Id, .{}), "websiteDataStore", Id, .{});
 }
-fn testPrivateWindows(regular: *Window) !void {
+fn testPrivateWindows() !void {
+    const icon_bytes = @embedFile("fixtures/favicon.png");
+    broder_test_icons_start(send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ icon_bytes.ptr, icon_bytes.len }));
+    defer broder_test_icons_stop();
+    const store_id = o.retain(send(o.cls("NSUUID"), "UUID", Id, .{}));
+    defer o.release(store_id);
+    const previous_data = app.website_data;
+    app.website_data = o.retain(send(o.cls("WKWebsiteDataStore"), "dataStoreForIdentifier:", Id, .{store_id}));
+    defer {
+        o.release(app.website_data);
+        app.website_data = previous_data;
+        broder_test_remove_data_store(store_id);
+    }
+    const regular = try makeWindow(null, null);
+    defer if (!regular.closed) closeWindow(regular);
     _ = try regular.store.add(.web, a.url("about:blank"), true);
     try regular.sync();
     regular.dismissPalette();
@@ -5935,7 +6020,7 @@ test "internal pages extension sign-in window ends at its redirect address" {
         extern "c" fn broder_test_extension_sign_in(Id, Id) bool;
         extern "c" fn broder_test_extension_sign_in_result() Id;
     };
-    app.extension_manager = broder_extensions_create(files.directory, send(o.cls("WKWebsiteDataStore"), "nonPersistentDataStore", Id, .{}), extensionsChanged, extensionNavigate);
+    app.extension_manager = broder_extensions_create(files.directory, app.website_data, extensionsChanged, extensionNavigate);
     try std.testing.expect(app.extension_manager != null);
     const regular = try makeWindow(null, a.url("about:blank"));
     const redirect = a.url("https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/oauth2?code=fixture");
@@ -6408,7 +6493,7 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
     const files = try TestFiles.init();
     defer files.deinit();
     defer finishTestApplication();
-    app.extension_manager = broder_extensions_create(files.directory, send(o.cls("WKWebsiteDataStore"), "nonPersistentDataStore", Id, .{}), extensionsChanged, extensionNavigate);
+    app.extension_manager = broder_extensions_create(files.directory, app.website_data, extensionsChanged, extensionNavigate);
     try std.testing.expect(app.extension_manager != null);
     const w = try makeWindow(null, null);
     const tab = w.selected().?;

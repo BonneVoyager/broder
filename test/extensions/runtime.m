@@ -201,10 +201,10 @@ static void TestDiagnostics(NSURL *profile) {
     WKWebExtensionController *controller=[[WKWebExtensionController alloc] initWithConfiguration:configuration];
     NSError *loadError;
     if (context) [controller loadExtensionContext:context error:&loadError];
-    __block BOOL finished=NO;
-    [context loadBackgroundContentWithCompletionHandler:^(NSError *error){finished=YES;}];
-    Until(10,^BOOL{return finished && context.errors.count>0;});
-    NSString *errorText=[NSString stringWithContentsOfFile:[journal pathForExtension:context.uniqueIdentifier] encoding:NSUTF8StringEncoding error:nil];
+    // WebKit never calls this back for a missing worker, so wait for the record.
+    [context loadBackgroundContentWithCompletionHandler:^(NSError *error){}];
+    __block NSString *errorText;
+    Until(10,^BOOL{errorText=[NSString stringWithContentsOfFile:[journal pathForExtension:context.uniqueIdentifier] encoding:NSUTF8StringEncoding error:nil];return context.errors.count>0 && [errorText containsString:@"runtime.error"];});
     Check(context.errors.count>0 && [errorText containsString:@"runtime.error"],@"actual WebKit missing-worker runtime error persists in extension diagnostics");
     if (context.loaded) [controller unloadExtensionContext:context error:nil];
     [journal forgetContext:context];
@@ -297,24 +297,30 @@ static void TestCookies(BREManager *manager, BREEntry *entry, WKWebView *view, W
     if (!result || [[result allValues] containsObject:@NO]) fprintf(stderr,"cookie regression flags: %s\n",result.description.UTF8String);
     Sync(manager,@[]); window.contentView=[NSView new]; [window close];
 }
-static void TestPersistentLifecycle(NSURL *profile, NSURL *fixture) {
+// WebKit treats loads in a persistent controller's first seconds as restoration,
+// and a user-reviewed install comes after that. So this makes the controller and
+// returns the rest of the test, to run after the other tests have used the time.
+static void (^StartPersistentLifecycle(NSURL *profile, NSURL *fixture))(void) {
     NSUUID *storeIdentifier=NSUUID.UUID;
+    void (^finish)(void);
     @autoreleasepool {
-        WKWebsiteDataStore *store=[WKWebsiteDataStore dataStoreForIdentifier:storeIdentifier];
+        __block WKWebsiteDataStore *store=[WKWebsiteDataStore dataStoreForIdentifier:storeIdentifier];
         NSURL *directory=[profile URLByAppendingPathComponent:@"persistent-lifecycle" isDirectory:YES];
-        void *handle=broder_extensions_create((__bridge void *)directory,(__bridge void *)store,NULL,Navigate);
-        BREManager *manager=(__bridge BREManager *)handle;
+        __block void *handle=broder_extensions_create((__bridge void *)directory,(__bridge void *)store,NULL,Navigate);
+        __block BREManager *manager=(__bridge BREManager *)handle;
+        NSTimeInterval started=NSProcessInfo.processInfo.systemUptime;
         NSDictionary *ownedStores=@{@"controller":manager.storageID.UUIDString,@"website":storeIdentifier.UUIDString};
         [[NSJSONSerialization dataWithJSONObject:ownedStores options:0 error:nil] writeToURL:[profile URLByAppendingPathComponent:@"lifecycle-cleanup.json"] atomically:YES];
         Check(manager.controller.configuration.persistent && store.persistent,@"lifecycle regression uses unique persistent controller and website store");
-        // WebKit treats loads during its initial controller startup window as
-        // restoration. A user-reviewed new install occurs after that window.
-        Until(6,^BOOL{return NO;});
         NSString *identifier=@"ffffffffffffffffffffffffffffffff";
         NSURL *candidate=[manager.staging URLByAppendingPathComponent:@"lifecycle-fixture" isDirectory:YES];
         [NSFileManager.defaultManager copyItemAtURL:fixture toURL:candidate error:nil];
         __block BOOL prepared=NO; __block NSError *error;
         [manager acceptDirectory:candidate identifier:identifier metadata:@{@"permissions":@[@"storage",@"tabs",@"activeTab",@"cookies",@"contextMenus",@"sidePanel",@"declarativeNetRequest"],@"grantableHostPermissions":@[@"http://127.0.0.1/*",@"https://cookies.example.test/*"],@"warnings":@[]} completion:^(NSError *failure){error=failure;prepared=YES;}];
+        finish=[^{
+    @autoreleasepool {
+        NSTimeInterval warmup=6-(NSProcessInfo.processInfo.systemUptime-started);
+        if (warmup>0) Until(warmup,^BOOL{return NO;});
         Until(15,^BOOL{return prepared;});
         Check(!error && Request(manager,@"extensions.install",@{@"token":manager.pending[@"token"] ?: @""})[@"error"]==NSNull.null,@"persistent lifecycle fixture installs through review path");
         __block NSDictionary *state;
@@ -369,17 +375,31 @@ static void TestPersistentLifecycle(NSURL *profile, NSURL *fixture) {
         Check(cleanup[@"error"]==NSNull.null,@"persistent lifecycle fixture removes extension data before cleanup");
         broder_extensions_destroy(handle); manager=nil; store=nil;
     }
-    __block BOOL removed=NO; __block NSError *removalError;
-    [WKWebsiteDataStore removeDataStoreForIdentifier:storeIdentifier completionHandler:^(NSError *error){removalError=error;removed=YES;}];
-    Check(Until(15,^BOOL{return removed;}) && !removalError,@"unique persistent lifecycle website store is removed after regression");
+    // The store can stay in use for a moment after its controller is gone.
+    __block BOOL removed=NO, removing=NO; __block NSError *removalError;
+    Check(Until(15,^BOOL{
+        if (!removed && !removing) {
+            removing=YES;
+            [WKWebsiteDataStore removeDataStoreForIdentifier:storeIdentifier completionHandler:^(NSError *failure){removalError=failure;removing=NO;removed=!failure;}];
+        }
+        return removed;
+    }),@"unique persistent lifecycle website store is removed after regression");
     if (removalError) fprintf(stderr,"lifecycle store cleanup %s: %s\n",storeIdentifier.UUIDString.UTF8String,removalError.description.UTF8String);
+        } copy];
+    }
+    return finish;
 }
 int main(int argc,const char *argv[]) { @autoreleasepool {
     setvbuf(stdout,NULL,_IOLBF,0);
     if (argc!=4) return 2;
     [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    // No App Nap or timer coalescing: the capture checks measure time.
+    id activity=[NSProcessInfo.processInfo beginActivityWithOptions:(NSActivityUserInitiatedAllowingIdleSystemSleep|NSActivityLatencyCritical) reason:@"Running extension runtime tests."];
+    (void)activity;
     NSURL *profile=[NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[1]] isDirectory:YES];
     NSURL *fixture=[NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[2]] isDirectory:YES];
+    void (^finishLifecycle)(void)=StartPersistentLifecycle(profile,fixture);
     NSString *page=[NSString stringWithUTF8String:argv[3]];
     WKWebsiteDataStore *store=WKWebsiteDataStore.nonPersistentDataStore;
     void *handle=broder_extensions_create((__bridge void *)profile,(__bridge void *)store,NULL,Navigate);
@@ -992,6 +1012,6 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     TestDiagnostics(profile);
     TestSavedAddress(profile,fixture);
     TestHostGrantRestoration(profile,fixture);
-    TestPersistentLifecycle(profile,fixture);
+    finishLifecycle();
     [window close]; fprintf(stdout,"%lu checks, %lu failures\n",(unsigned long)Checks,(unsigned long)Failures); return Failures ? 1 : 0;
 } }

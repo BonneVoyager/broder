@@ -64,7 +64,7 @@ static BOOL waitFor(BOOL (^predicate)(void), NSTimeInterval seconds) {
     NSDate *until = [NSDate dateWithTimeIntervalSinceNow:seconds];
     do {
         if (predicate()) return YES;
-        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.004]];
     } while (until.timeIntervalSinceNow > 0);
     return predicate();
 }
@@ -73,7 +73,10 @@ static id js(WKWebView *web, NSString *script) {
     __block id result;
     __block NSError *failure;
     [web callAsyncJavaScript:script arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id value, NSError *error) { result=value; failure=error; done=YES; }];
-    if (!waitFor(^BOOL { return done; }, 10) || failure) {
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:10];
+    while (!done && until.timeIntervalSinceNow > 0)
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    if (!done || failure) {
         fprintf(stderr,"Internal host JavaScript failed: %s\n", failure.description.UTF8String ?: "timeout"); return nil;
     }
     return result;

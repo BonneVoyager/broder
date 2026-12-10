@@ -30,8 +30,8 @@ zig build test-internal -Doptimize=debug --summary all   # internal pages in rea
 zig build test-agent -Doptimize=debug --summary all      # agent server, HTTP bridge and chat tab, plus the agent JavaScript
 ```
 
-For a single area, filter the native tests by test name. The filter selects
-only native tests; the other four parts still run:
+For a single area, filter native and fixture tests by name at runtime (without
+recompiling, and skipping the JavaScript and extension-runtime suites):
 
 ```sh
 zig build test -Doptimize=debug -Dtest-filter=OAuth --summary all

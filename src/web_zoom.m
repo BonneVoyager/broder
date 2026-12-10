@@ -142,6 +142,10 @@ bool broder_web_zoom_is_pinching(void *value) {
     BroderWebZoom *zoom = objc_getAssociatedObject((__bridge WKWebView *)value, &zoomKey);
     return zoom.pinch != nil;
 }
+bool broder_web_zoom_is_idle(void *value) {
+    BroderWebZoom *zoom = objc_getAssociatedObject((__bridge WKWebView *)value, &zoomKey);
+    return !zoom || (!zoom.wheel && !zoom.pinch && !zoom.waiting && !zoom.events.count);
+}
 
 void broder_web_zoom_event(void *value, void *eventValue) {
     WKWebView *web = (__bridge WKWebView *)value;

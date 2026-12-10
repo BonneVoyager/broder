@@ -171,6 +171,39 @@ void broder_test_prepare(void *windowClass, bool hidden) {
 bool broder_test_inspector_guard_ready(void) { return !hiddenTests || inspectorGuardInstalled; }
 bool broder_test_inspector_presentation_attempted(void) { return !hiddenTests || inspectorPresentationAttempts > 0; }
 
+// Retain empty WKProcessPool shells across tests in the shard process: closed
+// WKWebViews still terminate their WebContent processes via _close, while
+// avoiding a macOS 27 WebKit race between ~WebProcessPool on the main thread
+// and IPC::StreamConnectionWorkQueue::processStreams on GPU stream teardown.
+static NSMutableSet<WKProcessPool *> *retainedProcessPools;
+static id (*originalWebViewInit)(id, SEL, NSRect, WKWebViewConfiguration *);
+static id testWebViewInit(WKWebView *self, SEL command, NSRect frame, WKWebViewConfiguration *configuration) {
+    if (configuration.processPool) {
+        if (!retainedProcessPools) retainedProcessPools = [NSMutableSet new];
+        [retainedProcessPools addObject:configuration.processPool];
+    }
+    return originalWebViewInit(self, command, frame, configuration);
+}
+__attribute__((constructor)) static void installTestProcessPoolRetention(void) {
+    Method init = class_getInstanceMethod(WKWebView.class, @selector(initWithFrame:configuration:));
+    if (init) originalWebViewInit = (void *)method_setImplementation(init, (IMP)testWebViewInit);
+}
+
+@interface WKWebView (BroderTestPresentation)
+- (void)_doAfterNextPresentationUpdate:(void (^)(void))completion;
+@end
+
+// Waits for two presentation updates, so the web process has seen what came before.
+void broder_web_wait_presentation(void *value, bool *done) {
+    WKWebView *web = (__bridge WKWebView *)value;
+    if (!web) { *done = true; return; }
+    [web _doAfterNextPresentationUpdate:^{
+        [web _doAfterNextPresentationUpdate:^{
+            *done = true;
+        }];
+    }];
+}
+
 bool broder_test_desktop_isolated(void) {
     if (!hiddenTests) return true;
     if (!presentationGuardInstalled || unexpectedWindowOrders || NSApp.active || NSApp.activationPolicy != NSApplicationActivationPolicyProhibited) return false;
@@ -835,7 +868,7 @@ bool broder_test_cookie_set(void *storeValue, const char *value) {
     [store setCookie:cookie completionHandler:^{ done = YES; }];
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:8];
     while (!done && deadline.timeIntervalSinceNow > 0)
-        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
     return done;
 }
 int broder_test_cookie_has(void *storeValue, const char *value) {
@@ -847,8 +880,15 @@ int broder_test_cookie_has(void *storeValue, const char *value) {
     }];
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:8];
     while (!done && deadline.timeIntervalSinceNow > 0)
-        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
     return done ? (found ? 1 : 0) : -1;
+}
+void broder_test_remove_data_store(void *identifierValue) {
+    __block BOOL done = NO;
+    [WKWebsiteDataStore removeDataStoreForIdentifier:(__bridge NSUUID *)identifierValue completionHandler:^(NSError *error) { (void)error; done = YES; }];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:8];
+    while (!done && deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
 }
 // Implements only the WKDownload messages used by the routing test.
 @interface BroderPrivateDownloadFixture : NSObject
@@ -943,23 +983,39 @@ void *broder_test_tls_delegate(void *value, int port) {
 
 extern const char *broder_test_fixture(void);
 
+static const void *BroderServerInputKey = &BroderServerInputKey;
 static void *startBrowserServer(int *port, BOOL tls) {
     NSTask *task = [NSTask new];
     task.executableURL = [NSURL fileURLWithPath:@(broder_test_fixture())];
     task.arguments = tls ? @[@"serve", @"--tls"] : @[@"serve"];
-    NSPipe *output = [NSPipe pipe];
+    NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
+    env[@"BRODER_WATCH_STDIN"] = @"1";
+    task.environment = env;
+    NSPipe *input = [NSPipe pipe], *output = [NSPipe pipe];
+    task.standardInput = input;
     task.standardOutput = output;
+    task.standardError = NSFileHandle.fileHandleWithNullDevice;
     NSError *error = nil;
     if (![task launchAndReturnError:&error]) return NULL;
-    NSData *line = output.fileHandleForReading.availableData;
+    [input.fileHandleForReading closeFile];
+    objc_setAssociatedObject(task, BroderServerInputKey, input.fileHandleForWriting, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSMutableData *line = [NSMutableData data];
+    while (line.length < 16) {
+        NSData *byte = [output.fileHandleForReading readDataOfLength:1];
+        if (!byte.length || ((const uint8_t *)byte.bytes)[0] == '\n') break;
+        [line appendData:byte];
+    }
+    [output.fileHandleForReading closeFile];
     *port = [[[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding] intValue];
-    if (*port <= 0) { if (task.running) [task terminate]; [task waitUntilExit]; return NULL; }
+    if (*port <= 0) { [input.fileHandleForWriting closeFile]; if (task.running) [task terminate]; [task waitUntilExit]; return NULL; }
     return (__bridge_retained void *)task;
 }
 void *broder_test_private_server_start(int *port) { return startBrowserServer(port, NO); }
 void *broder_test_https_server_start(int *port) { return startBrowserServer(port, YES); }
 void broder_test_private_server_stop(void *value) {
     NSTask *task = (__bridge_transfer NSTask *)value;
+    NSFileHandle *writer = objc_getAssociatedObject(task, BroderServerInputKey);
+    [writer closeFile];
     if (task.running) [task terminate];
     [task waitUntilExit];
 }

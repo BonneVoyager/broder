@@ -31,46 +31,37 @@ pub fn build(b: *std.Build) void {
     const fixture_options = b.addOptions();
     fixture_options.addOptionPath("path", fixture.getEmittedBin());
 
-    const filter = b.option([]const u8, "test-filter", "Run native tests matching this name");
-    const tests = b.addTest(.{ .root_module = nativeModule(b, target, optimize, sdk, rui_module, rui_swift_lib, "src/tests.zig"), .filters = if (filter) |f| &.{f} else &.{} });
+    const test_runner: std.Build.Step.Compile.TestRunner = .{ .path = b.path("test/runner.zig"), .mode = .server };
+    const filter = b.option([]const u8, "test-filter", "Run native and fixture tests matching this name");
+    const update_tab_snapshots = b.option(bool, "update-tab-snapshots", "Update the checked-in native tab screenshot baselines") orelse false;
+    const visible_tests = b.option(bool, "visible-tests", "Show test windows on the desktop (default: hidden)") orelse false;
+    const snapshot = b.option([]const u8, "snapshot", "Save a native test-window PNG");
+    const tab_snapshots = b.option([]const u8, "tab-snapshots", "Directory for native fitting, insertion, and loading tab PNGs in light and dark appearances");
+
+    const tests = b.addTest(.{
+        .root_module = nativeModule(b, target, optimize, sdk, rui_module, rui_swift_lib, "src/tests.zig"),
+        .test_runner = test_runner,
+    });
     tests.root_module.addOptions("test_fixture", fixture_options);
     tests.root_module.addAnonymousImport("fido_vectors", .{ .root_source_file = b.path("test/fido_vectors.zig") });
     tests.root_module.strip = strip;
-    tests.root_module.addCSourceFile(.{ .file = b.path("test/native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
-    tests.root_module.addCSourceFile(.{ .file = b.path("test/permissions.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
-    tests.root_module.addCSourceFile(.{ .file = b.path("test/fido_native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
-    tests.root_module.addCSourceFile(.{ .file = b.path("test/tab_snapshots.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
-    tests.root_module.addCSourceFile(.{ .file = b.path("test/internal/host.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
-    const run_tests = b.addRunArtifact(tests);
-    run_tests.setCwd(b.path("."));
-    if (b.option(bool, "update-tab-snapshots", "Update the checked-in native tab screenshot baselines") orelse false) {
-        run_tests.setEnvironmentVariable("BRODER_UPDATE_TAB_SNAPSHOTS", "1");
-        run_tests.has_side_effects = true;
-    } else {
-        run_tests.removeEnvironmentVariable("BRODER_UPDATE_TAB_SNAPSHOTS");
-        // Baseline-only edits must invalidate Zig's cached native test result.
-        for ([_][]const u8{ "dark", "light" }) |appearance| {
-            for ([_][]const u8{ "24-tabs", "2-tabs-680pt", "2-tabs-1180pt", "4-tabs-680pt", "4-tabs-1180pt", "12-tabs-680pt", "12-tabs-1180pt", "favicon-loading", "favicon-loaded", "favicon-loading-inactive", "favicon-loading-filled", "tab-drag-ghost" }) |name| {
-                run_tests.addFileInput(b.path(b.fmt("test/snapshots/tabs/{s}-{s}.png", .{ appearance, name })));
-            }
-        }
-    }
-    run_tests.addFileInput(b.path("test/fixtures/playback.mp4"));
-    if (b.option(bool, "visible-tests", "Show test windows on the desktop (default: hidden)") orelse false) {
-        run_tests.setEnvironmentVariable("BRODER_VISIBLE_TESTS", "1");
-        run_tests.has_side_effects = true;
-    } else run_tests.removeEnvironmentVariable("BRODER_VISIBLE_TESTS");
-    const snapshot = b.option([]const u8, "snapshot", "Save a native test-window PNG");
-    if (snapshot) |path| {
-        run_tests.setEnvironmentVariable("BRODER_SNAPSHOT", path);
-        run_tests.has_side_effects = true;
-    }
-    if (b.option([]const u8, "tab-snapshots", "Directory for native fitting, insertion, and loading tab PNGs in light and dark appearances")) |path| {
-        run_tests.setEnvironmentVariable("BRODER_TAB_SNAPSHOTS", path);
-        run_tests.has_side_effects = true;
-    }
+    for ([_][]const u8{ "test/native.m", "test/permissions.m", "test/fido_native.m", "test/tab_snapshots.m", "test/internal/host.m" }) |source|
+        tests.root_module.addCSourceFile(.{ .file = b.path(source), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+
     const test_step = b.step("test", "Run every test: native, fixture, JavaScript and extension runtime");
-    test_step.dependOn(&run_tests.step);
+    const native_shards: usize = if (filter != null or update_tab_snapshots or visible_tests or snapshot != null or tab_snapshots != null) 1 else 8;
+    for (0..native_shards) |shard_index| {
+        const run_tests = addNativeTestRun(b, tests, .{
+            .filters = if (filter) |f| &.{f} else &.{},
+            .shard_index = shard_index,
+            .shard_count = native_shards,
+            .update_tab_snapshots = update_tab_snapshots,
+            .visible_tests = visible_tests,
+            .snapshot = snapshot,
+            .tab_snapshots = tab_snapshots,
+        });
+        test_step.dependOn(&run_tests.step);
+    }
 
     // The installer, extension package and UI API tests in test/fixture.zig.
     const package_helper = addObjcProgram(b, target, sdk, "broder-package-helper", &.{ "src/extension_package.m", "src/extension_patterns.m", "test/extensions/package_main.m" }, &.{ "Foundation", "Security", "WebKit" }, &.{ "-fobjc-arc", "-fblocks", "-Wno-deprecated-declarations", "-DBRODER_EXTENSION_PACKAGE_TESTING=1" });
@@ -82,21 +73,27 @@ pub fn build(b: *std.Build) void {
     const fixture_tests = b.addTest(.{
         .name = "broder-fixture-tests",
         .root_module = b.createModule(.{ .root_source_file = b.path("test/fixture.zig"), .target = target, .optimize = optimize, .link_libc = true }),
+        .test_runner = test_runner,
     });
     fixture_tests.root_module.addOptions("fixture_paths", fixture_paths);
-    const run_fixture_tests = b.addRunArtifact(fixture_tests);
-    run_fixture_tests.setCwd(b.path("."));
-    // The UI API test compiles programs against src/ui.zig, and the installer packs these.
-    run_fixture_tests.addFileInput(b.path("src/ui.zig"));
-    for ([_][]const u8{ "resources/Info.plist", "resources/AppIcon.icns", "resources/Broder.entitlements" }) |input| run_fixture_tests.addFileInput(b.path(input));
-    test_step.dependOn(&run_fixture_tests.step);
-    b.step("test-fixture", "Run the installer, extension package and UI API tests").dependOn(&run_fixture_tests.step);
+    const fixture_step = b.step("test-fixture", "Run the installer, extension package and UI API tests");
+    const fixture_shards: usize = if (filter != null) 1 else 4;
+    for (0..fixture_shards) |shard_index| {
+        const run_fixture_tests = b.addRunArtifact(fixture_tests);
+        run_fixture_tests.setCwd(b.path("."));
+        if (filter) |f| run_fixture_tests.addArg(b.fmt("--filter={s}", .{f}));
+        if (fixture_shards > 1) run_fixture_tests.addArg(b.fmt("--shard={d}/{d}", .{ shard_index, fixture_shards }));
+        // The UI API test compiles programs against src/ui.zig, and the installer packs these.
+        run_fixture_tests.addFileInput(b.path("src/ui.zig"));
+        for ([_][]const u8{ "resources/Info.plist", "resources/AppIcon.icns", "resources/Broder.entitlements" }) |input| run_fixture_tests.addFileInput(b.path(input));
+        test_step.dependOn(&run_fixture_tests.step);
+        fixture_step.dependOn(&run_fixture_tests.step);
+    }
+
     // The JavaScript suites, in a hidden web view the fixture opens.
     const ui_checks = addJavaScriptSuite(b, fixture, "internal/ui/test.js", &.{ "resources/internal", "test/internal/ui" });
-    test_step.dependOn(&ui_checks.step);
     b.step("test-ui", "Run internal-page UI and bridge-client tests").dependOn(&ui_checks.step);
     const agent_checks = addJavaScriptSuite(b, fixture, "agent/test.js", &.{ "resources/agent", "test/agent" });
-    test_step.dependOn(&agent_checks.step);
 
     // The extension runtime in a real WebKit extension controller. With
     // `zig build test-extensions -- --tap` it also records the test's own sound.
@@ -107,31 +104,28 @@ pub fn build(b: *std.Build) void {
     run_runtime.addArtifactArg(runtime);
     run_runtime.addPassthruArgs();
     run_runtime.addFileInput(b.path("src/extensions_runtime.m"));
+    run_runtime.addFileInput(b.path("src/extension_compat.js"));
     addDirectoryInputs(b, run_runtime, "test/extensions/fixture");
     const extension_step = b.step("test-extensions", "Run WebExtension package, runtime, and compatibility checks");
     extension_step.dependOn(&run_runtime.step);
-    extension_step.dependOn(&run_fixture_tests.step);
-    test_step.dependOn(&run_runtime.step);
+    extension_step.dependOn(fixture_step);
+
+    if (filter == null) {
+        test_step.dependOn(&ui_checks.step);
+        test_step.dependOn(&agent_checks.step);
+        test_step.dependOn(&run_runtime.step);
+    }
+
     const lanes = .{
         .{ "test-services", "Run internal page service and route tests", &.{ "internal history", "bookmark", "settings mutations", "internal routes", "extension requests" } },
         .{ "test-internal", "Run actual WebKit internal page integration tests", &.{ "internal host", "internal pages" } },
         .{ "test-agent", "Run agent server, HTTP bridge and chat tab tests", &.{"agent"} },
     };
     inline for (lanes) |lane| {
-        const selected = b.addTest(.{ .root_module = nativeModule(b, target, optimize, sdk, rui_module, rui_swift_lib, "src/tests.zig"), .filters = lane[2] });
-        selected.root_module.strip = strip;
-        selected.root_module.addAnonymousImport("fido_vectors", .{ .root_source_file = b.path("test/fido_vectors.zig") });
-        selected.root_module.addOptions("test_fixture", fixture_options);
-        for ([_][]const u8{ "test/native.m", "test/permissions.m", "test/fido_native.m", "test/tab_snapshots.m", "test/internal/host.m" }) |source|
-            selected.root_module.addCSourceFile(.{ .file = b.path(source), .flags = &.{ "-fobjc-arc", "-fblocks" } });
-        const run_selected = b.addRunArtifact(selected);
-        run_selected.setCwd(b.path("."));
-        run_selected.removeEnvironmentVariable("BRODER_VISIBLE_TESTS");
-        run_selected.removeEnvironmentVariable("BRODER_UPDATE_TAB_SNAPSHOTS");
-        if (snapshot) |path| {
-            run_selected.setEnvironmentVariable("BRODER_SNAPSHOT", path);
-            run_selected.has_side_effects = true;
-        } else run_selected.removeEnvironmentVariable("BRODER_SNAPSHOT");
+        const run_selected = addNativeTestRun(b, tests, .{
+            .filters = lane[2],
+            .snapshot = snapshot,
+        });
         const lane_step = b.step(lane[0], lane[1]);
         lane_step.dependOn(&run_selected.step);
         if (comptime std.mem.eql(u8, lane[0], "test-agent")) lane_step.dependOn(&agent_checks.step);
@@ -147,6 +141,53 @@ pub fn build(b: *std.Build) void {
     check_step.dependOn(&check_tests.step);
     check_step.dependOn(&b.addExecutable(.{ .name = "broder-test-fixture-check", .root_module = fixture.root_module }).step);
     check_step.dependOn(&b.addTest(.{ .name = "broder-fixture-tests-check", .root_module = fixture_tests.root_module }).step);
+}
+
+const NativeTestRunOptions = struct {
+    filters: []const []const u8 = &.{},
+    shard_index: usize = 0,
+    shard_count: usize = 1,
+    update_tab_snapshots: bool = false,
+    visible_tests: bool = false,
+    snapshot: ?[]const u8 = null,
+    tab_snapshots: ?[]const u8 = null,
+};
+
+fn addNativeTestRun(b: *std.Build, tests: *std.Build.Step.Compile, opts: NativeTestRunOptions) *std.Build.Step.Run {
+    const run = b.addRunArtifact(tests);
+    run.setCwd(b.path("."));
+    for (opts.filters) |f| run.addArg(b.fmt("--filter={s}", .{f}));
+    if (opts.shard_count > 1) run.addArg(b.fmt("--shard={d}/{d}", .{ opts.shard_index, opts.shard_count }));
+    if (opts.update_tab_snapshots) {
+        run.setEnvironmentVariable("BRODER_UPDATE_TAB_SNAPSHOTS", "1");
+        run.has_side_effects = true;
+    } else {
+        run.removeEnvironmentVariable("BRODER_UPDATE_TAB_SNAPSHOTS");
+        // Baseline-only edits must invalidate Zig's cached native test result.
+        for ([_][]const u8{ "dark", "light" }) |appearance| {
+            for ([_][]const u8{ "24-tabs", "2-tabs-680pt", "2-tabs-1180pt", "4-tabs-680pt", "4-tabs-1180pt", "12-tabs-680pt", "12-tabs-1180pt", "favicon-loading", "favicon-loaded", "favicon-loading-inactive", "favicon-loading-filled", "tab-drag-ghost" }) |name| {
+                run.addFileInput(b.path(b.fmt("test/snapshots/tabs/{s}-{s}.png", .{ appearance, name })));
+            }
+        }
+    }
+    run.addFileInput(b.path("test/fixtures/playback.mp4"));
+    if (opts.visible_tests) {
+        run.setEnvironmentVariable("BRODER_VISIBLE_TESTS", "1");
+        run.has_side_effects = true;
+    } else run.removeEnvironmentVariable("BRODER_VISIBLE_TESTS");
+    if (opts.snapshot) |path| {
+        run.setEnvironmentVariable("BRODER_SNAPSHOT", path);
+        run.has_side_effects = true;
+    } else run.removeEnvironmentVariable("BRODER_SNAPSHOT");
+    if (opts.tab_snapshots) |path| {
+        run.setEnvironmentVariable("BRODER_TAB_SNAPSHOTS", path);
+        run.has_side_effects = true;
+    } else run.removeEnvironmentVariable("BRODER_TAB_SNAPSHOTS");
+    if (b.graph.environ_map.get("BRODER_TEST_TIMINGS")) |path| {
+        run.addArg(b.fmt("--timings={s}", .{path}));
+        run.has_side_effects = true;
+    }
+    return run;
 }
 
 /// Runs a JavaScript suite (a path under test/) with the fixture. Like every

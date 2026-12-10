@@ -123,16 +123,16 @@ test "text changes are explicit and keyboard dispatch respects input method comp
     try equal(@as(usize, 1), model.changes);
     const editor = n.view("NSTextView", o.rect(0, 0, 200, 30));
     defer o.release(editor);
-    inline for (.{ .{ "cancelOperation:", ui.Command.cancel }, .{ "insertNewline:", ui.Command.submit }, .{ "moveUp:", ui.Command.up }, .{ "moveDown:", ui.Command.down }, .{ "insertTab:", ui.Command.complete } }) |entry| {
+    inline for (.{ .{ "cancelOperation:", ui.Command.cancel }, .{ "insertNewline:", ui.Command.submit }, .{ "moveUp:", ui.Command.up }, .{ "moveDown:", ui.Command.down }, .{ "insertTab:", ui.Command.complete }, .{ "deleteBackward:", ui.Command.delete_backward } }) |entry| {
         try equal(entry[1] != .complete, command(field, editor, entry[0]));
         try equal(@as(?ui.Command, entry[1]), model.last);
     }
-    try expect(!command(field, editor, "deleteBackward:"));
-    try equal(@as(usize, 5), model.commands);
+    try expect(!command(field, editor, "deleteForward:"));
+    try equal(@as(usize, 6), model.commands);
     send(editor, "setMarkedText:selectedRange:replacementRange:", void, .{ o.string("あ"), o.Range{ .location = 1, .length = 0 }, o.Range{ .location = std.math.maxInt(usize), .length = 0 } });
     try expect(send(editor, "hasMarkedText", bool, .{}));
     try expect(!command(field, editor, "insertNewline:"));
-    try equal(@as(usize, 5), model.commands);
+    try equal(@as(usize, 6), model.commands);
     f.scope.cancel();
     send(delegate, "controlTextDidChange:", void, .{notification});
     send(editor, "unmarkText", void, .{});

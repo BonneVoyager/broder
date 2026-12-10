@@ -5,7 +5,7 @@
 static BOOL until(BOOL (^predicate)(void), NSTimeInterval seconds) {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:seconds];
     while (!predicate() && deadline.timeIntervalSinceNow > 0)
-        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+        [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
     return predicate();
 }
 
@@ -15,8 +15,13 @@ bool broder_test_fido_transport(void) {
     NSTask *server = [NSTask new];
     server.executableURL = [NSURL fileURLWithPath:@(broder_test_fixture())];
     server.arguments = @[@"serve"];
-    NSPipe *output = [NSPipe pipe]; server.standardOutput = output; server.standardError = NSFileHandle.fileHandleWithNullDevice;
+    NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
+    env[@"BRODER_WATCH_STDIN"] = @"1";
+    server.environment = env;
+    NSPipe *input = [NSPipe pipe], *output = [NSPipe pipe];
+    server.standardInput = input; server.standardOutput = output; server.standardError = NSFileHandle.fileHandleWithNullDevice;
     if (![server launchAndReturnError:nil]) return false;
+    [input.fileHandleForReading closeFile];
     BOOL valid = YES;
     @try {
         NSMutableData *line = [NSMutableData data];
@@ -60,6 +65,7 @@ bool broder_test_fido_transport(void) {
         [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
         valid &= !callback;
     } @finally {
+        [input.fileHandleForWriting closeFile];
         if (server.running) { [server terminate]; [server waitUntilExit]; }
         [output.fileHandleForReading closeFile];
     }
@@ -118,6 +124,10 @@ bool broder_test_fido_native_credentials(void) {
     return true;
 }
 
+@interface WKWebView (BroderFidoTestClose)
+- (void)_close;
+@end
+
 static NSString *javascript(WKWebView *view, NSString *source) {
     __block BOOL done = NO; __block NSString *result;
     [view evaluateJavaScript:source completionHandler:^(id value, NSError *error) {
@@ -170,6 +180,7 @@ bool broder_test_fido_webkit_routing(void) {
         if (!valid) fprintf(stderr, "FIDO pending unregister: calls=%lu other=%lu cancellations=%lu result=%s\n", calls, otherCalls, cancellations, cancelResult.UTF8String);
     } @finally {
         BRWebAuthnUnregister(view); BRWebAuthnUnregister(other); [view stopLoading]; [other stopLoading];
+        [view _close]; [other _close];
     }
     return valid;
 }
@@ -209,7 +220,9 @@ bool broder_test_fido_webkit_response(void) {
             [result containsString:@"\"attachment\":\"cross-platform\""] && [result containsString:@"\"prf\":32"] &&
             [result containsString:@"\"blob\":[1,2,3]"] && [result containsString:@"\"native\":true"];
         if (!valid) fprintf(stderr, "FIDO WebKit response: intercepted=%lu result=%s\n", intercepted, result.UTF8String);
-    } @finally { BRWebAuthnUnregister(view); [view stopLoading]; }
+    } @finally {
+        BRWebAuthnUnregister(view); [view stopLoading]; [view _close];
+    }
     return valid;
 }
 
