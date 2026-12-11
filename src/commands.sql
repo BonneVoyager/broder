@@ -9,6 +9,7 @@ INSERT INTO commands(id, title, shortcut, symbol) VALUES
   ('settings', 'Settings', '⌘,', 'gearshape'),
   ('extensions', 'Extensions', '', 'puzzlepiece.extension'),
   ('toggleTabOrientation', 'Switch to Vertical Tabs', '', 'sidebar.leading'),
+  ('toggleTrails', 'Turn On Trails', '', 'list.bullet.indent'),
   ('reload', 'Reload Page', '⌘R', 'arrow.clockwise'),
   ('back', 'Go Back', '⌘[', 'chevron.left'),
   ('forward', 'Go Forward', '⌘]', 'chevron.right'),

@@ -313,6 +313,10 @@ function render(data) {
   renderAppearance(values);
   if (!busy.has(element('high-refresh-rate'))) element('high-refresh-rate').checked = values['display.highRefreshRate'];
   disabled(element('high-refresh-rate'));
+  for (const [id, key] of [['vertical-tabs', 'tabs.vertical'], ['trails', 'tabs.trails']]) {
+    if (!busy.has(element(id))) element(id).checked = values[key];
+    disabled(element(id));
+  }
   const adblock = status.adblock;
   if (!busy.has(element('adblock-enabled'))) element('adblock-enabled').checked = values['adblock.enabled'];
   disabled(element('adblock-enabled'), !adblock.installed);
@@ -372,6 +376,8 @@ for (const [id, [command, timeout]] of Object.entries(actions)) {
 }
 element('default-zoom').addEventListener('change', event => patch(event.target, { 'zoom.default': Number(event.target.value) }));
 element('high-refresh-rate').addEventListener('change', event => patch(event.target, { 'display.highRefreshRate': event.target.checked }));
+element('vertical-tabs').addEventListener('change', event => patch(event.target, { 'tabs.vertical': event.target.checked }));
+element('trails').addEventListener('change', event => patch(event.target, { 'tabs.trails': event.target.checked }));
 element('search-engine').addEventListener('change', event => patch(event.target, { 'search.engine': event.target.value }));
 element('search-agent').addEventListener('change', event => patch(event.target, { 'search.agent': event.target.value || null }));
 element('adblock-enabled').addEventListener('change', event => patch(event.target, { 'adblock.enabled': event.target.checked }));

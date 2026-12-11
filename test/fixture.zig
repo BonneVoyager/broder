@@ -214,6 +214,13 @@ fn website(connection: *Connection, request: *const Request, arena: Allocator) !
         \\<div contenteditable>Editable <a href="/two">link text</a></div><p id="result"></p>
     );
 
+    if (eql(u8, target, "/shared-icon")) return page(connection,
+        \\<!doctype html><title>Two tabs with the same title</title>
+        \\<link rel="icon" href="/empty-icon.svg"><link rel="icon" href="/icon.png">
+    );
+    if (eql(u8, target, "/empty-icon.svg")) return connection.reply(200, "image/svg+xml",
+        \\<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" fill="none"><rect width="32" height="32"/></svg>
+    , &.{});
     if (startsWith(u8, target, "/icon.png") or eql(u8, target, "/favicon.ico")) {
         _ = icon_requests.fetchAdd(1, .monotonic);
         if (std.mem.indexOf(u8, target, "slow") != null) sleep(150);

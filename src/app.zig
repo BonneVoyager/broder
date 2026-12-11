@@ -8,6 +8,7 @@ const palette_chrome = @import("palette_chrome.zig");
 const tab_cell = @import("tab_cell.zig");
 const page_contents = @import("page_contents.zig");
 const tab_strip = @import("tab_strip.zig");
+const tab_trails = @import("tab_trails.zig");
 const tab_motion = @import("tab_animation.zig");
 const tab_drag = @import("tab_drag.zig");
 const favicons = @import("favicons.zig");
@@ -141,7 +142,7 @@ pub fn appearanceChanged() void {
 fn contentFrame(size: o.Size) o.Rect {
     return o.rect(content_inset, content_top, @max(0, size.width - content_inset * 2), @max(0, size.height - content_top - content_inset));
 }
-pub const Action = enum(isize) { new_tab, new_window, new_private_window, address, palette, close_tab, close_window, close_others, reopen, reopen_tab, reopen_window, back, forward, reload, reload_origin, stop, history, downloads, settings, extensions, find, find_selection, find_next, find_previous, zoom_in, zoom_out, zoom_reset, next_tab, previous_tab, inspector, profile, open_file, save_page, print_page, fullscreen, minimize, quit, toggle_tab_orientation, bookmarks, bookmark_page };
+pub const Action = enum(isize) { new_tab, new_window, new_private_window, address, palette, close_tab, close_window, close_others, reopen, reopen_tab, reopen_window, back, forward, reload, reload_origin, stop, history, downloads, settings, extensions, find, find_selection, find_next, find_previous, zoom_in, zoom_out, zoom_reset, next_tab, previous_tab, inspector, profile, open_file, save_page, print_page, fullscreen, minimize, quit, toggle_tab_orientation, bookmarks, bookmark_page, toggle_trails };
 fn privateColor(lightness: f64) Id {
     return send(o.cls("NSColor"), "colorWithSRGBRed:green:blue:alpha:", Id, .{ lightness * 1.15, lightness * 0.72, lightness * 1.65, @as(f64, 1) });
 }
@@ -185,6 +186,10 @@ pub const Tab = struct {
     navigation_pending: bool = false,
     navigation_recorded: bool = false,
     cell: ?tab_cell.Cell = null,
+    /// The tab this one was opened from, when it was opened from one.
+    source: Id = null,
+    /// The trail of tabs opened from this one is folded.
+    collapsed: bool = false,
     favicon: Id = null,
     icon_candidates: Id = null,
     icon_candidate: usize = 0,
@@ -232,6 +237,7 @@ pub const Tab = struct {
             gpu_process.scheduleCheck(collectWebViews);
         }
         o.release(self.id);
+        o.release(self.source);
         o.release(self.url);
         o.release(self.title);
         o.release(self.draft);
@@ -333,11 +339,19 @@ pub const Window = struct {
     strip_doc: Id,
     strip_tabs: Id,
     vertical_tabs: bool = false,
+    /// Vertical tabs nest each tab under the one it was opened from.
+    trails: bool = false,
+    trail_tree: tab_trails.Trails = .{},
+    /// The pointer over the tab strip, in the tabs' coordinates; none outside it.
+    strip_pointer: ?o.Point = null,
+    /// The tab being dragged with its trail, which is folded into it meanwhile.
+    drag_trail: Id = null,
     tab_drag_active: bool = false,
     tab_drag_external: bool = false,
     tab_drag_window_hidden: bool = false,
     tab_drop_slot: usize = 0,
     rendered_tab_count: usize = 0,
+    rendered_row_count: usize = 0,
     new_tab_button: ?ui.Button = null,
     new_tab_icon: ?ui.Image = null,
     new_tab_title: ?ui.Label = null,
@@ -385,7 +399,7 @@ pub const Window = struct {
     pub fn supportsAction(self: *Window, action: Action) bool {
         if (!self.popup) return true;
         return switch (action) {
-            .address, .palette, .new_tab, .reopen, .reopen_tab, .open_file, .history, .downloads, .settings, .extensions, .bookmarks, .toggle_tab_orientation, .next_tab, .previous_tab, .close_others => false,
+            .address, .palette, .new_tab, .reopen, .reopen_tab, .open_file, .history, .downloads, .settings, .extensions, .bookmarks, .toggle_tab_orientation, .toggle_trails, .next_tab, .previous_tab, .close_others => false,
             else => true,
         };
     }
@@ -514,6 +528,12 @@ pub const Window = struct {
                 } else if (tab.kind == .web and o.text(tab.url).len > 0) try load(self, tab, a.url(o.text(tab.url)));
                 try updated.append(alloc, tab);
             }
+            const tab = updated.items[updated.items.len - 1];
+            if (!eqText(tab.source, if (rows.isNull(4)) "" else rows.text(4))) {
+                o.release(tab.source);
+                tab.source = if (rows.isNull(4)) null else o.retain(str(rows.text(4)));
+            }
+            tab.collapsed = rows.integer(5) != 0;
         }
         for (self.tabs.items) |tab| {
             var found = false;
@@ -535,10 +555,99 @@ pub const Window = struct {
         self.tabs.deinit(alloc);
         self.tabs = updated;
     }
+    /// Trails show in vertical tabs only, where a row has room to indent.
+    pub fn trailsShown(self: *Window) bool {
+        return self.trails and self.vertical_tabs and !self.popup;
+    }
+    /// Works out where each tab sits in its trail. The selected tab is never
+    /// folded away: the trails above it unfold.
+    fn computeTrails(self: *Window) !void {
+        if (!self.trailsShown()) {
+            self.trail_tree.clear();
+            return;
+        }
+        const inputs = try alloc.alloc(tab_trails.Input, self.tabs.items.len);
+        defer alloc.free(inputs);
+        for (self.tabs.items, inputs) |tab, *input| input.* = .{ .id = o.text(tab.id), .source = if (tab.source == null) null else o.text(tab.source), .collapsed = tab.collapsed or eq(tab.id, self.drag_trail) };
+        try self.trail_tree.build(alloc, inputs);
+        const tab = self.selected() orelse return;
+        const index = std.mem.indexOfScalar(*Tab, self.tabs.items, tab) orelse return;
+        if (!self.trail_tree.node(index).hidden) return;
+        var current = self.trail_tree.node(index).parent;
+        while (current) |p| : (current = self.trail_tree.node(p).parent) {
+            const above = self.tabs.items[p];
+            if (!above.collapsed) continue;
+            try self.store.setCollapsed(above.id, false);
+            above.collapsed = false;
+            inputs[p].collapsed = false;
+        }
+        try self.trail_tree.build(alloc, inputs);
+    }
+    fn refreshTrails(self: *Window) !void {
+        if (self.popup) return;
+        try self.computeTrails();
+        self.renderTabs();
+        self.revealSelectedTab();
+    }
+    /// How many tabs after the one at index are in its trail, shown or folded.
+    pub fn trailLength(self: *Window, index: usize) usize {
+        const depth = self.trail_tree.node(index).depth;
+        var end = index + 1;
+        while (end < self.tabs.items.len and self.trail_tree.node(end).depth > depth) end += 1;
+        return end - index - 1;
+    }
+    fn visibleRowCount(self: *Window) usize {
+        var count: usize = 0;
+        for (0..self.tabs.items.len) |i| count += @intFromBool(!self.trail_tree.node(i).hidden);
+        return count;
+    }
+    /// A trail's fold control shows, in place of the favicon, while the
+    /// pointer is anywhere over the trail: the tab that opened it, the tabs in
+    /// it and the gaps between them.
+    fn updateTrailControls(self: *Window) void {
+        if (self.popup) return;
+        const tabs = self.tabs.items;
+        for (tabs, 0..) |tab, i| if (tab.cell) |*cell| {
+            const node = self.trail_tree.node(i);
+            var shown = false;
+            if (node.children and !node.hidden) {
+                const top = cell.root.frame().origin.y;
+                var bottom = top;
+                // The tabs in a trail follow the tab that opened it, deeper.
+                var k = i;
+                while (k < tabs.len and (k == i or self.trail_tree.node(k).depth > node.depth)) : (k += 1) {
+                    const inner = tabs[k].cell orelse continue;
+                    if (self.trail_tree.node(k).hidden) continue;
+                    const frame = inner.root.frame();
+                    bottom = @max(bottom, frame.origin.y + frame.size.height);
+                    shown = shown or inner.hovering;
+                }
+                if (self.strip_pointer) |pointer| shown = shown or (pointer.y >= top and pointer.y < bottom);
+            }
+            cell.setFold(if (!shown) .none else if (tab.collapsed) .folded else .open);
+        };
+    }
+    /// Where a drop at the current drop slot lands: before which tab, and in
+    /// whose trail.
+    fn dropTarget(self: *Window, dragged: Id) !DropTarget {
+        const rows = try self.trail_tree.rows(alloc, self.tabs.items.len);
+        defer alloc.free(rows);
+        var dragged_index: ?usize = null;
+        for (self.tabs.items, 0..) |tab, i| if (eq(tab.id, dragged)) {
+            dragged_index = i;
+            break;
+        };
+        const parent = self.trail_tree.dropParent(rows, self.tab_drop_slot, dragged_index);
+        return .{
+            .slot = if (self.tab_drop_slot < rows.len) rows[self.tab_drop_slot] else self.tabs.items.len,
+            .parent = if (parent) |p| self.tabs.items[p].id else null,
+        };
+    }
     pub fn sync(self: *Window) !void {
         if (self.popup and try self.store.count() > 1) return error.PopupWindowFull;
         // Once committed, self.tabs must survive any later attachment/UI error.
         try self.syncTabs();
+        try self.computeTrails();
         if (self.popup) {
             self.store.palette = false;
             // Restored blank popups still get a web document, never an editable
@@ -642,10 +751,11 @@ pub const Window = struct {
             return;
         }
         const current = self.selected();
-        const animate = self.rendered_tab_count != 0 and self.rendered_tab_count != self.tabs.items.len;
+        var row: usize = 0;
         for (self.tabs.items, 0..) |tab, i| {
             if (tab.cell == null) {
-                tab.cell = tab_cell.Cell.init(&self.ui_scope, v(self.strip_tabs), self, tabCallback, tabCloseCallback, tab.kind.symbol());
+                tab.cell = tab_cell.Cell.init(&self.ui_scope, v(self.strip_tabs), self, tabCallback, tabCloseCallback, tabTrailCallback, tab.kind.symbol());
+                tab.cell.?.observeHover(tabHoverChanged, self);
                 tab.cell.?.contents.configurePopupAction(&self.ui_scope, tab.cell.?.root, self, openBlockedPopupClicked);
                 tab.cell.?.contents.configureCaptureAction(&self.ui_scope, tab.cell.?.root, self, captureMarkClicked);
                 tab.cell.?.opening = self.rendered_tab_count != 0;
@@ -664,7 +774,15 @@ pub const Window = struct {
                 o.release(menu);
             }
             self.updateTab(tab, i, current);
+            const node = self.trail_tree.node(i);
+            const cell = &tab.cell.?;
+            cell.depth = node.depth;
+            cell.row = if (node.hidden) null else row;
+            cell.setVisible(!node.hidden);
+            row += @intFromBool(!node.hidden);
         }
+        self.updateTrailControls();
+        const animate = self.rendered_tab_count != 0 and (self.rendered_tab_count != self.tabs.items.len or self.rendered_row_count != row);
         if (self.new_tab_button == null) {
             const button = ui.native.button(&self.ui_scope, v(self.strip_tabs), "BroderUIHoverButton", .{ .accessibility_label = "New Tab", .on_click = ui.onClick(WindowAction{ .window = self, .action = Action.new_tab }, commandClicked) });
             const icon = ui.image(button.view(), .{ .symbol = "plus", .point_size = 16, .frame = o.rect(6, 7, 16, 16) });
@@ -676,6 +794,7 @@ pub const Window = struct {
         }
         self.layoutTabsAnimated(animate);
         self.rendered_tab_count = self.tabs.items.len;
+        self.rendered_row_count = row;
     }
     fn updateTab(self: *Window, tab: *Tab, index: usize, current: ?*Tab) void {
         // The selected tab shows its address, except an agent chat: its loopback address says nothing, its question does.
@@ -718,7 +837,7 @@ pub const Window = struct {
         self.layoutTabsAnimated(false);
     }
     pub fn tabLayout(self: *Window) tab_strip.Layout {
-        const count = self.tabs.items.len + @intFromBool(self.tab_drag_external);
+        const count = self.visibleRowCount() + @intFromBool(self.tab_drag_external);
         const width = send(self.strip_scroll, "contentSize", o.Size, .{}).width;
         return if (self.vertical_tabs) tab_strip.Layout.initVertical(width, count) else tab_strip.Layout.init(width, count);
     }
@@ -777,6 +896,9 @@ pub const Window = struct {
         const toggle = menus.menuItem(menu, "Vertical Tabs", "toggleVerticalTabs:", "", 0, 0);
         send(toggle, "setRepresentedObject:", void, .{self.store.window});
         send(toggle, "setState:", void, .{@as(isize, if (self.vertical_tabs) 1 else 0)});
+        const trails = menus.menuItem(menu, "Trails", "toggleTrails:", "", 0, 0);
+        send(trails, "setRepresentedObject:", void, .{self.store.window});
+        send(trails, "setState:", void, .{@as(isize, if (self.trails) 1 else 0)});
     }
     pub fn verticalHeaderMenu(self: *Window, point: o.Point) Id {
         if (self.popup or !self.vertical_tabs or self.overlay != null or self.file_panel != null or !tab_drag.contains(point, o.rect(0, 0, content_inset + tab_strip.sidebar_width, content_top))) return null;
@@ -785,6 +907,10 @@ pub const Window = struct {
     }
     pub fn setVerticalTabs(self: *Window, vertical: bool) !void {
         try self.store.db.setSetting("tabs.vertical", if (vertical) "1" else "0");
+        try self.showVerticalTabs(vertical);
+        notifyInternal(.settings, self.store.db);
+    }
+    fn showVerticalTabs(self: *Window, vertical: bool) !void {
         // Private windows share only their session's in-memory preference.
         for (windows.items) |other| {
             if (other.closed or other.store.db.handle != self.store.db.handle) continue;
@@ -792,12 +918,27 @@ pub const Window = struct {
             other.vertical_tabs = vertical;
             send(other.strip_doc, "setVertical:", void, .{vertical});
             other.configureTabScroller();
+            try other.refreshTrails();
             const clip = send(other.strip_scroll, "contentView", Id, .{});
             send(clip, "scrollToPoint:", void, .{o.Point{}});
             send(other.strip_scroll, "reflectScrolledClipView:", void, .{clip});
             other.layout();
             other.revealSelectedTab();
             if (other.input != null and other.dialog == null) try other.search();
+        }
+    }
+    /// Trails live in the sidebar, so turning them on shows vertical tabs.
+    pub fn setTrails(self: *Window, on: bool) !void {
+        try self.store.db.setSetting("tabs.trails", if (on) "1" else "0");
+        try self.showTrails(on);
+        if (on and !self.vertical_tabs) try self.setVerticalTabs(true) else notifyInternal(.settings, self.store.db);
+    }
+    fn showTrails(self: *Window, on: bool) !void {
+        // Private windows share only their session's in-memory preference.
+        for (windows.items) |other| {
+            if (other.closed or other.store.db.handle != self.store.db.handle) continue;
+            other.trails = on;
+            try other.refreshTrails();
         }
     }
     fn contentBackground(self: *Window) Id {
@@ -1152,7 +1293,7 @@ pub const Window = struct {
             if (d.kind == .navigation) try self.webSuggestion(0, d.text, d.url, null);
             if (d.force_search) try self.searchSuggestions(0, d.text, d.url, engine);
         }
-        const rows = try self.store.searchWithTabMode(if (destination) |d| d.text else text, self.vertical_tabs);
+        const rows = try self.store.searchWithTabMode(if (destination) |d| d.text else text, self.vertical_tabs, self.trails);
         defer rows.deinit();
         // Typed queries return matching commands first; searching outranks
         // switching to an open tab or reopening history.
@@ -1702,6 +1843,20 @@ pub fn notifyInternal(page: internal_pages.Page, db: ?sql.Database) void {
         for (w.tabs.items) |tab| if (pageForKind(tab.kind) == page and tab.web != null) internal_bridge.notify(tab.web, page);
     }
 }
+/// tabs.vertical or tabs.trails; a private session without its own choice follows the regular profile.
+fn tabSetting(db: sql.Database, key: []const u8) !bool {
+    const choice = try db.setting(key);
+    if (choice == null) if (database) |regular| if (regular.handle != db.handle) return eqText(try regular.setting(key), "1");
+    return eqText(choice, "1");
+}
+/// Settings wrote tabs.vertical or tabs.trails; show them in every window of that profile.
+pub fn tabSettingsChanged(db: sql.Database) !void {
+    for (windows.items) |w| if (!w.closed and w.store.db.handle == db.handle) {
+        try w.showTrails(try tabSetting(db, "tabs.trails"));
+        try w.showVerticalTabs(try tabSetting(db, "tabs.vertical"));
+        return;
+    };
+}
 /// Application-wide, stored in the regular profile like ad blocking.
 pub fn highRefreshRate() bool {
     const db = database orelse return false;
@@ -1951,8 +2106,9 @@ pub fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: W
     };
     if (existing == null and options.popup) try db.execute("UPDATE windows SET popup=1 WHERE id=?", &.{value(w.store.window)});
     w.popup = try db.scalar("SELECT popup FROM windows WHERE id=?", &.{value(w.store.window)}) != 0;
-    const preference = try db.setting("tabs.vertical");
-    w.vertical_tabs = if (preference != null) eqText(preference, "1") else if (parent) |p| p.vertical_tabs else if (is_private) eqText(try database.?.setting("tabs.vertical"), "1") else false;
+    // A child window the session has no choice for keeps its parent's tabs.
+    w.vertical_tabs = if (parent != null and try db.setting("tabs.vertical") == null) parent.?.vertical_tabs else try tabSetting(db, "tabs.vertical");
+    w.trails = if (parent != null and try db.setting("tabs.trails") == null) parent.?.trails else try tabSetting(db, "tabs.trails");
     send(doc, "setVertical:", void, .{w.vertical_tabs});
     w.configureTabScroller();
     const strip_menu = o.new("NSMenu");
@@ -1998,7 +2154,7 @@ pub fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: W
     return w;
 }
 fn commandAction(name: []const u8) ?Action {
-    inline for (.{ .{ "newTab", Action.new_tab }, .{ "newWindow", Action.new_window }, .{ "newPrivateWindow", Action.new_private_window }, .{ "history", Action.history }, .{ "downloads", Action.downloads }, .{ "settings", Action.settings }, .{ "extensions", Action.extensions }, .{ "bookmarks", Action.bookmarks }, .{ "bookmarkPage", Action.bookmark_page }, .{ "toggleTabOrientation", Action.toggle_tab_orientation }, .{ "reload", Action.reload }, .{ "back", Action.back }, .{ "forward", Action.forward }, .{ "reopen", Action.reopen }, .{ "reopenTab", Action.reopen_tab }, .{ "reopenWindow", Action.reopen_window }, .{ "find", Action.find }, .{ "openFile", Action.open_file }, .{ "savePage", Action.save_page }, .{ "print", Action.print_page }, .{ "fullscreen", Action.fullscreen }, .{ "minimize", Action.minimize }, .{ "inspector", Action.inspector }, .{ "quit", Action.quit } }) |entry| {
+    inline for (.{ .{ "newTab", Action.new_tab }, .{ "newWindow", Action.new_window }, .{ "newPrivateWindow", Action.new_private_window }, .{ "history", Action.history }, .{ "downloads", Action.downloads }, .{ "settings", Action.settings }, .{ "extensions", Action.extensions }, .{ "bookmarks", Action.bookmarks }, .{ "bookmarkPage", Action.bookmark_page }, .{ "toggleTabOrientation", Action.toggle_tab_orientation }, .{ "toggleTrails", Action.toggle_trails }, .{ "reload", Action.reload }, .{ "back", Action.back }, .{ "forward", Action.forward }, .{ "reopen", Action.reopen }, .{ "reopenTab", Action.reopen_tab }, .{ "reopenWindow", Action.reopen_window }, .{ "find", Action.find }, .{ "openFile", Action.open_file }, .{ "savePage", Action.save_page }, .{ "print", Action.print_page }, .{ "fullscreen", Action.fullscreen }, .{ "minimize", Action.minimize }, .{ "inspector", Action.inspector }, .{ "quit", Action.quit } }) |entry| {
         if (std.mem.eql(u8, name, entry[0])) return entry[1];
     }
     return null;
@@ -2019,6 +2175,7 @@ pub fn perform(w: *Window, action: Action) !void {
         .address => try w.presentPalette(true),
         .palette => try w.presentPalette(false),
         .toggle_tab_orientation => try w.setVerticalTabs(!w.vertical_tabs),
+        .toggle_trails => try w.setTrails(!w.trails),
         .close_tab => {
             if (w.tabs.items.len == 1) send(w.native, "performClose:", void, .{@as(Id, null)}) else if (w.selected()) |tab| {
                 try w.store.close(tab.id);
@@ -2126,7 +2283,13 @@ pub fn perform(w: *Window, action: Action) !void {
         .next_tab, .previous_tab => {
             const tab = w.selected();
             for (w.tabs.items, 0..) |t, i| if (t == tab) {
-                const next = if (action == .next_tab) (i + 1) % w.tabs.items.len else (i + w.tabs.items.len - 1) % w.tabs.items.len;
+                const count = w.tabs.items.len;
+                var next = i;
+                // Tabs folded away in a trail are skipped.
+                while (true) {
+                    next = if (action == .next_tab) (next + 1) % count else (next + count - 1) % count;
+                    if (next == i or !w.trail_tree.node(next).hidden) break;
+                }
                 w.dismissPalette();
                 try w.store.select(w.tabs.items[next].id);
                 try w.sync();
@@ -2386,6 +2549,12 @@ fn windowForStrip(strip: Id) ?*Window {
     for (windows.items) |w| if (!w.closed and !w.popup and w.strip_doc == strip) return w;
     return null;
 }
+/// The pointer moved over the tab strip, or left it.
+pub export fn broder_tab_strip_pointer(strip: Id, point: o.Point, inside: bool) void {
+    const w = windowForStrip(strip) orelse return;
+    w.strip_pointer = if (inside) send(w.strip_tabs, "convertPoint:fromView:", o.Point, .{ point, strip }) else null;
+    w.updateTrailControls();
+}
 pub fn tabForDrag(id: Id) ?struct { window: *Window, index: usize } {
     for (windows.items) |w| {
         if (w.closed) continue;
@@ -2406,7 +2575,8 @@ export fn broder_tab_drag_cell(strip: Id, id: Id) Id {
 }
 export fn broder_tab_drag_source_moved(strip: Id, id: Id, x: f64, y: f64) void {
     const w = windowForStrip(strip) orelse return;
-    if (w.tab_drag_window_hidden or w.tabs.items.len != 1 or !eq(w.tabs.items[0].id, id)) return;
+    // Its last tab, with the trail it carries, is leaving the window.
+    if (w.tab_drag_window_hidden or w.tabs.items.len != 1 + w.trailLength(0) or !eq(w.tabs.items[0].id, id)) return;
     const frame = v(w.native).frame();
     const outside = x < frame.origin.x or x >= frame.origin.x + frame.size.width or y < frame.origin.y or y >= frame.origin.y + frame.size.height;
     if (!outside) return;
@@ -2415,7 +2585,8 @@ export fn broder_tab_drag_source_moved(strip: Id, id: Id, x: f64, y: f64) void {
     w.tab_drag_window_hidden = true;
     if (!hiddenTests()) send(w.native, "orderOut:", void, .{@as(Id, null)});
 }
-export fn broder_tab_drag_source_end(strip: Id) void {
+pub export fn broder_tab_drag_source_end(strip: Id) void {
+    endTrailDrag();
     const w = windowForStrip(strip) orelse return;
     if (!w.tab_drag_window_hidden) return;
     w.tab_drag_window_hidden = false;
@@ -2432,37 +2603,55 @@ export fn broder_tab_drag_detach(strip: Id, id: Id, x: f64, y: f64) Id {
         report(err);
         return null;
     };
-    moveTabTo(w, found.index, other, 0, false) catch |err| {
+    moveTabTo(w, found.index, other, 0, false, null) catch |err| {
         report(err);
         send(other.native, "performClose:", void, .{@as(Id, null)});
         return null;
     };
     return other.strip_doc;
 }
-export fn broder_tab_drag_begin(strip: Id, id: Id) void {
+pub export fn broder_tab_drag_begin(strip: Id, id: Id) void {
     const w = windowForStrip(strip) orelse return;
     w.tab_drag_external = false;
-    _ = id;
+    // A dragged tab carries its trail, folded into it until the drag ends.
+    for (w.tabs.items, 0..) |tab, i| if (eq(tab.id, id)) {
+        if (w.trailLength(i) == 0 or tab.collapsed) return;
+        o.release(w.drag_trail);
+        w.drag_trail = o.retain(tab.id);
+        w.refreshTrails() catch |err| report(err);
+        return;
+    };
+}
+/// Unfolds the trail a drag carried, wherever it went.
+fn endTrailDrag() void {
+    for (windows.items) |w| if (w.drag_trail != null) {
+        o.release(w.drag_trail);
+        w.drag_trail = null;
+        if (!w.closed) w.refreshTrails() catch |err| report(err);
+    };
 }
 pub export fn broder_tab_drag_hover(strip: Id, source: Id, pointer_x: f64) void {
     const w = windowForStrip(strip) orelse return;
     w.tab_drag_active = true;
     const geometry = w.tabLayout();
     const x = pointer_x;
-    var source_index: ?usize = null;
-    for (w.tabs.items, 0..) |tab, i| {
-        if (eq(tab.id, source)) {
-            source_index = i;
-            break;
-        }
-    }
-    w.tab_drop_slot = if (source_index) |index|
-        geometry.reorderSlot(x, index, w.tabs.items[index].cell.?.drag_index orelse index)
+    // Slots count the rows shown: a folded trail is one row.
+    const rows = w.trail_tree.rows(alloc, w.tabs.items.len) catch return;
+    defer alloc.free(rows);
+    var local = false;
+    for (w.tabs.items) |tab| local = local or eq(tab.id, source);
+    var source_row: ?usize = null;
+    for (rows, 0..) |index, row| if (eq(w.tabs.items[index].id, source)) {
+        source_row = row;
+        break;
+    };
+    w.tab_drop_slot = if (source_row) |row|
+        geometry.reorderSlot(x, row, w.tabs.items[rows[row]].cell.?.drag_index orelse row)
     else
         geometry.insertionSlot(x);
-    w.tab_drag_external = source != null and source_index == null;
-    for (w.tabs.items, 0..) |tab, i| if (tab.cell) |*cell| {
-        cell.drag_index = if (source_index) |index| tab_strip.reorderedIndex(i, index, w.tab_drop_slot) else if (w.tab_drag_external) i + @intFromBool(i >= w.tab_drop_slot) else null;
+    w.tab_drag_external = source != null and !local;
+    for (rows, 0..) |index, row| if (w.tabs.items[index].cell) |*cell| {
+        cell.drag_index = if (source_row) |r| tab_strip.reorderedIndex(row, r, w.tab_drop_slot) else if (w.tab_drag_external) row + @intFromBool(row >= w.tab_drop_slot) else null;
     };
     w.layoutTabsAnimated(true);
     const layout = w.tabLayout();
@@ -2480,21 +2669,23 @@ pub export fn broder_tab_drag_exit(strip: Id) void {
     };
     w.layoutTabsAnimated(true);
 }
+const DropTarget = struct { slot: usize, parent: Id };
 fn commitTabDrop(w: *Window, id: Id, files: Id) !void {
     if (w.popup) return error.PopupWindowFull;
+    const target = try w.dropTarget(id);
     if (id != null) {
         const source = tabForDrag(id) orelse return error.TabNotFound;
         if (source.window != w) {
             if (source.window.store.db.handle != w.store.db.handle or source.window.mode != w.mode) return error.IncompatibleWindow;
-            const slot = w.tab_drop_slot;
             broder_tab_drag_exit(w.strip_doc);
-            try moveTabTo(source.window, source.index, w, slot, false);
+            try moveTabTo(source.window, source.index, w, target.slot, false, target.parent);
             return;
         }
-        try w.store.dropTab(id, w.tab_drop_slot);
+        try w.store.dropTab(id, w.trailLength(source.index), target.slot, target.parent);
+        endTrailDrag();
     } else {
         if (send(files, "count", usize, .{}) == 0) return error.NoFiles;
-        try w.store.dropFiles(files, w.tab_drop_slot);
+        try w.store.dropFiles(files, target.slot, target.parent);
         w.dismissPalette();
     }
     w.tab_drag_active = false;
@@ -2606,6 +2797,29 @@ fn tabCloseCallback(w: *Window, sender: ui.Button) void {
         w.sync() catch |e| report(e);
     }
 }
+fn tabTrailCallback(w: *Window, sender: ui.Button) void {
+    toggleTrail(w, @intCast(sender.tag())) catch |e| report(e);
+}
+/// Folds or unfolds the trail of tabs opened from the tab at index.
+pub fn toggleTrail(w: *Window, index: usize) !void {
+    if (index >= w.tabs.items.len) return;
+    const tab = w.tabs.items[index];
+    const collapse = !tab.collapsed;
+    try w.store.setCollapsed(tab.id, collapse);
+    // Folding away the selected tab selects the tab whose trail it was in.
+    if (collapse) if (w.selected()) |current| if (std.mem.indexOfScalar(*Tab, w.tabs.items, current)) |at| {
+        if (w.trail_tree.holds(index, at)) try w.store.select(tab.id);
+    };
+    try w.sync();
+}
+fn tabHoverChanged(context: ?*anyopaque, host: Id, hovering: bool) callconv(.c) void {
+    for (windows.items) |w| {
+        if (@as(*anyopaque, @ptrCast(w)) != context or w.closed) continue;
+        for (w.tabs.items) |tab| if (tab.cell) |*cell| if (ui.native.id(cell.root) == host) cell.setHovering(hovering);
+        w.updateTrailControls();
+        return;
+    }
+}
 pub fn closeItem(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
     const target = tabForDrag(send(sender, "representedObject", Id, .{})) orelse return;
     const w = target.window;
@@ -2634,17 +2848,21 @@ fn moveItem(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
 }
 pub fn moveTab(w: *Window, i: usize) !void {
     const other = try w.childWindow(null, false);
-    try moveTabTo(w, i, other, other.tabs.items.len, true);
+    try moveTabTo(w, i, other, other.tabs.items.len, true, null);
 }
-pub fn moveTabTo(w: *Window, i: usize, other: *Window, slot: usize, replace_empty: bool) !void {
-    try other.tabs.ensureUnusedCapacity(alloc, 1);
-    const tab = w.tabs.items[i];
-    try w.store.moveTo(tab.id, &other.store, slot, replace_empty);
-    if (w.file_panel) |panel| if (panel.tab == tab) w.cancelFilePanel();
-    if (tab.cell) |*cell| cell.remove();
-    tab.cell = null;
-    _ = w.tabs.orderedRemove(i);
-    other.tabs.appendAssumeCapacity(tab);
+/// Parent is the tab of the destination whose trail the moved tab joins.
+/// The tab carries its trail along.
+pub fn moveTabTo(w: *Window, i: usize, other: *Window, slot: usize, replace_empty: bool, parent: Id) !void {
+    const trail = w.trailLength(i);
+    try other.tabs.ensureUnusedCapacity(alloc, trail + 1);
+    try w.store.moveTo(w.tabs.items[i].id, trail, &other.store, slot, replace_empty, parent);
+    for (w.tabs.items[i .. i + trail + 1]) |tab| {
+        if (w.file_panel) |panel| if (panel.tab == tab) w.cancelFilePanel();
+        if (tab.cell) |*cell| cell.remove();
+        tab.cell = null;
+        other.tabs.appendAssumeCapacity(tab);
+    }
+    w.tabs.replaceRangeAssumeCapacity(i, trail + 1, &.{});
     if (w.tabs.items.len == 0 and !replace_empty) {
         send(w.native, "performClose:", void, .{@as(Id, null)});
     } else try w.sync();
@@ -3181,6 +3399,10 @@ pub fn closeWindow(w: *Window) void {
     syncExtensions();
     for (w.tabs.items) |tab| tab.deinit();
     w.tabs.clearRetainingCapacity();
+    w.trail_tree.deinit(alloc);
+    w.trail_tree = .{};
+    o.release(w.drag_trail);
+    w.drag_trail = null;
     if (w.popup_header) |*header| header.root.remove();
     w.popup_header = null;
     if (!terminating) {
@@ -3342,6 +3564,7 @@ pub fn register() void {
     o.method(d, "windowDidResignKey:", &extensionFocusChanged, "v@:@");
     o.method(d, "menuNeedsUpdate:", &menus.menuNeedsUpdate, "v@:@");
     o.method(d, "toggleVerticalTabs:", &menus.toggleVerticalTabs, "v@:@");
+    o.method(d, "toggleTrails:", &menus.toggleTrails, "v@:@");
     o.method(d, "tabBarExtensions:", &menus.tabBarExtensions, "v@:@");
     o.method(d, "_webView:renderingProgressDidChange:", &navigation.renderingProgress, "v@:@Q");
     o.method(d, "webView:didCommitNavigation:", &navigation.didCommit, "v@:@@");

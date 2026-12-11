@@ -219,7 +219,7 @@ fn mouseDown(button: Id, _: o.Sel, event: Id) callconv(.c) void {
         if (std.math.hypot(location.x - original.x, location.y - original.y) < 5) continue;
         const cell = o.retain(send(button, "superview", Id, .{}));
         defer o.release(cell);
-        send(cell, "mouseExited:", void, .{next}); // Restore the favicon for the drag image.
+        send(cell, "mouseExited:", void, .{next}); // Hide the hover controls in the drag image.
         const image = broder_tab_drag_image(button);
         defer o.release(image);
         const payload = o.new("NSPasteboardItem");

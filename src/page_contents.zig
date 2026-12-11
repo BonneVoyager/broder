@@ -69,6 +69,8 @@ pub const Contents = struct {
     title_mask: o.Id,
     loading: bool = false,
     laid_out: bool = false,
+    /// Room the host keeps at the trailing edge for its own controls.
+    reserve: f64 = 0,
     title: ui.Label,
     image: o.Id = null, // Borrowed from picture.contents.
     pub fn init(parent: ui.View, symbol: []const u8) Contents {
@@ -236,7 +238,8 @@ pub const Contents = struct {
         self.glyph.setFrame(o.rect(glyph_x, (30 - slot) / 2, slot, slot));
         o.send(ui.native.id(self.glyph), "setBounds:", void, .{o.rect(0, 0, glyph_size, glyph_size)});
         const audio_size = @min(16, @max(0, if (compact) (width - 6) / 2 else 16));
-        self.audio.setFrame(o.rect(@max(0, width - (if (compact) @min(2, width / 4) else trailing) - audio_size - (if (self.popup_blocked and !compact) glyph_size + leading else 0)), (30 - audio_size) / 2, audio_size, audio_size));
+        const right = width - self.reserve;
+        self.audio.setFrame(o.rect(@max(0, right - (if (compact) @min(2, width / 4) else trailing) - audio_size - (if (self.popup_blocked and !compact) glyph_size + leading else 0)), (30 - audio_size) / 2, audio_size, audio_size));
         self.audio_icon.view().setFrame(o.rect(0, 0, audio_size, audio_size));
         const unmarked = !self.marked() or (compact and self.popup_blocked);
         self.audio.setHidden(unmarked);
@@ -250,7 +253,7 @@ pub const Contents = struct {
         if (self.popup_button) |button| {
             const slot_width = if (compact) width / 2 else glyph_size;
             const inset = if (compact) @as(f64, 0) else leading;
-            button.view().setFrame(o.rect(@max(0, width - inset - slot_width), 0, slot_width, 30));
+            button.view().setFrame(o.rect(@max(0, right - inset - slot_width), 0, slot_width, 30));
             if (self.popup_hover) |hover| hover.setFrame(o.rect(0, 3, slot_width, 24));
             if (self.popup_decoration) |decoration| decoration.setFrame(o.rect(0, 0, slot_width, 30));
             if (self.popup_icon) |icon| {
@@ -258,9 +261,15 @@ pub const Contents = struct {
                 icon.view().setFrame(o.rect((slot_width - size) / 2, (30 - size) / 2, size, size));
             }
         }
-        self.title.view().setFrame(o.rect(title_x, 6, @max(0, width - title_x - trailing - (if (self.marked()) @as(f64, 24) else 0) - (if (self.popup_blocked) glyph_size + leading else 0)), 18));
+        self.title.view().setFrame(o.rect(title_x, 6, @max(0, right - title_x - trailing - (if (self.marked()) @as(f64, 24) else 0) - (if (self.popup_blocked) glyph_size + leading else 0)), 18));
         self.title.view().setHidden(compact);
         o.send(self.title_mask, "setFrame:", void, .{o.rect(0, 0, self.title.view().frame().size.width + 40, 18)});
+    }
+
+    pub fn setReserve(self: *Contents, reserve: f64) void {
+        if (self.reserve == reserve) return;
+        self.reserve = reserve;
+        self.layout(self.root.frame().size.width);
     }
 
     fn updateAccessibilityValue(self: *Contents) void {

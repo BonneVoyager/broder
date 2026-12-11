@@ -167,7 +167,7 @@ fn addNativeTestRun(b: *std.Build, tests: *std.Build.Step.Compile, opts: NativeT
         run.removeEnvironmentVariable("BRODER_UPDATE_TAB_SNAPSHOTS");
         // Baseline-only edits must invalidate Zig's cached native test result.
         for ([_][]const u8{ "dark", "light" }) |appearance| {
-            for ([_][]const u8{ "24-tabs", "2-tabs-680pt", "2-tabs-1180pt", "4-tabs-680pt", "4-tabs-1180pt", "12-tabs-680pt", "12-tabs-1180pt", "favicon-loading", "favicon-loaded", "favicon-loading-inactive", "favicon-loading-filled", "tab-drag-ghost" }) |name| {
+            for ([_][]const u8{ "24-tabs", "2-tabs-680pt", "2-tabs-1180pt", "4-tabs-680pt", "4-tabs-1180pt", "12-tabs-680pt", "12-tabs-1180pt", "favicon-loading", "favicon-loaded", "favicon-loading-inactive", "favicon-loading-filled", "tab-drag-ghost", "trails", "trails-hover", "trails-folded" }) |name| {
                 run.addFileInput(b.path(b.fmt("test/snapshots/tabs/{s}-{s}.png", .{ appearance, name })));
             }
         }

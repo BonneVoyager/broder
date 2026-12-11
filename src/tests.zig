@@ -43,6 +43,7 @@ test {
     _ = @import("tld.zig");
     _ = @import("database.zig");
     _ = @import("store.zig");
+    _ = @import("tab_trails.zig");
     _ = @import("activity.zig");
     _ = @import("app_tests.zig");
     _ = @import("agent.zig");

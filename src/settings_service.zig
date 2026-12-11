@@ -27,6 +27,9 @@ pub const Status = struct {
     adblock_installed: bool,
     adblock_enabled: bool,
     high_refresh_rate: bool,
+    /// The window's own tab layout, which a private session may inherit.
+    vertical_tabs: bool = false,
+    trails: bool = false,
     search_engine: Engine = .duckduckgo,
     search_agent: ?agent.Harness = null,
     agents: []const AgentStatus = &.{},
@@ -82,6 +85,8 @@ pub fn snapshot(db: sql.Database, status: Status) !Id {
     j.set(values, "links.sites", links);
     j.set(values, "adblock.enabled", j.boolean(status.adblock_enabled));
     j.set(values, "display.highRefreshRate", j.boolean(status.high_refresh_rate));
+    j.set(values, "tabs.vertical", j.boolean(status.vertical_tabs));
+    j.set(values, "tabs.trails", j.boolean(status.trails));
     j.set(values, "search.engine", o.string(@tagName(status.search_engine)));
     j.set(values, "search.agent", if (status.search_agent) |harness| o.string(@tagName(harness)) else j.nullValue());
     appearance.snapshot(values, status.look);
@@ -150,6 +155,10 @@ pub const Mutation = union(enum) {
     adblock_enabled: Update(bool),
     /// Application-wide; WebKit reads it only when a web view is created.
     high_refresh_rate: Update(bool),
+    /// Per profile, like the tab bar menu's Vertical Tabs and Trails.
+    vertical_tabs: Update(bool),
+    /// Trails show only in vertical tabs, so turning them on turns those on.
+    trails: Update(bool),
     search_engine: ?Engine,
     search_agent: ?agent.Harness,
     /// Application-wide window chrome; null resets to the default.
@@ -192,6 +201,7 @@ pub const Changes = struct {
     location: bool = false,
     adblock: bool = false,
     display: bool = false,
+    tabs: bool = false,
     search: bool = false,
     appearance: bool = false,
     downloads: bool = false,
@@ -287,7 +297,7 @@ fn append(allocator: std.mem.Allocator, list: *std.ArrayList(Mutation), operatio
 /// Own every string and validate the whole object before mutation. Null means
 /// reset; optional permission fields distinguish omitted keys from resets.
 pub fn parsePatch(allocator: std.mem.Allocator, params: Id) !Patch {
-    const fields = try keys(params, 11 + appearance.Key.count);
+    const fields = try keys(params, 13 + appearance.Key.count);
     var list: std.ArrayList(Mutation) = .empty;
     var profile_scope = false;
     errdefer {
@@ -368,6 +378,10 @@ pub fn parsePatch(allocator: std.mem.Allocator, params: Id) !Patch {
             try append(allocator, &list, .{ .adblock_enabled = if (value == j.nullValue()) .reset else .{ .set = try j.boolValue(value) } });
         } else if (std.mem.eql(u8, name, "display.highRefreshRate")) {
             try append(allocator, &list, .{ .high_refresh_rate = if (value == j.nullValue()) .reset else .{ .set = try j.boolValue(value) } });
+        } else if (std.mem.eql(u8, name, "tabs.vertical")) {
+            try append(allocator, &list, .{ .vertical_tabs = if (value == j.nullValue()) .reset else .{ .set = try j.boolValue(value) } });
+        } else if (std.mem.eql(u8, name, "tabs.trails")) {
+            try append(allocator, &list, .{ .trails = if (value == j.nullValue()) .reset else .{ .set = try j.boolValue(value) } });
         } else if (std.mem.eql(u8, name, "search.engine")) {
             try append(allocator, &list, .{ .search_engine = if (value == j.nullValue()) null else std.meta.stringToEnum(Engine, try j.string(value)) orelse return error.InvalidParameters });
         } else if (std.mem.eql(u8, name, "search.agent")) {
@@ -399,7 +413,7 @@ fn sameTarget(first: Mutation, second: Mutation) bool {
 }
 
 fn validatePatch(patch: Patch) !void {
-    if (patch.operations.len > 3 * max_entries + 9 + appearance.Key.count) return error.InvalidParameters;
+    if (patch.operations.len > 3 * max_entries + 11 + appearance.Key.count) return error.InvalidParameters;
     for (patch.operations, 0..) |operation, index|
         for (patch.operations[0..index]) |previous| {
             if (sameTarget(operation, previous)) return error.InvalidParameters;
@@ -470,6 +484,7 @@ pub fn apply(db: sql.Database, global_db: sql.Database, patch: Patch) !Changes {
     if (global and profile and db.handle != global_db.handle) return error.MixedScopes;
     var changes: Changes = .{};
     if (patch.operations.len == 0) return changes;
+    var trails_on = false;
     const target = if (global) global_db else db;
     try target.exec("BEGIN IMMEDIATE");
     errdefer target.exec("ROLLBACK") catch {};
@@ -525,6 +540,15 @@ pub fn apply(db: sql.Database, global_db: sql.Database, patch: Patch) !Changes {
             try target.setSetting("display.highRefreshRate", if (value == .set and value.set) "1" else "0");
             changes.display = true;
         },
+        .vertical_tabs => |value| {
+            try target.setSetting("tabs.vertical", if (value == .set) if (value.set) "1" else "0" else null);
+            changes.tabs = true;
+        },
+        .trails => |value| {
+            try target.setSetting("tabs.trails", if (value == .set) if (value.set) "1" else "0" else null);
+            trails_on = value == .set and value.set;
+            changes.tabs = true;
+        },
         .search_engine => |engine| {
             try target.setSetting("search.engine", if (engine) |chosen| @tagName(chosen) else null);
             changes.search = true;
@@ -547,6 +571,7 @@ pub fn apply(db: sql.Database, global_db: sql.Database, patch: Patch) !Changes {
             changes.downloads = true;
         },
     };
+    if (trails_on) try target.setSetting("tabs.vertical", "1");
     try target.exec("COMMIT");
     return changes;
 }
@@ -989,4 +1014,36 @@ test "settings list sites allowed to open app links and only remove them" {
     try std.testing.expectEqual(@as(i64, 2), try db.scalar("SELECT count(*) FROM app_link_sites", &.{}));
     try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM app_link_sites WHERE origin='https://a.test' AND scheme='x-broder-fixture'", &.{}));
     try std.testing.expectEqual(Changes{}, try testApply(db, db, "{\"links.sites\":{}}"));
+}
+
+test "settings switch vertical tabs and trails per profile, and trails turn on vertical tabs" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const regular = try sql.Database.openEphemeral();
+    defer regular.deinit();
+    const private = try sql.Database.openEphemeral();
+    defer private.deinit();
+    var status = testStatus();
+    status.vertical_tabs = true;
+    const values = j.get(try snapshot(regular, status), "values");
+    try std.testing.expect(try j.boolValue(j.get(values, "tabs.vertical")));
+    try std.testing.expect(!try j.boolValue(j.get(values, "tabs.trails")));
+    const on = try testApply(regular, regular, "{\"tabs.trails\":true}");
+    try std.testing.expect(on.tabs and !on.display);
+    try std.testing.expectEqualStrings("1", o.text(try regular.setting("tabs.trails")));
+    try std.testing.expectEqualStrings("1", o.text(try regular.setting("tabs.vertical")));
+    // Turning trails on wins over turning vertical tabs off in the same patch.
+    _ = try testApply(regular, regular, "{\"tabs.vertical\":false,\"tabs.trails\":true}");
+    try std.testing.expectEqualStrings("1", o.text(try regular.setting("tabs.vertical")));
+    _ = try testApply(regular, regular, "{\"tabs.vertical\":false}");
+    try std.testing.expectEqualStrings("0", o.text(try regular.setting("tabs.vertical")));
+    try std.testing.expectEqualStrings("1", o.text(try regular.setting("tabs.trails")));
+    _ = try testApply(regular, regular, "{\"tabs.trails\":null}");
+    try std.testing.expect(try regular.setting("tabs.trails") == null);
+    // A private window keeps its own choice, so it may mix with application-wide values only from the regular profile.
+    _ = try testApply(private, regular, "{\"tabs.vertical\":true}");
+    try std.testing.expectEqualStrings("1", o.text(try private.setting("tabs.vertical")));
+    try std.testing.expectEqualStrings("0", o.text(try regular.setting("tabs.vertical")));
+    try std.testing.expectError(error.MixedScopes, testApply(private, regular, "{\"tabs.trails\":true,\"adblock.enabled\":false}"));
+    try std.testing.expectError(error.InvalidParameters, testApply(regular, regular, "{\"tabs.trails\":1}"));
 }

@@ -16,9 +16,7 @@ static NSBitmapImageRep *capture(NSView *view, NSRect rect) {
     return rep;
 }
 
-bool broder_test_tab_snapshot(void *value, const char *filename) {
-    NSView *view = (__bridge NSView *)value;
-    NSRect rect = NSMakeRect(0, 0, view.bounds.size.width, MIN(40, view.bounds.size.height));
+static bool compare(NSView *view, NSRect rect, const char *filename) {
     NSBitmapImageRep *actual = capture(view, rect);
     NSData *png = [actual representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
     NSString *name = [NSString stringWithUTF8String:filename];
@@ -59,4 +57,15 @@ bool broder_test_tab_snapshot(void *value, const char *filename) {
             baseline.UTF8String, (unsigned long)changed, path.UTF8String);
     }
     return matches;
+}
+
+// The top of a view: a horizontal tab strip.
+bool broder_test_tab_snapshot(void *value, const char *filename) {
+    NSView *view = (__bridge NSView *)value;
+    return compare(view, NSMakeRect(0, 0, view.bounds.size.width, MIN(40, view.bounds.size.height)), filename);
+}
+
+// A region of a view, such as the vertical tabs sidebar.
+bool broder_test_tab_snapshot_rect(void *value, NSRect rect, const char *filename) {
+    return compare((__bridge NSView *)value, rect, filename);
 }

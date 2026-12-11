@@ -49,6 +49,8 @@ pub fn settingsSnapshot(w: *Window) !Id {
         .adblock_installed = if (app.blocker) |*b| try b.db.setting("adblock.identifier") != null else false,
         .adblock_enabled = if (app.blocker) |*b| b.enabled() else false,
         .high_refresh_rate = highRefreshRate(),
+        .vertical_tabs = w.vertical_tabs,
+        .trails = w.trails,
         .search_engine = app.searchEngine(),
         .search_agent = if (app.database) |db| settings_service.searchAgent(db) else null,
         .agents = &agents,
@@ -69,6 +71,7 @@ fn applySettingsChanges(db: sql.Database, changes: settings_service.Changes) voi
             if (changes.microphone) send(tab.web, "setMicrophoneCaptureState:completionHandler:", void, .{ @as(usize, 0), @as(Id, null) });
         }
     }
+    if (changes.tabs) app.tabSettingsChanged(db) catch |err| report(err);
     if (changes.adblock) blockerChanged();
     if (changes.appearance) appearanceChanged();
     if (changes.search) {
@@ -78,7 +81,7 @@ fn applySettingsChanges(db: sql.Database, changes: settings_service.Changes) voi
         }
     }
     if (changes.display or changes.appearance or changes.search) notifyInternal(.settings, null);
-    if (changes.zoom or changes.camera or changes.microphone or changes.permissions or changes.location or changes.downloads or changes.links) notifyInternal(.settings, db);
+    if (changes.zoom or changes.camera or changes.microphone or changes.permissions or changes.location or changes.downloads or changes.links or changes.tabs) notifyInternal(.settings, db);
 }
 pub fn patchSettings(w: *Window, params: Id) !void {
     var patch = try settings_service.parsePatch(alloc, params);

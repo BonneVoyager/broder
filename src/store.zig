@@ -67,7 +67,7 @@ pub const Store = struct {
         return @intCast(try self.db.scalar("SELECT count(*) FROM tabs WHERE window_id=?", &.{obj(self.window)}));
     }
     pub fn rows(self: Store) !sql.Query {
-        return self.db.query("SELECT id,kind,url,title FROM tabs WHERE window_id=? ORDER BY position", &.{obj(self.window)});
+        return self.db.query("SELECT id,kind,url,title,source_tab_id,collapsed FROM tabs WHERE window_id=? ORDER BY position", &.{obj(self.window)});
     }
     pub fn add(self: *Store, kind: Kind, url: o.Id, select_tab: bool) !o.Id {
         return self.insert(kind, url, select_tab, null);
@@ -91,15 +91,16 @@ pub const Store = struct {
             // Manual reordering/moving detaches the affected tab from its group.
             const next = try self.db.scalar(
                 \\WITH RECURSIVE related(id) AS (
-                \\  SELECT ? UNION SELECT tab_id FROM tab_sources JOIN related ON source_tab_id=related.id
+                \\  SELECT ? UNION SELECT tabs.id FROM tabs JOIN related ON tabs.source_tab_id=related.id
                 \\)
                 \\SELECT MAX(position)+1 FROM tabs JOIN related ON tabs.id=related.id WHERE window_id=?
             , &.{ obj(source), obj(self.window) });
             try self.db.execute("UPDATE tabs SET position=position+1 WHERE window_id=? AND position>=?", &.{ obj(self.window), .{ .integer = next } });
             break :position next;
         } else try self.db.scalar("SELECT COALESCE(MAX(position),-1)+1 FROM tabs WHERE window_id=?", &.{obj(self.window)});
-        try self.db.execute("INSERT INTO tabs(id,window_id,position,kind,url,title) VALUES (?,?,?,?,?,?)", &.{ obj(id), obj(self.window), .{ .integer = position }, t(@tagName(kind)), if (url == null) .null else t(a.absolute(url)), t(kind.title()) });
-        if (source != null) try self.db.execute("INSERT INTO tab_sources(tab_id,source_tab_id) VALUES (?,?)", &.{ obj(id), obj(source) });
+        try self.db.execute("INSERT INTO tabs(id,window_id,position,kind,url,title,source_tab_id) VALUES (?,?,?,?,?,?,?)", &.{ obj(id), obj(self.window), .{ .integer = position }, t(@tagName(kind)), if (url == null) .null else t(a.absolute(url)), t(kind.title()), obj(source) });
+        // A tab opened from inside a folded trail unfolds it, so the new tab shows.
+        if (source != null) try self.db.execute("UPDATE tabs SET collapsed=0 WHERE id=?", &.{obj(source)});
         if (select_tab or try self.selected() == null) try self.selectRow(id);
         try self.db.exec("COMMIT");
         if (select_tab) {
@@ -141,17 +142,14 @@ pub const Store = struct {
     fn preferredAfterClose(self: Store, id: o.Id) !o.Id {
         const sibling = try self.db.string(
             \\SELECT candidate.id FROM tabs AS closing
-            \\JOIN tab_sources AS origin ON origin.tab_id=closing.id
-            \\JOIN tab_sources AS related ON related.source_tab_id=origin.source_tab_id
-            \\JOIN tabs AS candidate ON candidate.id=related.tab_id
+            \\JOIN tabs AS candidate ON candidate.source_tab_id=closing.source_tab_id
             \\WHERE closing.id=? AND closing.window_id=? AND candidate.window_id=closing.window_id AND candidate.id!=closing.id
             \\ORDER BY (candidate.position<closing.position),ABS(candidate.position-closing.position) LIMIT 1
         , &.{ obj(id), obj(self.window) });
         if (sibling != null) return sibling;
         return self.db.string(
-            \\SELECT source.id FROM tab_sources AS origin
-            \\JOIN tabs AS source ON source.id=origin.source_tab_id
-            \\JOIN tabs AS closing ON closing.id=origin.tab_id
+            \\SELECT source.id FROM tabs AS closing
+            \\JOIN tabs AS source ON source.id=closing.source_tab_id
             \\WHERE closing.id=? AND closing.window_id=? AND source.window_id=closing.window_id
         , &.{ obj(id), obj(self.window) });
     }
@@ -162,6 +160,7 @@ pub const Store = struct {
         const preferred = o.retain(if (std.mem.eql(u8, o.text(current_tab), o.text(id))) try self.preferredAfterClose(id) else null);
         defer o.release(preferred);
         try self.db.execute("INSERT INTO closed_tabs(kind,url,title,closed_at) SELECT kind,url,title,? FROM tabs WHERE id=? AND window_id=?", &.{ .{ .real = now() }, obj(id), obj(self.window) });
+        try self.leaveTrail(id);
         try self.db.execute("DELETE FROM tabs WHERE id=? AND window_id=?", &.{ obj(id), obj(self.window) });
         try self.db.exec("DELETE FROM closed_tabs WHERE sequence NOT IN (SELECT sequence FROM closed_tabs ORDER BY sequence DESC LIMIT 20)");
         try self.selectAfterRemoval(id, preferred);
@@ -199,7 +198,7 @@ pub const Store = struct {
         try self.db.execute("INSERT INTO closed_windows(frame,selected_tab_id,closed_at,popup) SELECT frame,selected_tab_id,?,popup FROM windows WHERE id=?", &.{ .{ .real = now() }, obj(self.window) });
         const sequence = try self.db.scalar("SELECT last_insert_rowid()", &.{});
         try self.db.execute(
-            "INSERT INTO closed_window_tabs(window_sequence,id,position,kind,url,title,source_tab_id) SELECT ?,tabs.id,tabs.position,tabs.kind,tabs.url,tabs.title,tab_sources.source_tab_id FROM tabs LEFT JOIN tab_sources ON tab_sources.tab_id=tabs.id WHERE tabs.window_id=?",
+            "INSERT INTO closed_window_tabs(window_sequence,id,position,kind,url,title,source_tab_id,collapsed) SELECT ?,id,position,kind,url,title,source_tab_id,collapsed FROM tabs WHERE window_id=?",
             &.{ .{ .integer = sequence }, obj(self.window) },
         );
         try self.db.execute("DELETE FROM windows WHERE id=?", &.{obj(self.window)});
@@ -217,41 +216,54 @@ pub const Store = struct {
         try db.exec("BEGIN IMMEDIATE");
         errdefer db.exec("ROLLBACK") catch {};
         try db.execute("INSERT INTO windows(id,position,selected_tab_id,frame,popup) SELECT ?,(SELECT COALESCE(MAX(position),-1)+1 FROM windows),selected_tab_id,frame,popup FROM closed_windows WHERE sequence=?", &.{ obj(id), .{ .integer = sequence } });
-        try db.execute("INSERT INTO tabs(id,window_id,position,kind,url,title) SELECT id,?,position,kind,url,title FROM closed_window_tabs WHERE window_sequence=? ORDER BY position", &.{ obj(id), .{ .integer = sequence } });
-        try db.execute("INSERT INTO tab_sources(tab_id,source_tab_id) SELECT id,source_tab_id FROM closed_window_tabs WHERE window_sequence=? AND source_tab_id IS NOT NULL", &.{.{ .integer = sequence }});
+        try db.execute(
+            \\INSERT INTO tabs(id,window_id,position,kind,url,title,source_tab_id,collapsed)
+            \\SELECT tab.id,?1,tab.position,tab.kind,tab.url,tab.title,
+            \\  (SELECT source.id FROM closed_window_tabs AS source WHERE source.window_sequence=?2 AND source.id=tab.source_tab_id),tab.collapsed
+            \\FROM closed_window_tabs AS tab WHERE tab.window_sequence=?2 ORDER BY tab.position
+        , &.{ obj(id), .{ .integer = sequence } });
         try db.execute("INSERT INTO tab_focus(tab_id,window_id,sequence,last_active_at) SELECT selected_tab_id,?,(SELECT COALESCE(MAX(sequence),0)+1 FROM tab_focus),? FROM closed_windows WHERE sequence=? AND selected_tab_id IS NOT NULL", &.{ obj(id), .{ .real = now() }, .{ .integer = sequence } });
         try db.execute("DELETE FROM closed_windows WHERE sequence=?", &.{.{ .integer = sequence }});
         try db.exec("COMMIT");
         return id;
     }
     pub fn move(self: *Store, id: o.Id, destination: *Store) !void {
-        try self.moveTo(id, destination, try destination.count(), true);
+        try self.moveTo(id, 0, destination, try destination.count(), true, null);
     }
-    /// Insert a live tab at an ordinal boundary in another window, atomically.
+    /// Insert a live tab at an ordinal boundary in another window, atomically,
+    /// in the trail of parent there (none: the top level). The `trail` tabs
+    /// after it are the trail it carries along.
     /// Dragging the last tab closes its old window instead of creating a replacement.
-    pub fn moveTo(self: *Store, id: o.Id, destination: *Store, slot: usize, replace_empty: bool) !void {
+    pub fn moveTo(self: *Store, id: o.Id, trail: usize, destination: *Store, slot: usize, replace_empty: bool, parent: o.Id) !void {
         if (self.db.handle != destination.db.handle) return error.IncompatibleWindow;
         if (std.mem.eql(u8, o.text(self.window), o.text(destination.window))) return;
-        if (try self.db.scalar("SELECT count(*) FROM tabs WHERE id=? AND window_id=?", &.{ obj(id), obj(self.window) }) == 0) return error.TabNotFound;
+        var ids = try self.order();
+        defer ids.deinit(std.heap.c_allocator);
+        const source = indexOf(ids.items, id) orelse return error.TabNotFound;
+        const group = ids.items[source..@min(ids.items.len, source + 1 + trail)];
         try self.db.exec("BEGIN IMMEDIATE");
         errdefer self.db.exec("ROLLBACK") catch {};
-        try destination.ensurePageCapacity(1);
+        try destination.ensurePageCapacity(group.len);
+        try destination.ensureTab(parent);
         const count_ = try destination.count();
         const position = if (slot < count_)
             try self.db.scalar("SELECT position FROM tabs WHERE window_id=? ORDER BY position LIMIT 1 OFFSET ?", &.{ obj(destination.window), .{ .integer = @intCast(slot) } })
         else
             try self.db.scalar("SELECT COALESCE(MAX(position),-1)+1 FROM tabs WHERE window_id=?", &.{obj(destination.window)});
-        try self.detachSource(id);
-        try self.db.execute("UPDATE tabs SET position=position+1 WHERE window_id=? AND position>=?", &.{ obj(destination.window), .{ .integer = position } });
-        try self.db.execute("UPDATE tabs SET window_id=?,position=? WHERE id=? AND window_id=?", &.{ obj(destination.window), .{ .integer = position }, obj(id), obj(self.window) });
-        try self.selectAfterRemoval(id, null);
+        try self.land(id, trail, parent);
+        try self.db.execute("UPDATE tabs SET position=position+? WHERE window_id=? AND position>=?", &.{ .{ .integer = @intCast(group.len) }, obj(destination.window), .{ .integer = position } });
+        for (group, 0..) |tab, i| try self.db.execute("UPDATE tabs SET window_id=?,position=? WHERE id=? AND window_id=?", &.{ obj(destination.window), .{ .integer = position + @as(i64, @intCast(i)) }, obj(tab), obj(self.window) });
+        // Tabs left behind open nothing in another window: they lead their own trails.
+        try self.db.execute("UPDATE tabs SET source_tab_id=NULL WHERE window_id=?1 AND source_tab_id IN (SELECT id FROM tabs WHERE window_id=?2)", &.{ obj(self.window), obj(destination.window) });
+        for (group) |tab| try self.selectAfterRemoval(tab, null);
         try destination.selectRow(id);
         try self.db.exec("COMMIT");
         if (replace_empty and try self.count() == 0) {
             _ = try self.add(.web, null, true);
         }
     }
-    pub fn reorder(self: Store, id: o.Id, target: o.Id) !void {
+    /// Moves a tab to target's place, in the trail of parent (none: the top level).
+    pub fn reorder(self: Store, id: o.Id, target: o.Id, parent: o.Id) !void {
         if (std.mem.eql(u8, o.text(id), o.text(target))) return;
         if (try self.db.scalar("SELECT count(*) FROM tabs WHERE window_id=? AND id IN (?,?)", &.{ obj(self.window), obj(id), obj(target) }) != 2) return;
         const from = try self.db.scalar("SELECT position FROM tabs WHERE id=? AND window_id=?", &.{ obj(id), obj(self.window) });
@@ -259,36 +271,75 @@ pub const Store = struct {
         if (from == to) return;
         try self.db.exec("BEGIN IMMEDIATE");
         errdefer self.db.exec("ROLLBACK") catch {};
-        try self.detachSource(id);
+        try self.ensureTab(parent);
+        try self.leaveTrail(id);
+        try self.joinTrail(id, parent);
         if (from < to) try self.db.execute("UPDATE tabs SET position=position-1 WHERE window_id=? AND position>? AND position<=?", &.{ obj(self.window), .{ .integer = from }, .{ .integer = to } }) else try self.db.execute("UPDATE tabs SET position=position+1 WHERE window_id=? AND position>=? AND position<?", &.{ obj(self.window), .{ .integer = to }, .{ .integer = from } });
         try self.db.execute("UPDATE tabs SET position=? WHERE id=? AND window_id=?", &.{ .{ .integer = to }, obj(id), obj(self.window) });
         try self.db.exec("COMMIT");
     }
     /// Drop slots are boundaries in the original list, including after its last tab.
     /// Resolve by ordinal rather than persisted position: closing tabs leaves gaps.
-    pub fn dropTab(self: Store, id: o.Id, slot: usize) !void {
+    /// The `trail` tabs after the dropped one are the trail it carries along;
+    /// a drop inside that trail leaves everything where it is.
+    pub fn dropTab(self: Store, id: o.Id, trail: usize, slot: usize, parent: o.Id) !void {
+        var ids = try self.order();
+        defer ids.deinit(std.heap.c_allocator);
+        const source = indexOf(ids.items, id) orelse return error.TabNotFound;
+        const boundary = @min(slot, ids.items.len);
+        if (trail == 0) return self.reorder(id, ids.items[boundary - @intFromBool(source < boundary)], parent);
+        const end = @min(ids.items.len, source + 1 + trail);
+        if (boundary > source and boundary < end) return;
+        if (parent != null) if (indexOf(ids.items[source + 1 .. end], parent) != null) return;
+        var moved: std.ArrayList(o.Id) = .empty;
+        defer moved.deinit(std.heap.c_allocator);
+        try moved.appendSlice(std.heap.c_allocator, ids.items[0..source]);
+        try moved.appendSlice(std.heap.c_allocator, ids.items[end..]);
+        try moved.insertSlice(std.heap.c_allocator, if (boundary > source) boundary - (end - source) else boundary, ids.items[source..end]);
+        try self.db.exec("BEGIN IMMEDIATE");
+        errdefer self.db.exec("ROLLBACK") catch {};
+        try self.ensureTab(parent);
+        // Keep the positions the tabs hold, gaps and all; only their order changes.
+        const positions = try self.db.query("SELECT position FROM tabs WHERE window_id=? ORDER BY position", &.{obj(self.window)});
+        var held: std.ArrayList(i64) = .empty;
+        defer held.deinit(std.heap.c_allocator);
+        defer positions.deinit();
+        while (try positions.next()) try held.append(std.heap.c_allocator, positions.integer(0));
+        if (held.items.len != moved.items.len) return error.TabNotFound;
+        for (moved.items, held.items) |tab, position| try self.db.execute("UPDATE tabs SET position=? WHERE id=? AND window_id=?", &.{ .{ .integer = position }, obj(tab), obj(self.window) });
+        try self.land(id, trail, parent);
+        try self.db.exec("COMMIT");
+    }
+    /// The window's tabs in order.
+    fn order(self: Store) !std.ArrayList(o.Id) {
         const rows_ = try self.rows();
         defer rows_.deinit();
         var ids: std.ArrayList(o.Id) = .empty;
-        defer ids.deinit(std.heap.c_allocator);
-        var from: ?usize = null;
-        while (try rows_.next()) {
-            const item = o.string(rows_.text(0));
-            if (std.mem.eql(u8, o.text(item), o.text(id))) from = ids.items.len;
-            try ids.append(std.heap.c_allocator, item);
-        }
-        const source = from orelse return error.TabNotFound;
-        const boundary = @min(slot, ids.items.len);
-        const destination = boundary - @intFromBool(source < boundary);
-        try self.reorder(id, ids.items[destination]);
+        errdefer ids.deinit(std.heap.c_allocator);
+        while (try rows_.next()) try ids.append(std.heap.c_allocator, o.string(rows_.text(0)));
+        return ids;
     }
-    /// Commit a multi-file drop as one change, preserving pasteboard order.
-    pub fn dropFiles(self: *Store, urls: o.Id, slot: usize) !void {
+    fn indexOf(ids: []const o.Id, id: o.Id) ?usize {
+        for (ids, 0..) |item, i| if (std.mem.eql(u8, o.text(item), o.text(id))) return i;
+        return null;
+    }
+    /// A moved tab joins the trail of parent. Alone, it leaves the tabs it
+    /// opened where they were; with its trail, it brings them, and its fold.
+    fn land(self: Store, id: o.Id, trail: usize, parent: o.Id) !void {
+        if (trail == 0) {
+            try self.leaveTrail(id);
+            try self.joinTrail(id, parent);
+        } else try self.db.execute("UPDATE tabs SET source_tab_id=CASE WHEN ?2=?1 THEN source_tab_id ELSE ?2 END WHERE id=?1", &.{ obj(id), obj(parent) });
+    }
+    /// Commit a multi-file drop as one change, preserving pasteboard order,
+    /// in the trail of parent (none: the top level).
+    pub fn dropFiles(self: *Store, urls: o.Id, slot: usize, parent: o.Id) !void {
         const count_ = o.send(urls, "count", usize, .{});
         if (count_ == 0) return;
         try self.db.exec("BEGIN IMMEDIATE");
         errdefer self.db.exec("ROLLBACK") catch {};
         try self.ensurePageCapacity(count_);
+        try self.ensureTab(parent);
         const boundary = @min(slot, try self.count());
         const position = if (boundary < try self.count())
             try self.db.scalar("SELECT position FROM tabs WHERE window_id=? ORDER BY position LIMIT 1 OFFSET ?", &.{ obj(self.window), .{ .integer = @intCast(boundary) } })
@@ -301,14 +352,28 @@ pub const Store = struct {
             if (!o.send(url_, "isFileURL", bool, .{})) return error.InvalidFileURL;
             const id = uuid();
             if (first == null) first = id;
-            try self.db.execute("INSERT INTO tabs(id,window_id,position,kind,url,title) VALUES (?,?,?,'web',?,?)", &.{ obj(id), obj(self.window), .{ .integer = position + @as(i64, @intCast(i)) }, t(a.absolute(url_)), obj(o.send(url_, "lastPathComponent", o.Id, .{})) });
+            try self.db.execute("INSERT INTO tabs(id,window_id,position,kind,url,title,source_tab_id) VALUES (?,?,?,'web',?,?,?)", &.{ obj(id), obj(self.window), .{ .integer = position + @as(i64, @intCast(i)) }, t(a.absolute(url_)), obj(o.send(url_, "lastPathComponent", o.Id, .{})), obj(parent) });
         }
         try self.selectRow(first);
         try self.db.exec("COMMIT");
         self.palette = false;
     }
-    fn detachSource(self: Store, id: o.Id) !void {
-        try self.db.execute("DELETE FROM tab_sources WHERE tab_id=? OR source_tab_id=?", &.{ obj(id), obj(id) });
+    /// The tabs it opened stay where they are, a level up: under its own
+    /// source, or at the top level.
+    fn leaveTrail(self: Store, id: o.Id) !void {
+        try self.db.execute("UPDATE tabs SET source_tab_id=(SELECT source_tab_id FROM tabs WHERE id=?1) WHERE source_tab_id=?1", &.{obj(id)});
+    }
+    /// After leaveTrail it opened nothing, so it has no trail left to fold.
+    /// A tab cannot be its own source; it keeps the one it has.
+    fn joinTrail(self: Store, id: o.Id, parent: o.Id) !void {
+        try self.db.execute("UPDATE tabs SET source_tab_id=CASE WHEN ?2=?1 THEN source_tab_id ELSE ?2 END,collapsed=0 WHERE id=?1", &.{ obj(id), obj(parent) });
+    }
+    fn ensureTab(self: Store, id: o.Id) !void {
+        if (id != null and try self.db.scalar("SELECT count(*) FROM tabs WHERE id=? AND window_id=?", &.{ obj(id), obj(self.window) }) == 0) return error.TabNotFound;
+    }
+    /// Folds or unfolds the trail of tabs opened from this one.
+    pub fn setCollapsed(self: Store, id: o.Id, collapsed: bool) !void {
+        try self.db.execute("UPDATE tabs SET collapsed=? WHERE id=? AND window_id=?", &.{ .{ .integer = @intFromBool(collapsed) }, obj(id), obj(self.window) });
     }
     pub fn present(self: *Store) void {
         self.palette = true;
@@ -325,10 +390,11 @@ pub const Store = struct {
     /// The most bookmarks, tabs, history and commands one search returns.
     pub const search_matches = 14;
     pub fn search(self: Store, query: []const u8) !sql.Query {
-        return self.searchWithTabMode(query, false);
+        return self.searchWithTabMode(query, false, false);
     }
-    pub fn searchWithTabMode(self: Store, query: []const u8, vertical: bool) !sql.Query {
-        return self.db.query(@embedFile("search.sql"), &.{ obj(self.window), t(query), obj(try self.selected()), .{ .integer = @intFromBool(vertical) }, .{ .integer = search_matches } });
+    /// The tab layout names the commands that switch it.
+    pub fn searchWithTabMode(self: Store, query: []const u8, vertical: bool, trails: bool) !sql.Query {
+        return self.db.query(@embedFile("search.sql"), &.{ obj(self.window), t(query), obj(try self.selected()), .{ .integer = @intFromBool(vertical) }, .{ .integer = search_matches }, .{ .integer = @intFromBool(trails) } });
     }
     pub fn attached(self: Store, at: f64) !sql.Query {
         return self.db.query("SELECT tabs.id,CASE WHEN tabs.id=windows.selected_tab_id THEN NULL ELSE tab_focus.last_active_at+60 END FROM tabs JOIN windows ON tabs.window_id=windows.id LEFT JOIN tab_focus ON tab_focus.tab_id=tabs.id WHERE tabs.window_id=? AND tabs.kind IN ('web','settings','history','extensions','bookmarks') AND (tabs.id=windows.selected_tab_id OR tab_focus.last_active_at+60>?) ORDER BY (tabs.id=windows.selected_tab_id) DESC,tab_focus.sequence DESC LIMIT 10", &.{ obj(self.window), .{ .real = at } });
@@ -416,7 +482,7 @@ test "new tabs exist before navigation; native reuse; MRU close; reorder and reo
     _ = try s.native(.settings);
     try std.testing.expectEqual(@as(usize, 3), try s.count());
     try s.select(original);
-    try s.reorder(original, settings);
+    try s.reorder(original, settings, null);
     try s.close(original);
     try std.testing.expectEqualStrings(o.text(settings), o.text(try s.selected()));
     _ = try s.reopen();
@@ -433,7 +499,7 @@ test "popup stores reject additional pages without consuming or moving tabs" {
     try db.execute("UPDATE windows SET popup=1 WHERE id=?", &.{obj(popup.window)});
     const urls = [_]o.Id{ omnibox.resolve("/tmp/first.html"), omnibox.resolve("/tmp/second.html") };
     const files = o.send(o.cls("NSArray"), "arrayWithObjects:count:", o.Id, .{ &urls, urls.len });
-    try std.testing.expectError(error.PopupWindowFull, popup.dropFiles(files, 0));
+    try std.testing.expectError(error.PopupWindowFull, popup.dropFiles(files, 0, null));
     try std.testing.expectEqual(@as(usize, 0), try popup.count());
     const page = try popup.add(.web, a.url("about:blank#popup"), true);
     var regular = try Store.init(db, null);
@@ -447,14 +513,14 @@ test "popup stores reject additional pages without consuming or moving tabs" {
     try std.testing.expectError(error.PopupWindowFull, popup.addFrom(page, a.url("about:blank#link"), false));
     try std.testing.expectError(error.PopupWindowFull, popup.native(.settings));
     try std.testing.expectError(error.PopupWindowFull, popup.reopen());
-    try std.testing.expectError(error.PopupWindowFull, regular.moveTo(sibling, &popup, 0, false));
-    try std.testing.expectError(error.PopupWindowFull, popup.dropFiles(files, 0));
+    try std.testing.expectError(error.PopupWindowFull, regular.moveTo(sibling, 0, &popup, 0, false, null));
+    try std.testing.expectError(error.PopupWindowFull, popup.dropFiles(files, 0, null));
 
     try expectTabOrder(popup, &.{page});
     try expectTabOrder(regular, &.{ source, sibling });
     try std.testing.expectEqualStrings(o.text(page), o.text(try popup.selected()));
     try std.testing.expectEqualStrings(o.text(source), o.text(try regular.selected()));
-    try std.testing.expectEqualStrings(o.text(source), o.text(try db.string("SELECT source_tab_id FROM tab_sources WHERE tab_id=?", &.{obj(sibling)})));
+    try std.testing.expectEqualStrings(o.text(source), o.text(try db.string("SELECT source_tab_id FROM tabs WHERE id=?", &.{obj(sibling)})));
     try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM closed_tabs", &.{}));
     try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT popup FROM windows WHERE id=?", &.{obj(popup.window)}));
     // Rejecting additions must not prevent navigation within the popup's page.
@@ -483,7 +549,7 @@ test "closed window restores its tabs, selection, frame, and source links" {
     try std.testing.expectEqual(@as(usize, 2), try restored.count());
     try std.testing.expectEqualStrings(o.text(second), o.text(try restored.selected()));
     try std.testing.expectEqualStrings("{{100, 200}, {1180, 800}}", o.text(try db.string("SELECT frame FROM windows WHERE id=?", &.{obj(restored_id)})));
-    try std.testing.expectEqualStrings(o.text(first), o.text(try db.string("SELECT source_tab_id FROM tab_sources WHERE tab_id=?", &.{obj(second)})));
+    try std.testing.expectEqualStrings(o.text(first), o.text(try db.string("SELECT source_tab_id FROM tabs WHERE id=?", &.{obj(second)})));
     try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM closed_windows", &.{}));
     try restored.close(second);
     try std.testing.expectEqual(Store.ClosedKind.tab, (try Store.latestClosed(db)).?);
@@ -525,7 +591,7 @@ test "link tabs follow their source in opening order across selection changes an
     const fifth = try s.addFrom(source, null, false);
     try expectTabOrder(s, &.{ before, source, first, third, nested, fifth, after });
     try s.close(source);
-    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM tab_sources WHERE source_tab_id=?", &.{obj(source)}));
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM tabs WHERE source_tab_id=?", &.{obj(source)}));
     try expectTabOrder(s, &.{ before, first, third, nested, fifth, after });
     const sixth = try s.addFrom(third, null, false);
     try expectTabOrder(s, &.{ before, first, third, nested, sixth, fifth, after });
@@ -562,13 +628,16 @@ test "closing a link tab selects the next sibling, then the previous sibling or 
     try s.close(unrelated);
     try std.testing.expectEqualStrings(o.text(second), o.text(try s.selected()));
 
+    // Closing third moved the tab it opened up a level, beside its siblings.
     try s.select(fourth);
     try s.close(fourth);
+    try std.testing.expectEqualStrings(o.text(nested), o.text(try s.selected()));
+    try s.close(nested);
     try std.testing.expectEqualStrings(o.text(second), o.text(try s.selected()));
 
     try s.close(second);
     try std.testing.expectEqualStrings(o.text(source), o.text(try s.selected()));
-    try expectTabOrder(s, &.{ source, nested });
+    try expectTabOrder(s, &.{source});
 }
 
 test "manually moved tabs detach from source groups and cannot cross window insertion boundaries" {
@@ -584,7 +653,7 @@ test "manually moved tabs detach from source groups and cannot cross window inse
     const after = try s.add(.web, null, false);
     const first = try s.addFrom(source, null, false);
     const second = try s.addFrom(source, null, false);
-    try s.reorder(second, after);
+    try s.reorder(second, after, null);
     const third = try s.addFrom(source, null, false);
     try expectTabOrder(s, &.{ source, first, third, after, second });
     const nested = try s.addFrom(first, null, false);
@@ -592,13 +661,131 @@ test "manually moved tabs detach from source groups and cannot cross window inse
     const fourth = try s.addFrom(source, null, false);
     try expectTabOrder(s, &.{ source, nested, third, fourth, after, second });
     try expectTabOrder(other, &.{first});
-    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM tab_sources WHERE tab_id=? OR source_tab_id=?", &.{ obj(first), obj(first) }));
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM tabs WHERE (id=? AND source_tab_id IS NOT NULL) OR source_tab_id=?", &.{ obj(first), obj(first) }));
     try std.testing.expectError(error.TabNotFound, s.addFrom(first, null, false));
     const moved_child = try other.addFrom(first, null, false);
     try expectTabOrder(other, &.{ first, moved_child });
-    try s.reorder(source, second);
+    try s.reorder(source, second, null);
     const new_child = try s.addFrom(source, null, false);
     try expectTabOrder(s, &.{ nested, third, fourth, after, second, source, new_child });
+}
+
+fn expectSource(db: Database, id: o.Id, source: o.Id) !void {
+    const found = try db.string("SELECT source_tab_id FROM tabs WHERE id=?", &.{obj(id)});
+    try std.testing.expectEqualStrings(o.text(source), o.text(found));
+}
+
+test "a dropped or moved tab carries its trail and fold, never into itself" {
+    const p = o.pool();
+    defer o.release(p);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var s = try Store.init(db, null);
+    defer s.deinit();
+    var other = try Store.init(db, null);
+    defer other.deinit();
+    const root = try s.add(.web, null, true);
+    const child = try s.addFrom(root, null, false);
+    const grandchild = try s.addFrom(child, null, false);
+    const sibling = try s.addFrom(root, null, false);
+    const last = try s.add(.web, null, false);
+    try expectTabOrder(s, &.{ root, child, grandchild, sibling, last });
+    // Dropped below the last tab, a folded tab brings its trail and keeps leading it.
+    try s.setCollapsed(child, true);
+    try s.dropTab(child, 1, 5, null);
+    try expectTabOrder(s, &.{ root, sibling, last, child, grandchild });
+    try expectSource(db, grandchild, child);
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT source_tab_id IS NULL AND collapsed=1 FROM tabs WHERE id=?", &.{obj(child)}));
+    // Dropped back into the root's trail.
+    try s.dropTab(child, 1, 1, root);
+    try expectTabOrder(s, &.{ root, child, grandchild, sibling, last });
+    try expectSource(db, child, root);
+    // A drop inside its own trail, or into a tab of it, changes nothing.
+    try s.dropTab(child, 1, 2, null);
+    try s.dropTab(child, 1, 4, grandchild);
+    try expectTabOrder(s, &.{ root, child, grandchild, sibling, last });
+    try expectSource(db, child, root);
+    // Closing tabs leaves gaps in the positions; a drop keeps them.
+    try s.close(last);
+    const before = try db.string("SELECT group_concat(position) FROM (SELECT position FROM tabs WHERE window_id=? ORDER BY position)", &.{obj(s.window)});
+    try s.dropTab(child, 1, 0, null);
+    try expectTabOrder(s, &.{ child, grandchild, root, sibling });
+    try std.testing.expectEqualStrings(o.text(before), o.text(try db.string("SELECT group_concat(position) FROM (SELECT position FROM tabs WHERE window_id=? ORDER BY position)", &.{obj(s.window)})));
+    // Moved to another window, it carries its trail and the selection in it;
+    // a tab it opened that stays behind leads its own trail.
+    try s.dropTab(child, 1, 4, root);
+    const stray = try s.addFrom(child, null, false);
+    try s.dropTab(stray, 0, 0, child);
+    try expectTabOrder(s, &.{ stray, root, sibling, child, grandchild });
+    try s.select(grandchild);
+    try s.moveTo(child, 1, &other, 0, false, null);
+    try expectTabOrder(other, &.{ child, grandchild });
+    try expectTabOrder(s, &.{ stray, root, sibling });
+    try expectSource(db, grandchild, child);
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT source_tab_id IS NULL FROM tabs WHERE id=?", &.{obj(stray)}));
+    try std.testing.expectEqualStrings(o.text(child), o.text(try other.selected()));
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM windows JOIN tabs ON tabs.id=windows.selected_tab_id AND tabs.window_id=windows.id WHERE windows.id=?", &.{obj(s.window)}));
+}
+
+test "trails keep what a closed or moved tab opened a level up, and drops join a trail" {
+    const p = o.pool();
+    defer o.release(p);
+    const db = try Database.open(":memory:");
+    defer db.deinit();
+    var s = try Store.init(db, null);
+    defer s.deinit();
+    var other = try Store.init(db, null);
+    defer other.deinit();
+    const root = try s.add(.web, null, true);
+    const parent = try s.addFrom(root, null, false);
+    const child = try s.addFrom(parent, null, false);
+    const grandchild = try s.addFrom(child, null, false);
+    const last = try s.add(.web, null, false);
+    try expectTabOrder(s, &.{ root, parent, child, grandchild, last });
+    // Closing a tab hands the tabs it opened to its own source.
+    try s.close(parent);
+    try expectSource(db, child, root);
+    try expectSource(db, grandchild, child);
+    // Opening a tab from a folded trail unfolds it.
+    try s.setCollapsed(child, true);
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT collapsed FROM tabs WHERE id=?", &.{obj(child)}));
+    const opened = try s.addFrom(child, null, false);
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT collapsed FROM tabs WHERE id=?", &.{obj(child)}));
+    try expectTabOrder(s, &.{ root, child, grandchild, opened, last });
+    // A dropped tab joins the trail it lands in.
+    try s.dropTab(last, 0, 1, root);
+    try expectTabOrder(s, &.{ root, last, child, grandchild, opened });
+    try expectSource(db, last, root);
+    // A tab is never its own source; it keeps the one it has.
+    try s.reorder(last, opened, last);
+    try expectTabOrder(s, &.{ root, child, grandchild, opened, last });
+    try expectSource(db, last, root);
+    // The tabs a moved tab opened stay put, a level up, and it has no fold left.
+    try s.setCollapsed(child, true);
+    try s.dropTab(child, 0, 0, null);
+    try expectTabOrder(s, &.{ child, root, grandchild, opened, last });
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT source_tab_id IS NULL AND collapsed=0 FROM tabs WHERE id=?", &.{obj(child)}));
+    try expectSource(db, grandchild, root);
+    try expectSource(db, opened, root);
+    try std.testing.expectError(error.TabNotFound, s.dropTab(child, 0, 3, other.window));
+    // Between windows the parent must be a tab of the destination.
+    try std.testing.expectError(error.TabNotFound, s.moveTo(grandchild, 0, &other, 0, false, root));
+    try s.moveTo(opened, 0, &other, 0, false, null);
+    try s.moveTo(grandchild, 0, &other, 1, false, opened);
+    try expectTabOrder(other, &.{ opened, grandchild });
+    try expectSource(db, grandchild, opened);
+    // Files dropped into a trail join it.
+    const urls = [_]o.Id{ omnibox.resolve("/tmp/trail-a.html"), omnibox.resolve("/tmp/trail-b.html") };
+    const files = o.send(o.cls("NSArray"), "arrayWithObjects:count:", o.Id, .{ &urls, @as(usize, 2) });
+    try s.dropFiles(files, 2, root);
+    try std.testing.expectEqual(@as(i64, 2), try db.scalar("SELECT count(*) FROM tabs WHERE source_tab_id=? AND url LIKE 'file:%'", &.{obj(root)}));
+    // A closed window brings back its trails and folds.
+    try other.setCollapsed(opened, true);
+    try std.testing.expect(try other.snapshotWindow());
+    const restored_id = (try Store.restoreWindow(db)).?;
+    defer o.release(restored_id);
+    try expectSource(db, grandchild, opened);
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT collapsed FROM tabs WHERE id=?", &.{obj(opened)}));
 }
 
 test "cross-window move preserves identity and focus; SQL search spans windows" {
@@ -635,7 +822,7 @@ test "dragging between windows inserts at a boundary and leaves an empty source"
     const removed = try destination.add(.web, null, false);
     const last = try destination.add(.web, null, false);
     try destination.close(removed); // Preserve a gap in persisted positions.
-    try source.moveTo(moved, &destination, 1, false);
+    try source.moveTo(moved, 0, &destination, 1, false, null);
     try expectTabOrder(source, &.{});
     try expectTabOrder(destination, &.{ first, moved, last });
     try std.testing.expect(try source.selected() == null);
@@ -644,7 +831,7 @@ test "dragging between windows inserts at a boundary and leaves an empty source"
     defer foreign_db.deinit();
     var foreign = try Store.init(foreign_db, null);
     defer foreign.deinit();
-    try std.testing.expectError(error.IncompatibleWindow, destination.moveTo(moved, &foreign, 0, false));
+    try std.testing.expectError(error.IncompatibleWindow, destination.moveTo(moved, 0, &foreign, 0, false, null));
     try expectTabOrder(destination, &.{ first, moved, last });
     try expectTabOrder(foreign, &.{});
 }
@@ -949,7 +1136,7 @@ test "drop boundaries preserve selection and identities across gaps; file batche
     const middle = try store.addFrom(first, a.url("about:blank#middle"), false);
     const last = try store.add(.web, a.url("about:blank#last"), false);
     try store.close(removed);
-    try store.dropTab(first, 3);
+    try store.dropTab(first, 0, 3, null);
     var rows_ = try store.rows();
     try std.testing.expect(try rows_.next());
     try std.testing.expectEqualStrings(o.text(middle), rows_.text(0));
@@ -959,12 +1146,12 @@ test "drop boundaries preserve selection and identities across gaps; file batche
     try std.testing.expectEqualStrings(o.text(first), rows_.text(0));
     rows_.deinit();
     try std.testing.expectEqualStrings(o.text(first), o.text(try store.selected()));
-    try store.dropTab(first, 0);
-    try store.dropTab(first, 1); // Same slot on either side is a no-op.
-    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM tab_sources", &.{}));
+    try store.dropTab(first, 0, 0, null);
+    try store.dropTab(first, 0, 1, null); // Same slot on either side is a no-op.
+    try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM tabs WHERE source_tab_id IS NOT NULL", &.{}));
     const urls = [_]o.Id{ omnibox.resolve("/tmp/Café # 100%.html"), omnibox.resolve("/tmp/next.txt") };
     const files = o.send(o.cls("NSArray"), "arrayWithObjects:count:", o.Id, .{ &urls, @as(usize, 2) });
-    try store.dropFiles(files, 1);
+    try store.dropFiles(files, 1, null);
     rows_ = try store.rows();
     defer rows_.deinit();
     const expected = [_][]const u8{ "about:blank#first", a.absolute(urls[0]), a.absolute(urls[1]), "about:blank#middle", "about:blank#last" };
@@ -976,9 +1163,9 @@ test "drop boundaries preserve selection and identities across gaps; file batche
     try std.testing.expect(!try rows_.next());
     const bad = [_]o.Id{ urls[0], a.url("https://example.test/") };
     const invalid = o.send(o.cls("NSArray"), "arrayWithObjects:count:", o.Id, .{ &bad, @as(usize, 2) });
-    try std.testing.expectError(error.InvalidFileURL, store.dropFiles(invalid, 0));
+    try std.testing.expectError(error.InvalidFileURL, store.dropFiles(invalid, 0, null));
     try std.testing.expectEqual(@as(usize, 5), try store.count());
-    try std.testing.expectError(error.TabNotFound, store.dropTab(o.string("foreign-tab"), 0));
+    try std.testing.expectError(error.TabNotFound, store.dropTab(o.string("foreign-tab"), 0, 0, null));
 }
 
 test "visit provenance survives tab closure and history deletion clears only references" {

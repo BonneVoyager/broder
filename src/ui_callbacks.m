@@ -125,14 +125,19 @@ void broder_ui_bind(void *view, unsigned slot, void *scope, void *context,
 @property(strong, nonatomic) NSView *backdrop;
 @property(nonatomic) BOOL hovering;
 @property(strong) NSTrackingArea *area;
+// Told when the pointer enters or leaves, with the host and the new state.
+@property(nonatomic) void (*observer)(void *, void *, BOOL);
+@property(nonatomic) void *observerContext;
 @end
 @implementation BroderUIHoverHost
 - (BOOL)isFlipped { return YES; }
 - (void)setHovering:(BOOL)value {
+    BOOL changed = _hovering != value;
     _hovering = value;
     if (self.normal.hidden != value) self.normal.hidden = value;
     if (self.hover.hidden == value) self.hover.hidden = !value;
     [self placeBackdrop];
+    if (changed && self.observer) self.observer(self.observerContext, (__bridge void *)self, value);
 }
 - (void)setBackdrop:(NSView *)backdrop {
     _backdrop = backdrop;
@@ -147,12 +152,13 @@ void broder_ui_bind(void *view, unsigned slot, void *scope, void *context,
 }
 - (NSView *)hitTest:(NSPoint)point {
     NSPoint local = [self convertPoint:point fromView:self.superview];
-    if (NSPointInRect(local, self.visibleRect)) {
-        // A click can arrive without a preceding mouseMoved (accessibility/warped cursor).
-        [self setHovering:YES];
-        if (self.hover && NSPointInRect(local, self.hover.frame)) return self.hover;
-    }
-    return [super hitTest:point];
+    if (!NSPointInRect(local, self.visibleRect)) return [super hitTest:point];
+    if (self.hovering && self.hover && NSPointInRect(local, self.hover.frame)) return self.hover;
+    // A click can arrive without a preceding mouseMoved (accessibility/warped
+    // cursor). It lands on what was shown; hovering can move the host's controls.
+    NSView *hit = [super hitTest:point];
+    [self setHovering:YES];
+    return hit;
 }
 - (void)mouseEntered:(NSEvent *)event { [self setHovering:YES]; }
 - (void)mouseExited:(NSEvent *)event { [self setHovering:NO]; }
@@ -178,6 +184,20 @@ void broder_ui_hover_swap(void *parent, void *normal, void *hover) {
     host.normal = (__bridge NSView *)normal;
     host.hover = (__bridge NSView *)hover;
     [host setHovering:NO];
+}
+// The view hidden while hovered, or none; the old one is shown again.
+void broder_ui_hover_normal(void *parent, void *normal) {
+    BroderUIHoverHost *host = (__bridge BroderUIHoverHost *)parent;
+    NSView *view = (__bridge NSView *)normal;
+    if (host.normal == view) return;
+    host.normal.hidden = NO;
+    host.normal = view;
+    view.hidden = host.hovering;
+}
+void broder_ui_hover_observe(void *parent, void (*observer)(void *, void *, BOOL), void *context) {
+    BroderUIHoverHost *host = (__bridge BroderUIHoverHost *)parent;
+    host.observer = observer;
+    host.observerContext = context;
 }
 
 // A button can reveal a decorative tab backdrop without drawing an AppKit bezel.

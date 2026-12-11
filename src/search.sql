@@ -1,8 +1,10 @@
 -- Categories: commands (-1, typed queries only), bookmarks (-0.5, typed queries
 -- only), current-window tabs (0), other-window tabs (1), the tab the user just
--- left (2), history (3), commands (4, empty query). ?5 caps the matches. The
--- caller places its search suggestion after any leading commands, so a typed
--- query searches before opening a bookmark or switching tabs.
+-- left (2), history (3), commands (4, empty query). ?5 caps the matches. ?4 and
+-- ?6 say whether tabs are vertical and trails on, which names the commands that
+-- switch them. The caller places its search suggestion after any leading
+-- commands, so a typed query searches before opening a bookmark or switching
+-- tabs.
 WITH previous_tab AS (
   -- While typing, the tab the user just left is the one they least need found.
   SELECT tab_id AS id FROM tab_focus
@@ -69,6 +71,7 @@ WITH previous_tab AS (
 )
 ), command_labels AS (
   SELECT id, CASE WHEN id='toggleTabOrientation' AND ?4 THEN 'Switch to Horizontal Tabs'
+    WHEN id='toggleTrails' AND ?6 THEN 'Turn Off Trails'
     WHEN id='bookmarkPage' AND EXISTS (SELECT 1 FROM bookmarks
       WHERE url=(SELECT url FROM tabs WHERE tabs.id=?3)) THEN 'Edit Bookmark'
     ELSE title END AS title,

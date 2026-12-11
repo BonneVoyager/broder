@@ -12,10 +12,13 @@ extern void *broder_tab_strip_at_point(NSPoint point);
 extern void *broder_tab_overlay_create(NSRect frame, void *image, NSRect imageFrame);
 extern void broder_tab_overlay_hide(void *panel);
 extern void *broder_tab_drag_read_files(void *pasteboard);
+extern void broder_tab_strip_pointer(void *strip, NSPoint point, bool inside);
 
 @interface BroderTabStrip : NSView
 @property(strong) CALayer *insertion;
 @property BOOL vertical;
+// Where the pointer is over the strip; trails show their fold controls by it.
+@property(strong) NSTrackingArea *pointerTracking;
 - (void)clearDrag;
 - (NSDragOperation)operation:(id<NSDraggingInfo>)sender;
 @end
@@ -275,6 +278,26 @@ static NSImage *fileTabImage(NSURL *url) {
     }
     return self;
 }
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (self.pointerTracking) [self removeTrackingArea:self.pointerTracking];
+    self.pointerTracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect
+        owner:self userInfo:nil];
+    [self addTrackingArea:self.pointerTracking];
+    // Scrolling and resizing move the tabs under a still pointer. A hidden
+    // test window has no pointer, so the real desktop's cannot reach it.
+    if (self.window.visible) {
+        NSPoint point = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
+        broder_tab_strip_pointer((__bridge void *)self, point, NSPointInRect(point, self.visibleRect));
+    }
+}
+- (void)pointer:(NSEvent *)event inside:(bool)inside {
+    broder_tab_strip_pointer((__bridge void *)self, [self convertPoint:event.locationInWindow fromView:nil], inside);
+}
+- (void)mouseEntered:(NSEvent *)event { [self pointer:event inside:true]; }
+- (void)mouseMoved:(NSEvent *)event { [self pointer:event inside:true]; }
+- (void)mouseExited:(NSEvent *)event { [self pointer:event inside:false]; }
 - (void)updateDraggingItemsForDrag:(id<NSDraggingInfo>)sender {
     if ([self operation:sender] != NSDragOperationCopy) return;
     NSArray *files = readFiles(sender.draggingPasteboard);

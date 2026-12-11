@@ -7,17 +7,16 @@ CREATE TABLE IF NOT EXISTS windows (
   id TEXT PRIMARY KEY, position INTEGER NOT NULL, selected_tab_id TEXT, frame TEXT,
   popup INTEGER NOT NULL DEFAULT 0 CHECK(popup IN (0,1))
 );
+-- A tab opened from another (a link, a script's window.open) keeps that tab as
+-- its source; trails nest it under the source, and collapsed folds the trail.
 CREATE TABLE IF NOT EXISTS tabs (
   id TEXT PRIMARY KEY, window_id TEXT NOT NULL REFERENCES windows(id) ON DELETE CASCADE,
-  position INTEGER NOT NULL, kind TEXT NOT NULL, url TEXT, title TEXT NOT NULL
+  position INTEGER NOT NULL, kind TEXT NOT NULL, url TEXT, title TEXT NOT NULL,
+  source_tab_id TEXT REFERENCES tabs(id) ON DELETE SET NULL,
+  collapsed INTEGER NOT NULL DEFAULT 0 CHECK(collapsed IN (0,1))
 );
 CREATE INDEX IF NOT EXISTS tabs_by_url ON tabs(url);
 CREATE INDEX IF NOT EXISTS tabs_by_window ON tabs(window_id, position);
-CREATE TABLE IF NOT EXISTS tab_sources (
-  tab_id TEXT PRIMARY KEY REFERENCES tabs(id) ON DELETE CASCADE,
-  source_tab_id TEXT NOT NULL REFERENCES tabs(id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS tabs_by_source ON tab_sources(source_tab_id);
 CREATE TABLE IF NOT EXISTS tab_focus (
   tab_id TEXT PRIMARY KEY REFERENCES tabs(id) ON DELETE CASCADE,
   window_id TEXT NOT NULL REFERENCES windows(id) ON DELETE CASCADE,
@@ -35,6 +34,7 @@ CREATE TABLE IF NOT EXISTS closed_window_tabs (
   window_sequence INTEGER NOT NULL REFERENCES closed_windows(sequence) ON DELETE CASCADE,
   id TEXT NOT NULL, position INTEGER NOT NULL, kind TEXT NOT NULL, url TEXT,
   title TEXT NOT NULL, source_tab_id TEXT,
+  collapsed INTEGER NOT NULL DEFAULT 0 CHECK(collapsed IN (0,1)),
   PRIMARY KEY(window_sequence,id)
 );
 CREATE TABLE IF NOT EXISTS permission_sites (origin TEXT PRIMARY KEY);

@@ -225,6 +225,20 @@ test "favicon decoding rejects invalid data and retains only a small raster" {
     try std.testing.expect(broder_icon_decode(invalid) == null);
 }
 
+test "favicon decoding accepts a visible mark on a transparent SVG" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const svg =
+        \\<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+        \\  <rect width="4" height="4" opacity="0.25" fill="blue"/>
+        \\</svg>
+    ;
+    const data = o.send(o.cls("NSData"), "dataWithBytes:length:", o.Id, .{ svg.ptr, svg.len });
+    const image = broder_icon_decode(data);
+    defer o.release(image);
+    try std.testing.expect(image != null);
+}
+
 test "known page origins reuse cached favicons without fetching and stay session scoped" {
     const pool = o.pool();
     defer o.release(pool);

@@ -10,6 +10,7 @@ const ui = @import("ui.zig");
 const tab_cell = @import("tab_cell.zig");
 const page_contents = @import("page_contents.zig");
 const tab_strip = @import("tab_strip.zig");
+const tab_trails = @import("tab_trails.zig");
 const tab_motion = @import("tab_animation.zig");
 const favicons = @import("favicons.zig");
 const web_host = @import("web_host.zig");
@@ -73,6 +74,8 @@ const broder_tab_drag_accept = app.broder_tab_drag_accept;
 const broder_tab_drag_hover = app.broder_tab_drag_hover;
 const broder_tab_drag_exit = app.broder_tab_drag_exit;
 const broder_tab_drag_drop = app.broder_tab_drag_drop;
+const broder_tab_drag_begin = app.broder_tab_drag_begin;
+const broder_tab_drag_source_end = app.broder_tab_drag_source_end;
 const actionCallback = app.actionCallback;
 const openBlockedPopupClicked = app.openBlockedPopupClicked;
 const openBlockedPopup = app.openBlockedPopup;
@@ -267,14 +270,27 @@ test "AppKit window palette and live WebKit tab identity" {
         send(tracker, "updateTrackingAreas", void, .{});
         try std.testing.expect(!send(ui.native.id(moved.cell.?.contents.glyph), "isHidden", bool, .{}));
     }
+    // A wide tab keeps its favicon while hovered and shows close at its
+    // trailing edge; the title makes way for it.
     send(tracker, "mouseEntered:", void, .{@as(Id, null)});
-    try std.testing.expect(send(ui.native.id(moved.cell.?.contents.glyph), "isHidden", bool, .{}));
+    try std.testing.expect(!send(ui.native.id(moved.cell.?.contents.glyph), "isHidden", bool, .{}));
     try std.testing.expect(!send(ui.native.id(moved.cell.?.close), "isHidden", bool, .{}));
+    const cell_frame = moved.cell.?.root.frame();
+    const close_frame = moved.cell.?.close.view().frame();
+    try std.testing.expect(close_frame.origin.x > cell_frame.size.width / 2);
+    try std.testing.expect(close_frame.origin.x + close_frame.size.width <= cell_frame.size.width);
+    const hovered_title = moved.cell.?.contents.title.view().frame();
+    try std.testing.expect(hovered_title.origin.x + hovered_title.size.width <= close_frame.origin.x);
     send(tracker, "mouseExited:", void, .{@as(Id, null)});
     try std.testing.expect(!send(ui.native.id(moved.cell.?.contents.glyph), "isHidden", bool, .{}));
-    const cell_frame = moved.cell.?.root.frame();
-    const hit = send(tracker, "hitTest:", Id, .{o.Point{ .x = cell_frame.origin.x + 18, .y = cell_frame.origin.y + 15 }});
-    try std.testing.expect(hit == ui.native.id(moved.cell.?.close));
+    try std.testing.expect(send(ui.native.id(moved.cell.?.close), "isHidden", bool, .{}));
+    try std.testing.expect(moved.cell.?.contents.title.view().frame().size.width > hovered_title.size.width);
+    // A click that comes without the pointer moving in first lands on what was
+    // shown, the tab's title, not on the close button hovering would show there.
+    const close_point = o.Point{ .x = cell_frame.origin.x + close_frame.origin.x + close_frame.size.width / 2, .y = cell_frame.origin.y + 15 };
+    const shown = send(tracker, "hitTest:", Id, .{close_point});
+    try std.testing.expect(shown == ui.native.id(moved.cell.?.button) or shown == ui.native.id(moved.cell.?.contents.title));
+    try std.testing.expect(send(tracker, "hitTest:", Id, .{close_point}) == ui.native.id(moved.cell.?.close));
     send(tracker, "mouseExited:", void, .{@as(Id, null)});
     // Exercise the real window/menu route with WebKit as first responder.
     _ = send(w.native, "makeFirstResponder:", bool, .{moved.web});
@@ -293,9 +309,12 @@ test "AppKit window palette and live WebKit tab identity" {
     _ = try w.store.add(.web, null, true);
     try w.sync();
     const closing_cell = w.selected().?.cell.?;
-    // A click over the favicon/close slot must not be misreported as a tab-body click.
-    try std.testing.expect(!broder_test_click(ui.native.id(closing_cell.root), 18, 15, ui.native.id(closing_cell.button), 0));
-    try std.testing.expect(broder_test_click(ui.native.id(closing_cell.root), 18, 15, ui.native.id(closing_cell.close), 0));
+    // The favicon belongs to the tab body; a click at the trailing edge closes.
+    const closing_frame = closing_cell.root.frame();
+    send(ui.native.id(closing_cell.root), "mouseEntered:", void, .{@as(Id, null)});
+    try std.testing.expect(!broder_test_click(ui.native.id(closing_cell.root), 18, 15, ui.native.id(closing_cell.close), 0));
+    try std.testing.expect(!broder_test_click(ui.native.id(closing_cell.root), closing_frame.size.width - 14, 15, ui.native.id(closing_cell.button), 0));
+    try std.testing.expect(broder_test_click(ui.native.id(closing_cell.root), closing_frame.size.width - 14, 15, ui.native.id(closing_cell.close), 0));
     try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
     try std.testing.expectEqual(tab_button, moved.cell.?.button);
     // Close a disposable third tab, preserving the live WebKit identity fixture.
@@ -439,6 +458,14 @@ test "tab strip fitting and compression across window widths" {
 
 test "tab opening insertion order and opener relationships" {
     try runIsolated(testTabOpening);
+}
+
+test "vertical tab trails nest opened tabs, fold from hover and follow drops" {
+    try runIsolated(testTabTrails);
+}
+
+test "vertical tab trails align same-origin siblings sharing a favicon" {
+    try runIsolated(testSiblingFavicons);
 }
 
 test "tab loading indicator and favicon transitions" {
@@ -872,6 +899,42 @@ fn tabGoldenView(view: Id, appearance: []const u8, name: []const u8) !void {
     try std.testing.expect(broder_test_tab_snapshot(view, @ptrCast(path.ptr)));
 }
 
+extern "c" fn broder_test_tab_snapshot_rect(Id, o.Rect, [*:0]const u8) bool;
+
+/// Where the vertical tabs sidebar's first rows sit in a window.
+const sidebar_rows = o.rect(0, 0, 300, 260);
+
+/// Compares the sidebar with its checked-in pictures in dark and light. A
+/// hidden test window forgets the pointer, so `hovered` is hovered again.
+fn sidebarGolden(w: *Window, name: []const u8, hovered: Id) !void {
+    const old_appearance = o.retain(send(app.application, "appearance", Id, .{}));
+    const old_current = o.retain(send(o.cls("NSAppearance"), "currentAppearance", Id, .{}));
+    defer {
+        send(app.application, "setAppearance:", void, .{old_appearance});
+        send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{old_current});
+        o.release(old_current);
+        o.release(old_appearance);
+        recolorTabs(w);
+    }
+    for ([_][]const u8{ "dark", "light" }) |appearance_name| {
+        const appearance = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str(if (std.mem.eql(u8, appearance_name, "dark")) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua")});
+        send(app.application, "setAppearance:", void, .{appearance});
+        send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{appearance});
+        recolorTabs(w);
+        if (hovered != null) send(hovered, "mouseEntered:", void, .{@as(Id, null)});
+        var filename: [256]u8 = undefined;
+        const path = try std.fmt.bufPrint(&filename, "{s}-{s}.png\x00", .{ appearance_name, name });
+        try std.testing.expect(broder_test_tab_snapshot_rect(w.root, sidebar_rows, @ptrCast(path.ptr)));
+    }
+}
+
+fn recolorTabs(w: *Window) void {
+    for (w.tabs.items) |tab| if (tab.cell) |*cell| {
+        cell.selected = null;
+        w.updateTabMetadata(tab);
+    };
+}
+
 extern "c" fn broder_test_layer_point_alpha(Id, f64, f64) f64;
 extern "c" fn broder_test_favicon_pixels(Id, Id, f64) bool;
 
@@ -1190,7 +1253,7 @@ fn testFittingTabs() !void {
     }
     try std.testing.expectEqual(@as(f64, 234), w.tabs.items[0].cell.?.root.frame().size.width);
     // The close target and New Tab work after all fitting transitions.
-    try testClick(ui.native.id(w.tabs.items[0].cell.?.close));
+    try testCloseClick(w.tabs.items[0].cell.?);
     try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
     try testClick(ui.native.id(w.new_tab_button.?));
     try std.testing.expect(w.input != null and w.palette_embedded);
@@ -1198,6 +1261,255 @@ fn testFittingTabs() !void {
     try std.testing.expect(broder_test_desktop_isolated());
 }
 
+fn expectTrail(w: *Window, depths: []const ?usize) !void {
+    try std.testing.expectEqual(depths.len, w.tabs.items.len);
+    var row: usize = 0;
+    for (w.tabs.items, depths) |tab, depth| {
+        const cell = tab.cell.?;
+        const folded = depth == null;
+        try std.testing.expectEqual(folded, send(ui.native.id(cell.root), "isHidden", bool, .{}));
+        try std.testing.expectEqual(if (folded) null else row, cell.row);
+        if (folded) continue;
+        const frame = cell.root.frame();
+        try std.testing.expectEqual(depth.?, cell.depth);
+        try std.testing.expectApproxEqAbs(tab_strip.inset + tab_trails.indentation(depth.?), frame.origin.x, 0.001);
+        try std.testing.expectApproxEqAbs(w.tabLayout().width - tab_trails.indentation(depth.?), frame.size.width, 0.001);
+        try std.testing.expectApproxEqAbs(w.tabLayout().x(row), frame.origin.y, 0.001);
+        row += 1;
+    }
+    try std.testing.expectEqual(row, w.tabLayout().count);
+}
+/// Moves the tab strip's pointer into the gap above the tab at `below`.
+fn pointTrailGap(w: *Window, below: usize) !void {
+    const above = w.tabs.items[below - 1].cell.?.root.frame();
+    const under = w.tabs.items[below].cell.?.root.frame();
+    const point = o.Point{ .x = 20, .y = (above.origin.y + above.size.height + under.origin.y) / 2 };
+    try std.testing.expect(point.y > above.origin.y + above.size.height and point.y < under.origin.y);
+    app.broder_tab_strip_pointer(w.strip_doc, send(w.strip_doc, "convertPoint:fromView:", o.Point, .{ point, w.strip_tabs }), true);
+}
+fn expectFolds(w: *Window, folds: []const tab_cell.Fold) !void {
+    for (w.tabs.items, folds) |tab, fold| {
+        try std.testing.expectEqual(fold, tab.cell.?.fold);
+        try std.testing.expectEqual(fold == .none, send(ui.native.id(tab.cell.?.trail), "isHidden", bool, .{}));
+    }
+}
+fn testSiblingFavicons() !void {
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    const w = try makeWindowWithInitial(null, null, true);
+    defer closeWindow(w);
+    try w.setTrails(true);
+    const parent = w.selected().?;
+    var buffer: [128]u8 = undefined;
+    try load(w, parent, a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/ui-check", .{port})));
+    try waitForPath(parent.web, "/ui-check");
+    const deadline = model.now() + 8;
+    while (parent.favicon == null and model.now() < deadline) pump();
+    try std.testing.expect(parent.favicon != null);
+    // A linked tab and a separate copy both start with the site's cached PNG.
+    const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/shared-icon", .{port}));
+    _ = try w.addLinkTab(parent.id, url, false);
+    const separate = o.retain(try w.store.add(.web, url, false));
+    defer o.release(separate);
+    try w.sync();
+    try expectTrail(w, &.{ 0, 1, 0 });
+    for (w.tabs.items[1..]) |tab| try std.testing.expectEqual(parent.favicon, tab.favicon);
+    for (w.tabs.items[1..]) |tab| {
+        try waitForPath(tab.web, "/shared-icon");
+        // Let the page's own icon lookup finish, including the empty first candidate.
+        const lookup = model.now() + 8;
+        while (tab.icon_candidate < 2 and model.now() < lookup) pump();
+        try std.testing.expect(tab.icon_candidate >= 2);
+        try std.testing.expectEqualStrings("Two tabs with the same title", tab.cell.?.contents.title.text());
+    }
+    try std.testing.expectEqual(parent.favicon, w.iconCache().forPage(url));
+    for (w.tabs.items) |tab| {
+        const contents = tab.cell.?.contents;
+        try std.testing.expectEqual(parent.favicon, contents.image);
+        try std.testing.expect(!send(ui.native.id(contents.glyph), "isHidden", bool, .{}));
+        try std.testing.expect(broder_test_favicon_pixels(ui.native.id(contents.glyph), contents.icon, 1));
+    }
+    // Dropping the separate tab before the linked one makes them siblings.
+    broder_tab_drag_hover(w.strip_doc, separate, w.tabLayout().x(1));
+    try std.testing.expect(broder_tab_drag_drop(w.strip_doc, separate, null));
+    try expectTrail(w, &.{ 0, 1, 1 });
+    const first = w.tabs.items[1].cell.?.contents;
+    const second = w.tabs.items[2].cell.?.contents;
+    try std.testing.expectEqual(first.glyph.frame(), second.glyph.frame());
+    try std.testing.expectEqual(first.title.view().frame(), second.title.view().frame());
+}
+
+fn testTabTrails() !void {
+    const w = try makeWindowWithInitial(null, null, true);
+    defer closeWindow(w);
+    const root = o.retain(w.selected().?.id);
+    defer o.release(root);
+    const child = o.retain(try w.addLinkTab(root, null, false));
+    defer o.release(child);
+    const grandchild = o.retain(try w.addLinkTab(child, null, false));
+    defer o.release(grandchild);
+    const sibling = o.retain(try w.addLinkTab(root, null, false));
+    defer o.release(sibling);
+    const other = o.retain(try w.store.add(.web, null, false));
+    defer o.release(other);
+    try w.sync();
+    for (w.tabs.items, [_]Id{ root, child, grandchild, sibling, other }) |tab, id| try std.testing.expect(eq(tab.id, id));
+    // Horizontal tabs have no trails.
+    try std.testing.expect(!w.vertical_tabs and !w.trailsShown());
+    for (w.tabs.items) |tab| try std.testing.expectEqual(@as(usize, 0), tab.cell.?.depth);
+    // Trails live in the sidebar: the tab bar menu's Trails item turns them on and shows vertical tabs.
+    const menu = send(ui.native.id(w.selected().?.cell.?.button), "menu", Id, .{});
+    menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), menu);
+    const trails_item = send(menu, "itemWithTitle:", Id, .{str("Trails")});
+    try std.testing.expect(trails_item != null);
+    send(menu, "performActionForItemAtIndex:", void, .{send(menu, "indexOfItem:", isize, .{trails_item})});
+    try std.testing.expectEqual(@as(isize, 1), send(trails_item, "state", isize, .{}));
+    try std.testing.expect(w.vertical_tabs and w.trailsShown());
+    try std.testing.expectEqualStrings("1", o.text(try w.store.db.setting("tabs.trails")));
+    try expectTrail(w, &.{ 0, 1, 2, 1, 0 });
+    try expectFolds(w, &.{ .none, .none, .none, .none, .none });
+    for (w.tabs.items, [_][]const u8{ "Hacker News", "Show HN: A browser with trails", "Comments on the trails launch", "Ask HN: How do you manage tabs?", "Zig Language Reference" }) |tab, title| {
+        o.release(tab.title);
+        tab.title = o.retain(str(title));
+        w.updateTabMetadata(tab);
+    }
+    try sidebarGolden(w, "trails", null);
+
+    // A trail's fold control shows, in place of the favicon, while the pointer
+    // is over the trail: the tab that opened it or any tab in it.
+    const grandchild_root = ui.native.id(w.tabs.items[2].cell.?.root);
+    send(grandchild_root, "mouseEntered:", void, .{@as(Id, null)});
+    try expectFolds(w, &.{ .open, .open, .none, .none, .none });
+    for (w.tabs.items, 0..) |tab, i| {
+        const cell = tab.cell.?;
+        try std.testing.expectEqual(i < 2, !send(ui.native.id(cell.trail), "isHidden", bool, .{}));
+        try std.testing.expectEqual(i < 2, send(ui.native.id(cell.contents.glyph), "isHidden", bool, .{}));
+        const glyph = cell.contents.glyph.frame();
+        const trail = cell.trail.view().frame();
+        try std.testing.expectApproxEqAbs(glyph.origin.x + glyph.size.width / 2, trail.origin.x + trail.size.width / 2, 0.001);
+        try std.testing.expect(cell.contents.title.view().frame().origin.x >= trail.origin.x + trail.size.width);
+    }
+    try std.testing.expect(!send(ui.native.id(w.tabs.items[2].cell.?.close), "isHidden", bool, .{}));
+    try sidebarGolden(w, "trails-hover", grandchild_root);
+    try expectFolds(w, &.{ .open, .open, .none, .none, .none });
+    send(grandchild_root, "mouseExited:", void, .{@as(Id, null)});
+    try expectFolds(w, &.{ .none, .none, .none, .none, .none });
+    for (w.tabs.items) |tab| try std.testing.expect(!send(ui.native.id(tab.cell.?.contents.glyph), "isHidden", bool, .{}));
+    // The gaps between a trail's tabs belong to it too, so the controls stay
+    // put while the pointer moves from tab to tab, and go when it leaves.
+    try pointTrailGap(w, 2);
+    try expectFolds(w, &.{ .open, .open, .none, .none, .none });
+    try pointTrailGap(w, 1);
+    try expectFolds(w, &.{ .open, .none, .none, .none, .none });
+    try pointTrailGap(w, 4);
+    try expectFolds(w, &.{ .none, .none, .none, .none, .none });
+    try pointTrailGap(w, 2);
+    app.broder_tab_strip_pointer(w.strip_doc, .{}, false);
+    try expectFolds(w, &.{ .none, .none, .none, .none, .none });
+    // Over the tab that opened a trail, the trails it is in show theirs.
+    const child_root = ui.native.id(w.tabs.items[1].cell.?.root);
+    send(child_root, "mouseEntered:", void, .{@as(Id, null)});
+    try expectFolds(w, &.{ .open, .open, .none, .none, .none });
+    send(child_root, "mouseExited:", void, .{@as(Id, null)});
+    const root_cell = ui.native.id(w.tabs.items[0].cell.?.root);
+    send(root_cell, "mouseEntered:", void, .{@as(Id, null)});
+    try expectFolds(w, &.{ .open, .none, .none, .none, .none });
+    send(root_cell, "mouseExited:", void, .{@as(Id, null)});
+
+    // Folding a trail hides it, and the rows below move up.
+    send(child_root, "mouseEntered:", void, .{@as(Id, null)});
+    try testClick(ui.native.id(w.tabs.items[1].cell.?.trail));
+    try std.testing.expect(w.tabs.items[1].collapsed);
+    try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT collapsed FROM tabs WHERE id=?", &.{value(child)}));
+    try expectTrail(w, &.{ 0, 1, null, 1, 0 });
+    // A folded trail's control points right. (A hidden test window forgets
+    // the pointer on every layout, so hover again.)
+    send(child_root, "mouseEntered:", void, .{@as(Id, null)});
+    try expectFolds(w, &.{ .open, .folded, .none, .none, .none });
+    try sidebarGolden(w, "trails-folded", child_root);
+    try expectFolds(w, &.{ .open, .folded, .none, .none, .none });
+    send(child_root, "mouseExited:", void, .{@as(Id, null)});
+    // Next Tab skips the folded tab.
+    try w.store.select(child);
+    try w.sync();
+    try perform(w, .next_tab);
+    try std.testing.expect(eq(w.selected().?.id, sibling));
+    // Selecting a tab inside a folded trail unfolds it.
+    try w.store.select(grandchild);
+    try w.sync();
+    try std.testing.expect(!w.tabs.items[1].collapsed);
+    try expectTrail(w, &.{ 0, 1, 2, 1, 0 });
+    // Folding away the selected tab selects the tab whose trail it was in.
+    try app.toggleTrail(w, 1);
+    try std.testing.expect(eq(w.selected().?.id, child));
+    try expectTrail(w, &.{ 0, 1, null, 1, 0 });
+    // Opening a tab from a folded trail unfolds it.
+    const opened = o.retain(try w.addLinkTab(child, null, false));
+    defer o.release(opened);
+    try w.sync();
+    try std.testing.expect(!w.tabs.items[1].collapsed);
+    try expectTrail(w, &.{ 0, 1, 2, 2, 1, 0 });
+    // Closing a tab moves the tabs it opened up a level.
+    try w.store.close(child);
+    try w.sync();
+    try expectTrail(w, &.{ 0, 1, 1, 1, 0 });
+
+    // A tab dropped into a trail joins it; dropped below the last row it is at the top level.
+    broder_tab_drag_hover(w.strip_doc, other, w.tabLayout().x(1));
+    try std.testing.expectEqual(@as(usize, 1), w.tab_drop_slot);
+    try std.testing.expect(broder_tab_drag_drop(w.strip_doc, other, null));
+    try std.testing.expect(eq(w.tabs.items[1].id, other));
+    try std.testing.expect(eqText(try w.store.db.string("SELECT source_tab_id FROM tabs WHERE id=?", &.{value(other)}), o.text(root)));
+    try expectTrail(w, &.{ 0, 1, 1, 1, 1 });
+    broder_tab_drag_hover(w.strip_doc, other, w.tabLayout().x(4) + tab_strip.row_height + 10);
+    try std.testing.expect(broder_tab_drag_drop(w.strip_doc, other, null));
+    try std.testing.expect(eq(w.tabs.items[4].id, other));
+    try expectTrail(w, &.{ 0, 1, 1, 1, 0 });
+
+    // A dragged tab carries its trail, folded into it while it moves.
+    broder_tab_drag_begin(w.strip_doc, root);
+    try expectTrail(w, &.{ 0, null, null, null, 0 });
+    broder_tab_drag_hover(w.strip_doc, root, w.tabLayout().x(1) + tab_strip.row_height + 10);
+    try std.testing.expectEqual(@as(usize, 2), w.tab_drop_slot);
+    try std.testing.expect(broder_tab_drag_drop(w.strip_doc, root, null));
+    broder_tab_drag_source_end(w.strip_doc);
+    try std.testing.expect(eq(w.tabs.items[0].id, other) and eq(w.tabs.items[1].id, root));
+    try expectTrail(w, &.{ 0, 0, 1, 1, 1 });
+    try std.testing.expect(!w.tabs.items[1].collapsed);
+    // A drag that ends without a drop unfolds the trail where it was.
+    broder_tab_drag_begin(w.strip_doc, root);
+    try expectTrail(w, &.{ 0, 0, null, null, null });
+    broder_tab_drag_source_end(w.strip_doc);
+    try expectTrail(w, &.{ 0, 0, 1, 1, 1 });
+    // Moved to another window, the trail goes along, and comes back the same way.
+    try moveTab(w, 1);
+    const moved_window = app.windows.items[app.windows.items.len - 1];
+    try std.testing.expect(moved_window != w and eq(moved_window.tabs.items[0].id, root));
+    try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+    try expectTrail(moved_window, &.{ 0, 1, 1, 1 });
+    try moveTabTo(moved_window, 0, w, 0, false, null);
+    try std.testing.expect(eq(w.tabs.items[0].id, root));
+    try expectTrail(w, &.{ 0, 1, 1, 1, 0 });
+
+    // Folded trails stay folded but show in full without trails.
+    try app.toggleTrail(w, 0);
+    try expectTrail(w, &.{ 0, null, null, null, 0 });
+    try w.setVerticalTabs(false);
+    try std.testing.expect(!w.trailsShown());
+    for (w.tabs.items) |tab| {
+        try std.testing.expectEqual(@as(usize, 0), tab.cell.?.depth);
+        try std.testing.expect(!send(ui.native.id(tab.cell.?.root), "isHidden", bool, .{}));
+    }
+    try std.testing.expectEqual(@as(usize, 5), w.tabLayout().count);
+    try w.setVerticalTabs(true);
+    try expectTrail(w, &.{ 0, null, null, null, 0 });
+    try w.setTrails(false);
+    try expectTrail(w, &.{ 0, 0, 0, 0, 0 });
+    try std.testing.expect(w.vertical_tabs);
+    try std.testing.expect(broder_test_desktop_isolated());
+}
 fn testTabOpening() !void {
     const w = try makeWindowWithInitial(null, null, false);
     defer closeWindow(w);
@@ -1345,7 +1657,7 @@ fn testTabInsertion() !void {
     const popup = send(app.delegate, "webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:", Id, .{ source.web, configuration, @as(Id, null), @as(Id, null) });
     try std.testing.expect(popup != null and w.tabs.items[8].web == popup);
     try std.testing.expect(w.tabs.items[6] == first and w.tabs.items[9] == next);
-    try std.testing.expectEqualStrings(o.text(source.id), o.text(try w.store.db.string("SELECT source_tab_id FROM tab_sources WHERE tab_id=?", &.{value(w.tabs.items[8].id)})));
+    try std.testing.expectEqualStrings(o.text(source.id), o.text(try w.store.db.string("SELECT source_tab_id FROM tabs WHERE id=?", &.{value(w.tabs.items[8].id)})));
 
     // Keystrokes belong to this window, not the global active-window fallback.
     const other = active().?;
@@ -1490,7 +1802,7 @@ test "closing playing tabs and windows stops media and renderer activity" {
             } else if (route == 1) {
                 _ = try w.store.add(.web, a.url("about:blank#survivor"), true);
                 try w.sync();
-                try testClick(ui.native.id(tab.cell.?.close));
+                try testCloseClick(tab.cell.?);
                 try std.testing.expect(w.tabs.items.len == 1);
                 const alive = try testJavaScript(w.web(), "'alive'");
                 defer o.release(alive);
@@ -1736,7 +2048,12 @@ test "an extension's recording silences every other tab and marks them" {
     const slot = muted.audio.frame();
     const origin = cell.root.frame().origin;
     try std.testing.expect(send(ui.native.id(cell.root), "hitTest:", Id, .{o.Point{ .x = origin.x + slot.origin.x + slot.size.width / 2, .y = origin.y + 15 }}) == ui.native.id(muted.capture_button.?));
-    try std.testing.expect(send(ui.native.id(cell.root), "hitTest:", Id, .{o.Point{ .x = origin.x + slot.origin.x - 12, .y = origin.y + 15 }}) != ui.native.id(muted.capture_button.?));
+    // Hovered now: the mark made way for close, and answers where it moved.
+    const shown = muted.audio.frame();
+    try std.testing.expect(shown.origin.x < slot.origin.x);
+    try std.testing.expect(send(ui.native.id(cell.root), "hitTest:", Id, .{o.Point{ .x = origin.x + shown.origin.x + shown.size.width / 2, .y = origin.y + 15 }}) == ui.native.id(muted.capture_button.?));
+    try std.testing.expect(send(ui.native.id(cell.root), "hitTest:", Id, .{o.Point{ .x = origin.x + shown.origin.x - 12, .y = origin.y + 15 }}) != ui.native.id(muted.capture_button.?));
+    send(ui.native.id(cell.root), "mouseExited:", void, .{@as(Id, null)});
     // A silent tab that plays nothing shows no mark.
     try std.testing.expect(secret.cell.?.contents.capture == .silenced and hidden(secret.cell.?.contents.audio) and hidden(secret.cell.?.contents.capture_button.?.view()));
 
@@ -1821,23 +2138,28 @@ test "tab audio indicator follows real playback in background and moved tabs" {
         const cell = &tab.cell.?;
         for ([_]f64{ 234, 90, 56, 50, 24, 8 }) |width| {
             cell.layout(.{ .count = 1, .width = width, .gap = 0 }, false);
+            const root = ui.native.id(cell.root);
+            const frame = cell.root.frame();
+            // While close shows, the speaker stays clear of it and of the favicon:
+            // close follows it on a wide tab and takes the favicon's place on a narrow one.
+            send(root, "mouseEntered:", void, .{@as(Id, null)});
             const audio = cell.contents.audio.frame();
             const glyph = cell.contents.glyph.frame();
             const close = cell.close.view().frame();
             try std.testing.expect(audio.origin.x >= glyph.origin.x + glyph.size.width);
-            try std.testing.expect(audio.origin.x >= close.origin.x + close.size.width);
+            if (width >= tab_cell.trailing_close_width) {
+                try std.testing.expect(audio.origin.x + audio.size.width <= close.origin.x);
+            } else try std.testing.expect(audio.origin.x >= close.origin.x + close.size.width);
             try std.testing.expect(audio.origin.x + audio.size.width <= width);
             // The speaker is decoration: clicking its slot still selects the tab,
-            // and hovering the close slot must not hide it.
-            const root = ui.native.id(cell.root);
-            const frame = cell.root.frame();
+            // and showing close must not hide it.
             const hit = send(root, "hitTest:", Id, .{o.Point{ .x = frame.origin.x + audio.origin.x + audio.size.width / 2, .y = frame.origin.y + 15 }});
             try std.testing.expect(hit == ui.native.id(cell.button));
             try std.testing.expect(!send(ui.native.id(cell.contents.audio), "isHidden", bool, .{}));
             send(root, "mouseExited:", void, .{@as(Id, null)});
             if (width >= 90) {
                 const title = cell.contents.title.view().frame();
-                try std.testing.expect(title.origin.x + title.size.width < audio.origin.x);
+                try std.testing.expect(title.origin.x + title.size.width < cell.contents.audio.frame().origin.x);
             }
         }
         w.layoutTabs();
@@ -3665,6 +3987,11 @@ fn testClick(control_: Id) !void {
     const bounds = native_ui.bounds(control_);
     try std.testing.expect(broder_test_click(control_, bounds.origin.x + bounds.size.width / 2, bounds.origin.y + bounds.size.height / 2, control_, 0));
 }
+/// Close shows only while the pointer is over the tab, which comes first.
+fn testCloseClick(cell: tab_cell.Cell) !void {
+    send(ui.native.id(cell.root), "mouseEntered:", void, .{@as(Id, null)});
+    try testClick(ui.native.id(cell.close));
+}
 extern "c" fn broder_test_wait_keys(Id) bool;
 extern "c" fn broder_test_key_event(Id, [*:0]const u8, usize, u16) Id;
 fn testShortcut(w: *Window, chars: [*:0]const u8, modifiers: usize, code: u16) !bool {
@@ -4390,7 +4717,7 @@ fn testTabDragging() !void {
     try testClick(button);
     try std.testing.expect(w.input != null);
     w.dismissPalette();
-    try testClick(ui.native.id(first.cell.?.close));
+    try testCloseClick(first.cell.?);
     try std.testing.expectEqual(count + 1, w.tabs.items.len);
     try std.testing.expect(broder_test_desktop_isolated());
 }
@@ -5835,6 +6162,33 @@ test "AppKit upgrade restores saved tabs and can open legacy history" {
     try std.testing.expect(broder_test_desktop_isolated());
 }
 
+test "settings page switches vertical tabs and trails in every window of its profile" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    const other = try makeWindow(null, null);
+    const private = try makeWindowMode(null, null, true, .private, null);
+    try perform(w, .settings);
+    const web = w.web();
+    try testWaitScript(web, "document.getElementById('settings')?.hidden === false && document.getElementById('trails').checked === false && document.getElementById('vertical-tabs').checked === false");
+    // Trails show in the sidebar, so the Trails checkbox turns on vertical tabs too.
+    o.release(try testJavaScript(web, "document.getElementById('trails').click();true"));
+    try testWaitScript(web, "document.getElementById('trails').disabled === false && document.getElementById('trails').checked === true && document.getElementById('vertical-tabs').checked === true");
+    try std.testing.expect(w.trailsShown() and other.trailsShown());
+    try std.testing.expect(!private.vertical_tabs and !private.trails);
+    try std.testing.expectEqualStrings("1", o.text(try app.database.?.setting("tabs.trails")));
+    try std.testing.expectEqualStrings("1", o.text(try app.database.?.setting("tabs.vertical")));
+    // The tab bar menu's switches show on the page.
+    try other.setTrails(false);
+    try testWaitScript(web, "document.getElementById('trails').checked === false && document.getElementById('vertical-tabs').checked === true");
+    o.release(try testJavaScript(web, "document.getElementById('vertical-tabs').click();true"));
+    try testWaitScript(web, "document.getElementById('vertical-tabs').disabled === false && document.getElementById('vertical-tabs').checked === false");
+    try std.testing.expect(!w.vertical_tabs and !other.vertical_tabs and !w.trails);
+    try std.testing.expect(broder_test_desktop_isolated());
+}
+
 test "internal pages preserve session scope tab identity restore and website isolation" {
     const pool = o.pool();
     defer o.release(pool);
@@ -5898,7 +6252,7 @@ test "internal pages preserve session scope tab identity restore and website iso
         index = i;
         break;
     };
-    try moveTabTo(regular, index, target, 0, false);
+    try moveTabTo(regular, index, target, 0, false, null);
     try std.testing.expect(target.web() == settings_web);
     o.release(try testInternalRequest(settings_web, "settings.patch", "{\"zoom.default\":1.1}"));
     try std.testing.expectEqual(@as(f64, 1.1), try model.zoom(target.store.db, null));
@@ -5936,7 +6290,7 @@ test "internal pages preserve session scope tab identity restore and website iso
         pump();
     }
     o.release(try testInternalRequest(restored.web(), "settings.get", "{}"));
-    try std.testing.expectEqual(@as(i64, 9), try app.database.?.scalar("PRAGMA user_version", &.{}));
+    try std.testing.expectEqual(@as(i64, 10), try app.database.?.scalar("PRAGMA user_version", &.{}));
     _ = website;
     try std.testing.expect(broder_test_desktop_isolated());
 }
@@ -6462,7 +6816,7 @@ test "vertical tabs header shares the selected tab menu and palette switches bot
     const close = o.retain(send(header_menu, "itemWithTitle:", Id, .{str("Close Tab")}));
     defer o.release(close);
     _ = try other.store.add(.web, null, true);
-    try other.store.dropTab(target_id, 0);
+    try other.store.dropTab(target_id, 0, 0, null);
     try other.sync();
     try std.testing.expect(header_menu != other.verticalHeaderMenu(.{ .x = 100, .y = 20 }));
     closeItem(app.delegate, o.sel("closeTabItem:"), close);
@@ -6522,8 +6876,11 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
     try std.testing.expect(toggle != null and extensions_item != null);
     try std.testing.expectEqual(send(menu, "indexOfItem:", isize, .{extensions_item}) + 1, send(menu, "indexOfItem:", isize, .{toggle}));
     try std.testing.expectEqual(@as(isize, 0), send(toggle, "state", isize, .{}));
+    const trails_item = send(menu, "itemWithTitle:", Id, .{str("Trails")});
+    try std.testing.expectEqual(send(menu, "indexOfItem:", isize, .{toggle}) + 1, send(menu, "indexOfItem:", isize, .{trails_item}));
+    try std.testing.expectEqual(@as(isize, 0), send(trails_item, "state", isize, .{}));
     const background_menu = send(w.strip_doc, "menu", Id, .{});
-    try std.testing.expectEqual(@as(usize, 2), send(background_menu, "numberOfItems", usize, .{}));
+    try std.testing.expectEqual(@as(usize, 3), send(background_menu, "numberOfItems", usize, .{}));
 
     const other = try makeWindow(null, null);
     const initial_private = try makeWindowMode(null, null, true, .private, null);

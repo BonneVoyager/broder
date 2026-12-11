@@ -10,6 +10,8 @@ export function settingsFixture() {
       'links.sites': { 'https://example.com': { magnet: { app: 'Transmission', default: true }, zoommtg: { app: '', default: false } } },
       'adblock.enabled': true,
       'display.highRefreshRate': false,
+      'tabs.vertical': true,
+      'tabs.trails': false,
       'search.engine': 'duckduckgo',
       'search.agent': null,
       'appearance.glass': 'regular',

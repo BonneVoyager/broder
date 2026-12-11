@@ -2,6 +2,21 @@
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
 
+// An SVG whose styles AppKit doesn't support can decode to an empty image.
+// Treat a transparent thumbnail as a failed candidate so the next icon wins.
+static NSImage *visibleIcon(CGImageRef bitmap) {
+    if (!bitmap) return nil;
+    uint8_t alpha[32 * 32] = {0};
+    CGContextRef context = CGBitmapContextCreate(alpha, 32, 32, 8, 32, NULL, (CGBitmapInfo)kCGImageAlphaOnly);
+    if (!context) return nil;
+    CGContextDrawImage(context, CGRectMake(0, 0, 32, 32), bitmap);
+    CGContextRelease(context);
+    for (size_t i = 0; i < sizeof(alpha); i++) {
+        if (alpha[i]) return [[NSImage alloc] initWithCGImage:bitmap size:NSMakeSize(16,16)];
+    }
+    return nil;
+}
+
 static NSImage *decode(NSData *data) {
     if (!data.length || data.length > 256 * 1024) return nil;
     CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
@@ -11,7 +26,7 @@ static NSImage *decode(NSData *data) {
         (__bridge NSString *)kCGImageSourceShouldCacheImmediately: @YES}) : NULL;
     if (source) CFRelease(source);
     if (bitmap) {
-        NSImage *result = [[NSImage alloc] initWithCGImage:bitmap size:NSMakeSize(16,16)];
+        NSImage *result = visibleIcon(bitmap);
         CGImageRelease(bitmap);
         return result;
     }
@@ -26,9 +41,7 @@ static NSImage *decode(NSData *data) {
     NSSize size = NSMakeSize(vector.size.width * scale, vector.size.height * scale);
     [vector drawInRect:NSMakeRect((32-size.width)/2,(32-size.height)/2,size.width,size.height) fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1];
     [NSGraphicsContext restoreGraphicsState];
-    NSImage *result = [[NSImage alloc] initWithSize:NSMakeSize(16,16)];
-    [result addRepresentation:raster];
-    return result;
+    return visibleIcon(raster.CGImage);
 }
 @interface BroderIconRequest : NSObject <NSURLSessionDataDelegate>
 @property(strong) NSMutableData *data;

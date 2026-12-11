@@ -105,6 +105,7 @@ fn extensionTabMenu(_: Id, _: o.Sel, menu: Id) callconv(.c) void {
     const toggle = send(menu, "itemWithTitle:", Id, .{str("Vertical Tabs")});
     const w = tabBarMenuWindow(toggle) orelse return;
     send(toggle, "setState:", void, .{@as(isize, if (w.vertical_tabs) 1 else 0)});
+    send(send(menu, "itemWithTitle:", Id, .{str("Trails")}), "setState:", void, .{@as(isize, if (w.trails) 1 else 0)});
     const item = send(menu, "itemWithTitle:", Id, .{str("Extensions")});
     send(item, "setSubmenu:", void, .{@as(Id, null)});
     send(item, "setAction:", void, .{o.sel("tabBarExtensions:")});
@@ -138,6 +139,12 @@ pub fn toggleVerticalTabs(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
     const w = tabBarMenuWindow(sender) orelse return;
     perform(w, .toggle_tab_orientation) catch |err| report(err);
     send(sender, "setState:", void, .{@as(isize, if (w.vertical_tabs) 1 else 0)});
+}
+
+pub fn toggleTrails(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
+    const w = tabBarMenuWindow(sender) orelse return;
+    perform(w, .toggle_trails) catch |err| report(err);
+    send(sender, "setState:", void, .{@as(isize, if (w.trails) 1 else 0)});
 }
 
 fn contextHit(element: Id) Id {
@@ -276,9 +283,10 @@ pub fn openLinkWindow(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
 
 pub fn validateMenuItem(_: Id, _: o.Sel, item: Id) callconv(.c) bool {
     const action = send(item, "action", ?o.Sel, .{});
-    if (action == o.sel("toggleVerticalTabs:") or action == o.sel("tabBarExtensions:")) {
+    if (action == o.sel("toggleVerticalTabs:") or action == o.sel("toggleTrails:") or action == o.sel("tabBarExtensions:")) {
         const w = tabBarMenuWindow(item) orelse return false;
         if (action == o.sel("toggleVerticalTabs:")) send(item, "setState:", void, .{@as(isize, if (w.vertical_tabs) 1 else 0)});
+        if (action == o.sel("toggleTrails:")) send(item, "setState:", void, .{@as(isize, if (w.trails) 1 else 0)});
         return true;
     }
     if (action == o.sel("contextBack:") or action == o.sel("contextForward:")) {

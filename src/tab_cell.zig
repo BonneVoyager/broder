@@ -5,8 +5,13 @@ const ui = @import("ui.zig");
 const o = @import("objc.zig");
 const n = @import("ui_native.zig");
 extern "c" fn broder_ui_hover_swap(o.Id, o.Id, o.Id) void;
+extern "c" fn broder_ui_hover_normal(o.Id, o.Id) void;
+extern "c" fn broder_ui_hover_observe(o.Id, ?*const HoverObserver, ?*anyopaque) void;
+/// Told when the pointer enters or leaves a tab, with the tab's root view.
+pub const HoverObserver = fn (?*anyopaque, o.Id, bool) callconv(.c) void;
 const motion = @import("tab_animation.zig");
 const strip = @import("tab_strip.zig");
+const trails = @import("tab_trails.zig");
 const page_contents = @import("page_contents.zig");
 extern "c" fn getenv([*:0]const u8) ?[*:0]const u8;
 
@@ -39,6 +44,16 @@ pub const glyph_size = page_contents.glyph_size;
 pub const icon_size = page_contents.icon_size;
 pub const loading_scale = page_contents.loading_scale;
 pub const opening_width: f64 = 40;
+/// The close button and the trail's fold control are this wide.
+pub const control_width: f64 = 20;
+/// Between the close button and the tab's trailing edge.
+const control_margin: f64 = 4;
+/// Narrower tabs have no room for close beside the favicon and marks: close
+/// takes the favicon's place.
+pub const trailing_close_width: f64 = 76;
+
+/// What the fold control of a trail shows, if anything.
+pub const Fold = enum { none, open, folded };
 
 pub fn selectedBackground(root: ui.View, style: ?SelectionStyle) o.Id {
     const selection = style orelse configuredStyle();
@@ -62,6 +77,9 @@ pub const Cell = struct {
     glass: o.Id,
     button: ui.Button,
     close: ui.Button,
+    /// Folds or unfolds the trail of tabs opened from this one.
+    trail: ui.Button,
+    trail_icon: ui.Image,
     contents: page_contents.Contents,
     indicator: o.Id,
     style: SelectionStyle,
@@ -69,8 +87,16 @@ pub const Cell = struct {
     laid_out: bool = false,
     opening: bool = false,
     index: ?usize = null,
+    /// The place among the rows shown; none while a folded trail hides the tab.
+    row: ?usize = null,
     drag_index: ?usize = null,
-    pub fn init(scope: *ui.Scope, parent: ui.View, context: anytype, comptime select: anytype, comptime close: anytype, symbol: []const u8) Cell {
+    /// How deep in a trail the tab sits.
+    depth: usize = 0,
+    hovering: bool = false,
+    fold: Fold = .none,
+    /// Shown again after a fold hid it: it appears in place instead of sliding.
+    revealing: bool = false,
+    pub fn init(scope: *ui.Scope, parent: ui.View, context: anytype, comptime select: anytype, comptime close: anytype, comptime toggle: anytype, symbol: []const u8) Cell {
         const style = configuredStyle();
         const root = ui.native.view(n.view("BroderUIHoverHost", o.rect(0, 5, 234, 30)));
         n.add(ui.native.id(parent), ui.native.id(root));
@@ -78,8 +104,11 @@ pub const Cell = struct {
         const glass = if (style == .classic) n.glassBackdrop(ui.native.id(root), n.bounds(ui.native.id(root)), 15) else null;
         const button = ui.native.button(scope, root, "BroderTabButton", .{ .frame = o.rect(0, 0, 234, 30), .on_click = ui.onClick(context, select), .alignment = .left });
         o.send(ui.native.id(button), "setGlass:", void, .{glass});
-        const close_button = scope.button(root, .{ .frame = o.rect(10, 0, 20, 30), .on_click = ui.onClick(context, close), .accessibility_label = "Close Tab" });
+        const close_button = scope.button(root, .{ .frame = o.rect(10, 0, control_width, 30), .on_click = ui.onClick(context, close), .accessibility_label = "Close Tab" });
         _ = ui.image(close_button.view(), .{ .symbol = "xmark", .point_size = 11, .frame = o.rect(3, 7, 14, 16) });
+        const trail = scope.button(root, .{ .frame = o.rect(0, 0, control_width, 30), .on_click = ui.onClick(context, toggle), .accessibility_label = "Collapse Trail" });
+        const trail_icon = ui.image(trail.view(), .{ .symbol = "chevron.down", .point_size = 10, .frame = o.rect(3, 7, 14, 16) });
+        trail.view().setHidden(true);
         const contents = page_contents.Contents.init(button.view(), symbol);
         o.send(ui.native.id(root), "setWantsLayer:", void, .{true});
         o.send(o.send(ui.native.id(root), "layer", o.Id, .{}), "setMasksToBounds:", void, .{true});
@@ -90,7 +119,7 @@ pub const Cell = struct {
         o.send(o.send(ui.native.id(root), "layer", o.Id, .{}), "addSublayer:", void, .{indicator});
         o.release(indicator);
         broder_ui_hover_swap(ui.native.id(root), ui.native.id(contents.glyph), ui.native.id(close_button));
-        return .{ .root = root, .glass = glass, .button = button, .close = close_button, .contents = contents, .indicator = indicator, .style = style };
+        return .{ .root = root, .glass = glass, .button = button, .close = close_button, .trail = trail, .trail_icon = trail_icon, .contents = contents, .indicator = indicator, .style = style };
     }
     pub fn setStyle(self: *Cell, style: SelectionStyle) void {
         if (style != .classic) {
@@ -145,14 +174,42 @@ pub const Cell = struct {
         // The hover close glyph follows the selected foreground too.
         const close_icon = o.send(o.send(ui.native.id(self.close), "subviews", o.Id, .{}), "firstObject", o.Id, .{});
         o.send(close_icon, "setContentTintColor:", void, .{foreground});
+        o.send(ui.native.id(self.trail_icon), "setContentTintColor:", void, .{foreground});
+    }
+    pub fn observeHover(self: *Cell, observer: *const HoverObserver, context: ?*anyopaque) void {
+        broder_ui_hover_observe(ui.native.id(self.root), observer, context);
     }
     pub fn remove(self: *Cell) void {
+        broder_ui_hover_observe(ui.native.id(self.root), null, null);
         self.root.remove();
     }
     pub fn layout(self: *Cell, geometry: strip.Layout, animate: bool) void {
-        const position = geometry.x(self.drag_index orelse self.index orelse return);
-        const target = o.rect(if (geometry.vertical) strip.inset else position, if (geometry.vertical) position else 5, geometry.width, 30);
+        const position = geometry.x(self.drag_index orelse self.row orelse return);
+        const indent = if (geometry.vertical) trails.indentation(self.depth) else 0;
+        const target = o.rect(if (geometry.vertical) strip.inset + indent else position, if (geometry.vertical) position else 5, @max(0, geometry.width - indent), 30);
         self.layoutFrame(target, animate);
+    }
+    /// A folded trail hides the tabs in it.
+    pub fn setVisible(self: *Cell, visible: bool) void {
+        if (o.send(ui.native.id(self.root), "isHidden", bool, .{}) != visible) return;
+        // A hidden view hears no exit; the pointer has left it all the same.
+        if (!visible and self.hovering) o.send(ui.native.id(self.root), "mouseExited:", void, .{@as(o.Id, null)});
+        self.root.setHidden(!visible);
+        if (visible) self.revealing = true;
+    }
+    pub fn setHovering(self: *Cell, hovering: bool) void {
+        if (self.hovering == hovering) return;
+        self.hovering = hovering;
+        self.layoutClose();
+    }
+    pub fn setFold(self: *Cell, fold: Fold) void {
+        if (self.fold == fold) return;
+        self.fold = fold;
+        if (fold != .none) {
+            self.trail_icon.setSymbol(if (fold == .open) "chevron.down" else "chevron.right");
+            o.send(ui.native.id(self.trail), "setAccessibilityLabel:", void, .{o.string(if (fold == .open) "Collapse Trail" else "Expand Trail")});
+        }
+        self.layoutClose();
     }
     pub fn layoutFrame(self: *Cell, target: o.Rect, animate: bool) void {
         const width = target.size.width;
@@ -165,13 +222,16 @@ pub const Cell = struct {
         self.layoutContents(width);
         o.send(self.indicator, "setFrame:", void, .{o.rect(8, 27, @max(0, width - 16), 3)});
         const mask_frame = o.rect(0, 0, self.contents.title.view().frame().size.width + 40, 18);
-        if (fresh and self.opening and motion.enabled()) {
+        const revealing = self.revealing;
+        self.revealing = false;
+        if (fresh and self.opening and !revealing and motion.enabled()) {
             self.root.setFrame(o.rect(target.origin.x, target.origin.y, @min(opening_width, width), 30));
             motion.scalar(o.send(ui.native.id(self.contents.glyph), "layer", o.Id, .{}), "opacity", "broder.tab-appear", 0, 1, 0.12, 0);
             motion.scalar(self.contents.title_mask, "bounds.size.width", "broder.tab-title-reveal", 0, mask_frame.size.width, 0.30, 0.12);
             motion.scalar(o.send(ui.native.id(self.contents.title), "layer", o.Id, .{}), "opacity", "broder.tab-title-fade", 0, 1, 0.20, 0.12);
         }
-        if (fresh or !std.meta.eql(self.root.frame(), target)) motion.frame(ui.native.id(self.root), target, animate or (fresh and self.opening));
+        if (fresh or !std.meta.eql(self.root.frame(), target)) motion.frame(ui.native.id(self.root), target, !revealing and (animate or (fresh and self.opening)));
+        if (revealing and motion.enabled()) motion.scalar(o.send(ui.native.id(self.root), "layer", o.Id, .{}), "opacity", "broder.trail-reveal", 0, 1, 0.18, 0);
         self.opening = false;
     }
 
@@ -179,12 +239,29 @@ pub const Cell = struct {
         self.contents.layout(width);
         self.layoutClose();
     }
+    /// Close shows at the trailing edge while the pointer is over the tab, and
+    /// the title and marks make way for it. The fold control, when shown, takes
+    /// the favicon's place.
     pub fn layoutClose(self: *Cell) void {
         const width = self.button.view().frame().size.width;
+        const compact = width < trailing_close_width;
+        broder_ui_hover_normal(ui.native.id(self.root), if (compact) ui.native.id(self.contents.glyph) else null);
+        const folding = self.fold != .none and !compact;
+        self.trail.view().setHidden(!folding);
+        if (compact) {
+            self.contents.setReserve(0);
+            const glyph = self.contents.glyph.frame();
+            const paired = self.contents.marked() or self.contents.popup_blocked;
+            const close_width = if (paired) @min(control_width, glyph.size.width) else @min(control_width, width * 0.6);
+            self.close.view().setFrame(o.rect(@max(0, glyph.origin.x + (glyph.size.width - close_width) / 2), 0, close_width, 30));
+            return;
+        }
+        // Compact tabs leave the favicon to the hover host, which hides it under close.
+        self.contents.glyph.setHidden(folding);
+        self.contents.setReserve(if (self.hovering) control_width else 0);
+        self.close.view().setFrame(o.rect(width - control_margin - control_width, 0, control_width, 30));
         const glyph = self.contents.glyph.frame();
-        const paired = width < 56 and (self.contents.marked() or self.contents.popup_blocked);
-        const close_width = if (paired) @min(20, glyph.size.width) else @min(20, width * 0.6);
-        self.close.view().setFrame(o.rect(@max(0, glyph.origin.x + (glyph.size.width - close_width) / 2), 0, close_width, 30));
+        self.trail.view().setFrame(o.rect(glyph.origin.x + (glyph.size.width - control_width) / 2, 0, control_width, 30));
     }
     pub fn setPlayingAudio(self: *Cell, playing: bool) void {
         self.contents.setPlayingAudio(playing);
@@ -198,6 +275,7 @@ pub const Cell = struct {
             self.index = index;
             o.send(ui.native.id(self.button), "setTag:", void, .{@as(isize, @intCast(index))});
             o.send(ui.native.id(self.close), "setTag:", void, .{@as(isize, @intCast(index))});
+            o.send(ui.native.id(self.trail), "setTag:", void, .{@as(isize, @intCast(index))});
             const menu = o.send(ui.native.id(self.button), "menu", o.Id, .{});
             const items = o.send(menu, "itemArray", o.Id, .{});
             for (0..o.send(items, "count", usize, .{})) |i| o.send(o.send(items, "objectAtIndex:", o.Id, .{i}), "setTag:", void, .{@as(isize, @intCast(index))});
