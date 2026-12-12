@@ -5919,12 +5919,15 @@ fn testMetadataObservations() !void {
         try std.testing.expect(tab.visit != null);
         const visit = tab.visit.?;
         _ = try w.store.add(.web, null, true);
-        try w.sync(); // Background titles, as well as the selected URL, reach the cell.
+        try w.sync();
         o.release(try testJavaScript(web, "document.title='Title after loading'; history.replaceState({}, '', '/replaced'); 'done'"));
         const changed_deadline = model.now() + 8;
         while ((!eqText(tab.title, "Title after loading") or !eqText(tab.url, "https://events.broder.test/replaced")) and model.now() < changed_deadline) pump();
         try std.testing.expectEqualStrings("Title after loading", o.text(tab.title));
-        try std.testing.expectEqualStrings("Title after loading", o.text(send(ui.native.id(tab.cell.?.contents.title), "stringValue", Id, .{})));
+        try std.testing.expectEqualStrings("Title after loading", tab.cell.?.contents.title.text());
+        try w.store.select(tab.id);
+        try w.sync();
+        try std.testing.expectEqualStrings("Title after loading", tab.cell.?.contents.title.text());
         try std.testing.expectEqualStrings("https://events.broder.test/replaced", o.text(try w.store.db.string("SELECT url FROM tabs WHERE id=?", &.{value(tab.id)})));
         try std.testing.expectEqualStrings("Title after loading", o.text(try w.store.db.string("SELECT title FROM visits WHERE id=?", &.{.{ .integer = visit }})));
         // Repeated KVO notifications must not write the same metadata again.
@@ -5976,7 +5979,8 @@ fn testMetadataObservations() !void {
         const moved_deadline = model.now() + 8;
         while ((!eqText(tab.title, "Moved title") or !eqText(tab.url, "https://events.broder.test/pushed#hash")) and model.now() < moved_deadline) pump();
         try std.testing.expectEqualStrings("Moved title", o.text(try moved.store.db.string("SELECT title FROM tabs WHERE id=?", &.{value(tab.id)})));
-        try std.testing.expectEqualStrings("https://events.broder.test/pushed#hash", o.text(send(ui.native.id(tab.cell.?.contents.title), "stringValue", Id, .{})));
+        try std.testing.expectEqualStrings("https://events.broder.test/pushed#hash", o.text(tab.url));
+        try std.testing.expectEqualStrings("Moved title", tab.cell.?.contents.title.text());
         // Popup creation replaces the provisional WebView; the replacement must
         // receive its own metadata observer even before its first navigation.
         const config = o.new("WKWebViewConfiguration");

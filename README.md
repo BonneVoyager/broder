@@ -238,7 +238,8 @@ a bounded memory favicon cache. Known site icons appear immediately in new tabs
 and stay visible while loading; private sessions keep separate caches. Hovering
 replaces a favicon with the close button. All tabs share an equal width, capped
 at 234 points, and shrink to fit the window with New Tab always reachable.
-Crowded tabs hide their title; the full title stays available in the tooltip
+Tabs keep their page titles when selected. Press `⌘L` to see or edit the address.
+Crowded tabs hide their title, but the full title stays available in the tooltip
 and accessibility label. Tabs playing audio show a speaker on the right, opposite
 the favicon, including background tabs and audio from embedded frames or Web Audio. The
 indicator disappears when the tab becomes silent. Closing a tab or window
@@ -325,9 +326,9 @@ the input's `accept` hints. Changing tabs or closing/navigating
 the page cancels an unfinished picker.
 Pages requesting a popup through `window.open()` open in a separate compact
 native window with a read-only address and no tab strip. Tabs and popups share
-the contents component for the favicon, address, loading indicator and playing
-audio icon. The popup displays these directly in its plain header; capsule,
-selection and hover styling belong to tabs. Popups have no command palette or URL editing: header clicks,
+the same favicon, loading indicator and audio icon. The popup displays these
+alongside the address in its plain header. Only tabs use capsule, selection
+and hover styling. Popups have no command palette or URL editing. Header clicks,
 Open Location (`⌘L`) and Command Palette (`⌘K`) cannot open an editor.
 WebKit distinguishes
 explicit `popup` and legacy feature requests from ordinary new tabs, including

@@ -806,8 +806,6 @@ pub const Window = struct {
         self.rendered_row_count = row;
     }
     fn updateTab(self: *Window, tab: *Tab, index: usize, current: ?*Tab) void {
-        // The selected tab shows its address, except an agent chat: its loopback address says nothing, its question does.
-        const title = if (self.popup) (if (o.text(tab.url).len > 0) o.text(tab.url) else "about:blank") else if (tab == current and tab.kind == .web and o.text(tab.url).len > 0 and !agent.owns(a.url(o.text(tab.url)))) o.text(tab.url) else o.text(tab.title);
         self.syncCapture(tab);
         const contents = if (self.popup) (if (self.popup_header) |*header| header else return) else (if (tab.cell) |*cell| &cell.contents else return);
         contents.setPopupBlocked(tab.blocked_popup != null, if (tab.blocked_popup) |popup| model.now() < popup.notice_until else false);
@@ -815,11 +813,12 @@ pub const Window = struct {
         contents.setPlayingAudio(send(tab.web, "respondsToSelector:", bool, .{o.sel("_isPlayingAudio")}) and send(tab.web, "_isPlayingAudio", bool, .{}));
         if (self.popup) {
             send(ui.native.id(contents.root), "setAccessibilityRole:", void, .{str(if (tab.blocked_popup != null) "AXGroup" else "AXStaticText")});
-            contents.update(title, tab.favicon, tab.kind.symbol());
+            const address = o.text(tab.url);
+            contents.update(if (address.len > 0) address else "about:blank", tab.favicon, tab.kind.symbol());
             return;
         }
         if (tab.cell) |*cell| {
-            cell.update(index, title, tab == current, tab.favicon, tab.kind.symbol());
+            cell.update(index, o.text(tab.title), tab == current, tab.favicon, tab.kind.symbol());
             const preview_content = if (tab.web != null) tab.web else if (tab == current) self.content else null;
             broder_tab_drag_bind(ui.native.id(cell.button), self.strip_doc, tab.id, preview_content, tab.title);
             if (self.mode == .private) {
