@@ -128,7 +128,6 @@ pub const Cell = struct {
             self.glass = null;
         } else if (self.glass == null) {
             self.glass = n.glassBackdrop(ui.native.id(self.root), n.bounds(ui.native.id(self.root)), 15);
-            if (self.glass != null) o.send(ui.native.id(self.root), "addSubview:positioned:relativeTo:", void, .{ self.glass, @as(isize, -1), ui.native.id(self.button) });
         }
         o.send(ui.native.id(self.button), "setGlass:", void, .{self.glass});
         self.style = style;

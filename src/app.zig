@@ -95,6 +95,7 @@ extern "c" fn NSStringFromRect(o.Rect) Id;
 pub extern "c" fn NSRectFromString(Id) o.Rect;
 extern "c" var NSRunLoopCommonModes: Id;
 extern "c" var NSEventTrackingRunLoopMode: Id;
+extern "c" var NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification: Id;
 
 pub var application: Id = null;
 pub var delegate: Id = null;
@@ -117,23 +118,28 @@ pub const option: usize = 1 << 19;
 pub const control: usize = 1 << 18;
 // Application-wide window appearance; padding and radius follow its frame knobs.
 pub var look: chrome_look.Look = .{};
-pub var content_inset: f64 = 5;
+pub var content_inset: f64 = (chrome_look.Look{}).frame_padding;
 pub const content_top: f64 = 41;
-var content_radius: f64 = 10;
+extern "c" fn broder_appearance_window_color() Id;
 extern "c" fn broder_appearance_tint(Id, f64, f64, f64, f64, f64, f64, f64, f64) void;
 extern "c" fn broder_appearance_grain(Id, f64) void;
 extern "c" fn broder_appearance_fill(Id) void;
-extern "c" fn broder_appearance_frame(Id, Id, f64, c_long, f64, bool, f64, f64, f64, f64, f64, f64, f64) void;
+extern "c" fn broder_appearance_frame(Id, Id, c_long, f64, bool, f64, f64, f64, f64, f64, f64, f64) void;
 fn channels(color: chrome_look.Color) [3]f64 {
     return .{ @as(f64, @floatFromInt(color.r)) / 255, @as(f64, @floatFromInt(color.g)) / 255, @as(f64, @floatFromInt(color.b)) / 255 };
 }
 pub fn loadLook() void {
     look = if (database) |db| chrome_look.load(db) else .{};
     content_inset = look.frame_padding;
-    content_radius = look.frame_radius;
 }
 pub fn appearanceChanged() void {
     loadLook();
+    refreshWindowAppearance();
+}
+fn displayOptionsChanged(_: Id, _: o.Sel, _: Id) callconv(.c) void {
+    refreshWindowAppearance();
+}
+fn refreshWindowAppearance() void {
     for (windows.items) |w| if (!w.closed) {
         w.applyLook();
         w.layout();
@@ -327,7 +333,9 @@ pub const Window = struct {
     ui_scope: ui.Scope,
     native: Id,
     root: Id,
-    backdrop: Id,
+    window_radius: f64 = 0,
+    /// Desktop blur beneath the window glass.
+    backdrop: Id = null,
     window_glass: Id = null,
     /// Gradient tint and film grain above the window glass, below the chrome.
     tint_view: Id = null,
@@ -704,6 +712,7 @@ pub const Window = struct {
             if (!attached.isNull(1)) expiry = @min(expiry orelse std.math.inf(f64), attached.real(1));
         }
         self.scheduleAttachmentExpiry(expiry);
+        const bounds = native_ui.bounds(self.content);
         for (self.tabs.items) |tab| {
             if (tab.web == null) continue;
             if (current != tab) {
@@ -725,7 +734,7 @@ pub const Window = struct {
             if (keep) {
                 if (send(tab.web, "superview", Id, .{}) != self.content) native_ui.add(self.content, tab.web);
                 send(tab.web, "setHidden:", void, .{current != tab});
-                native_ui.frame(tab.web, native_ui.bounds(self.content));
+                if (!std.meta.eql(v(tab.web).frame(), bounds)) native_ui.frame(tab.web, bounds);
             } else native_ui.remove(tab.web);
         }
     }
@@ -817,7 +826,7 @@ pub const Window = struct {
                 cell.setStyle(.classic);
                 if (cell.glass != null) {
                     send(cell.glass, "setTintColor:", void, .{privateColor(0.10)});
-                } else native_ui.background(ui.native.id(cell.root), if (tab == current) self.contentBackground() else privateColor(0.18), 6);
+                } else native_ui.background(ui.native.id(cell.root), if (tab == current) self.contentBackground(current) else privateColor(0.18), 6);
             }
         }
     }
@@ -941,9 +950,9 @@ pub const Window = struct {
             try other.refreshTrails();
         }
     }
-    fn contentBackground(self: *Window) Id {
+    fn contentBackground(self: *Window, current: ?*Tab) Id {
         if (self.mode == .private) return privateColor(0.30);
-        const style = if (self.selected()) |tab| if (tab.cell) |cell| cell.style else null else null;
+        const style = if (current) |tab| if (tab.cell) |cell| cell.style else null else null;
         return tab_cell.selectedBackground(v(self.root), style);
     }
     fn renderEmpty(self: *Window) void {
@@ -967,13 +976,19 @@ pub const Window = struct {
             frame;
     }
     pub fn layout(self: *Window) void {
-        const size = native_ui.bounds(self.root).size;
+        const bounds = native_ui.bounds(self.root);
+        const size = bounds.size;
         const vertical = self.vertical_tabs and !self.popup;
-        native_ui.frame(self.backdrop, native_ui.bounds(self.root));
-        native_ui.frame(self.window_glass, native_ui.bounds(self.root));
-        native_ui.frame(self.tint_view, native_ui.bounds(self.root));
-        native_ui.frame(self.grain_view, native_ui.bounds(self.root));
-        if (self.tint_view != null) broder_appearance_fill(self.tint_view);
+        // The padding exposes all four edges, even when a page is opaque.
+        // A bar-sized glass view ends in a visible seam across that padding.
+        for ([_]Id{ self.backdrop, self.window_glass }) |view| {
+            if (view != null and !std.meta.eql(v(view).frame(), bounds)) native_ui.frame(view, bounds);
+        }
+        if (self.grain_view) |view| native_ui.frame(view, bounds);
+        if (self.tint_view) |view| {
+            native_ui.frame(view, bounds);
+            broder_appearance_fill(view);
+        }
         var strip_right = size.width - 12;
         if (self.private_badge != null) {
             const window_control = send(self.native, "standardWindowButton:", Id, .{@as(usize, 2)});
@@ -1016,21 +1031,30 @@ pub const Window = struct {
                 page_frame.size.width = @max(0, page_frame.size.width - width - content_inset);
             }
         }
+        const old_size = native_ui.bounds(self.content).size;
         native_ui.frame(self.content, page_frame);
-        const clear_surface = if (self.selected()) |tab|
+        const current = self.selected();
+        const clear_surface = if (current) |tab|
             if (tab.web) |web_view| send(web_view, "alphaValue", f64, .{}) == 0 else tab.kind == .web
         else
             true;
-        const background = if (clear_surface) native_ui.color("clearColor") else self.contentBackground();
-        native_ui.background(self.content, background, if (clear_surface) 0 else content_radius);
+        const radius = if (clear_surface) 0 else look.pageRadius(self.window_radius);
+        const background = if (clear_surface) native_ui.color("clearColor") else self.contentBackground(current);
+        native_ui.background(self.content, background, radius);
         native_ui.border(self.content, if (look.frame_border == .gradient) 0.08 else 0.12);
         send(send(self.content, "layer", Id, .{}), "setBorderWidth:", void, .{@as(f64, if (clear_surface or look.frame_border == .none) 0 else 0.5)});
         self.layoutFrame(page_frame, !clear_surface);
-        for (self.tabs.items) |tab| if (tab.web != null and !webFullscreen(tab.web)) {
-            native_ui.frame(tab.web, native_ui.bounds(self.content));
-        };
+        // The selected page can be awaiting attachment. Detached background
+        // pages catch up in attach() instead of resizing with every drag.
+        const page_bounds = native_ui.bounds(self.content);
+        if (!std.meta.eql(old_size, page_bounds.size)) {
+            for (self.tabs.items) |tab| {
+                if (tab.web == null or (tab != current and send(tab.web, "superview", Id, .{}) != self.content)) continue;
+                if (!webFullscreen(tab.web)) native_ui.frame(tab.web, page_bounds);
+            }
+        }
         if (self.native_page != null) {
-            native_ui.frame(self.native_page, native_ui.bounds(self.content));
+            native_ui.frame(self.native_page, page_bounds);
             native_ui.background(self.native_page, background, 0);
             if (self.downloads_page) |page| page.setFrame(native_ui.bounds(self.native_page));
         }
@@ -1057,36 +1081,72 @@ pub const Window = struct {
         }
     }
     fn layoutFrame(self: *Window, page_frame: o.Rect, visible: bool) void {
-        if (self.frame_shadow == null) return;
-        native_ui.frame(self.frame_shadow, page_frame);
+        if (self.frame_shadow) |view| native_ui.frame(view, page_frame);
         const first = if (look.tint) |c| channels(c) else [3]f64{ 1, 1, 1 };
         const second = if (look.tint_secondary) |c| channels(c) else first;
         const tinted = look.tint != null and self.mode == .regular;
-        broder_appearance_frame(self.content, self.frame_shadow, content_radius, @backingInt(look.frame_border), look.frame_shadow, visible, first[0], first[1], first[2], second[0], second[1], second[2], if (tinted) 1 else 0);
+        broder_appearance_frame(self.content, self.frame_shadow, @backingInt(look.frame_border), look.frame_shadow, visible, first[0], first[1], first[2], second[0], second[1], second[2], if (tinted) 1 else 0);
     }
-    /// Applies the application-wide appearance knobs; callers relayout. Private
-    /// windows keep their own purple tint so they remain recognizable.
+    fn decoration(self: *Window, slot: *Id, enabled: bool, below: Id) void {
+        if (!enabled) {
+            native_ui.remove(slot.*);
+            slot.* = null;
+        } else if (slot.* == null) {
+            slot.* = native_ui.view("BroderDecoration", native_ui.bounds(self.root));
+            native_ui.addBelow(self.root, slot.*, below);
+            o.release(slot.*);
+        }
+    }
+    fn updateWindowRadius(self: *Window) bool {
+        const radii = send(self.root, "effectiveCornerRadii", Id, .{}) orelse return false;
+        // The full-window root requests a uniform radius, so every corner agrees.
+        const radius = send(radii, "topLeft", f64, .{});
+        if (self.window_radius == radius) return false;
+        self.window_radius = radius;
+        send(self.window_glass, "setCornerRadius:", void, .{radius});
+        return true;
+    }
+    /// Keep the desktop blur below the glass and both below the chrome.
+    /// Removing an effect also releases its backing layers when switched off.
+    fn applyWindowGlass(self: *Window, style: chrome_look.Glass) void {
+        const is_opaque = style == .none or look.fullyFrosted();
+        const background = if (!is_opaque) native_ui.color("clearColor") else if (self.mode == .private) privateColor(0.20) else broder_appearance_window_color();
+        send(self.native, "setBackgroundColor:", void, .{background});
+        send(self.native, "setOpaque:", void, .{is_opaque});
+        if (style == .none or look.frost == 0) {
+            native_ui.remove(self.backdrop);
+            self.backdrop = null;
+        }
+        if (style == .none) {
+            native_ui.remove(self.window_glass);
+            self.window_glass = null;
+            return;
+        }
+        if (self.window_glass == null) {
+            self.window_glass = native_ui.glassBackdrop(self.root, native_ui.bounds(self.root), self.window_radius);
+            if (self.mode == .private) send(self.window_glass, "setTintColor:", void, .{privateColor(0.08)});
+        }
+        send(self.window_glass, "setStyle:", void, .{@as(isize, if (style == .clear) 1 else 0)});
+        if (look.frost > 0 and self.backdrop == null) {
+            self.backdrop = native_ui.material(self.root, native_ui.bounds(self.root), 3, false);
+            if (self.mode == .private) native_ui.background(self.backdrop, native_ui.alpha(privateColor(0.20), 0.72), 0);
+        }
+        send(self.backdrop, "setAlphaValue:", void, .{look.frost});
+    }
     fn applyLook(self: *Window) void {
         const workspace = send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{});
         const reduced = send(workspace, "accessibilityDisplayShouldReduceTransparency", bool, .{});
-        send(self.backdrop, "setAlphaValue:", void, .{if (reduced) @as(f64, 1) else look.frost});
-        if (self.window_glass != null) {
-            send(self.window_glass, "setHidden:", void, .{look.glass == .none});
-            send(self.window_glass, "setStyle:", void, .{@as(isize, if (look.glass == .clear) 1 else 0)});
-        }
+        self.applyWindowGlass(if (reduced) .none else look.glass);
+        self.decoration(&self.grain_view, look.grain > 0 and !reduced, self.strip);
+        if (self.grain_view != null) broder_appearance_grain(self.grain_view, look.grain);
+        // Private windows keep their own purple tint.
+        self.decoration(&self.tint_view, self.mode == .regular and look.tint != null and look.tint_strength > 0, self.grain_view orelse self.strip);
         if (self.tint_view != null) {
-            const show = self.mode == .regular and look.tint != null and look.tint_strength > 0;
-            send(self.tint_view, "setHidden:", void, .{!show});
-            if (show) {
-                const first = channels(look.tint.?);
-                const second = if (look.tint_secondary) |c| channels(c) else first;
-                broder_appearance_tint(self.tint_view, first[0], first[1], first[2], second[0], second[1], second[2], look.tint_strength, look.gradient_angle);
-            }
+            const first = channels(look.tint.?);
+            const second = if (look.tint_secondary) |c| channels(c) else first;
+            broder_appearance_tint(self.tint_view, first[0], first[1], first[2], second[0], second[1], second[2], look.tint_strength, look.gradient_angle);
         }
-        if (self.grain_view != null) {
-            send(self.grain_view, "setHidden:", void, .{look.grain <= 0 or reduced});
-            if (look.grain > 0) broder_appearance_grain(self.grain_view, look.grain);
-        }
+        self.decoration(&self.frame_shadow, look.frame_shadow > 0, self.content);
     }
     fn configurePresentation(self: *Window) void {
         send(self.strip, "setHidden:", void, .{self.popup});
@@ -1480,7 +1540,7 @@ pub const Window = struct {
     fn renderNative(self: *Window, kind: model.Kind) !void {
         self.clearNativePage();
         const page = native_ui.view("BroderView", native_ui.bounds(self.content));
-        native_ui.background(page, self.contentBackground(), 0);
+        native_ui.background(page, self.contentBackground(self.selected()), 0);
         native_ui.add(self.content, page);
         o.release(page);
         self.native_page = page;
@@ -2048,26 +2108,11 @@ pub fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: W
     send(native, "setTitleVisibility:", void, .{@as(usize, 1)});
     send(native, "setTitlebarAppearsTransparent:", void, .{true});
     send(native, "setTitlebarSeparatorStyle:", void, .{@as(isize, 1)}); // None: tabs float on the window material.
-    send(native, "setOpaque:", void, .{false});
-    send(native, "setBackgroundColor:", void, .{native_ui.color("clearColor")});
     send(native, "setMinSize:", void, .{o.Size{ .width = 680, .height = 480 }});
     send(native, "setDelegate:", void, .{delegate});
     const root = native_ui.view("BroderRoot", o.rect(0, 0, 1180, 800));
     send(native, "setContentView:", void, .{root});
     o.release(root);
-    // One behind-window material surrounds both the floating tabs and the page.
-    // AppKit handles active/inactive appearance and Reduce Transparency.
-    const backdrop = native_ui.material(root, native_ui.bounds(root), 3, false);
-    if (is_private) native_ui.background(backdrop, native_ui.alpha(privateColor(0.20), 0.72), 0);
-    // Keep desktop blur beneath the glass so the full window remains frosted.
-    const window_glass = native_ui.glassBackdrop(root, native_ui.bounds(root), 16);
-    if (is_private) send(window_glass, "setTintColor:", void, .{privateColor(0.08)});
-    const tint_view = native_ui.view("BroderDecoration", native_ui.bounds(root));
-    native_ui.add(root, tint_view);
-    o.release(tint_view);
-    const grain_view = native_ui.view("BroderDecoration", native_ui.bounds(root));
-    native_ui.add(root, grain_view);
-    o.release(grain_view);
     const strip = native_ui.view("BroderView", o.rect(82, 0, 1086, 40));
     send(strip, "setClipsToBounds:", void, .{true});
     send(strip, "setWantsLayer:", void, .{true});
@@ -2086,19 +2131,15 @@ pub fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: W
     const tabs = native_ui.view("BroderView", native_ui.bounds(doc));
     native_ui.add(doc, tabs);
     o.release(tabs);
-    const frame_shadow = native_ui.view("BroderDecoration", contentFrame(native_ui.bounds(root).size));
-    native_ui.add(root, frame_shadow);
-    o.release(frame_shadow);
     const content = native_ui.view("BroderView", contentFrame(native_ui.bounds(root).size));
     send(content, "setWantsLayer:", void, .{true});
     const content_layer = send(content, "layer", Id, .{});
-    send(content_layer, "setCornerRadius:", void, .{content_radius});
     send(content_layer, "setCornerCurve:", void, .{str("continuous")});
     // Clip live WebKit and built-in pages to the same inset surface.
     send(content_layer, "setMasksToBounds:", void, .{true});
     native_ui.add(root, content);
     o.release(content);
-    w.* = .{ .mode = mode, .session = session, .ui_scope = ui.Scope.init(), .native = native, .root = root, .backdrop = backdrop, .window_glass = window_glass, .tint_view = tint_view, .grain_view = grain_view, .frame_shadow = frame_shadow, .strip = strip, .strip_scroll = strip_scroll, .strip_doc = doc, .strip_tabs = tabs, .content = content, .store = try model.Store.init(db, existing) };
+    w.* = .{ .mode = mode, .session = session, .ui_scope = ui.Scope.init(), .native = native, .root = root, .strip = strip, .strip_scroll = strip_scroll, .strip_doc = doc, .strip_tabs = tabs, .content = content, .store = try model.Store.init(db, existing) };
     errdefer if (!registered) {
         w.ui_scope.deinit();
         if (existing == null) db.execute("DELETE FROM windows WHERE id=?", &.{value(w.store.window)}) catch {};
@@ -2149,6 +2190,7 @@ pub fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: W
     registered = true;
     // Registered windows retain stable identity until application shutdown.
     errdefer closeWindow(w);
+    _ = w.updateWindowRadius();
     try w.sync();
     if (options.present) presentWindow(native);
     return w;
@@ -2538,6 +2580,19 @@ fn webDragActions(_: Id, _: o.Sel, web: Id, _: Id) callconv(.c) usize {
     // trusted DOM events, file inputs and sandbox access to dropped files.
     // Keep Load disabled so an unhandled file drop cannot replace the website.
     return 1 | 2;
+}
+// Ask AppKit for the enclosing window shape. The root spans the title bar,
+// so its concentric corners give us the actual outer radius with no inset.
+fn rootCornerConfiguration(_: Id, _: o.Sel) callconv(.c) Id {
+    const radius = send(o.cls("NSViewCornerRadius"), "containerConcentricRadius", Id, .{});
+    return send(o.cls("NSViewCornerConfiguration"), "configurationWithUniformRadius:", Id, .{radius});
+}
+fn rootCornersChanged(self: Id, _: o.Sel) callconv(.c) void {
+    o.superVoidNoArgs(self, "BroderView", "viewDidChangeEffectiveCornerRadii");
+    for (windows.items) |w| if (!w.closed and w.root == self) {
+        if (w.updateWindowRadius()) w.layout();
+        return;
+    };
 }
 fn rootResize(self: Id, _: o.Sel, _: o.Size) callconv(.c) void {
     for (windows.items) |w| if (!w.closed and w.root == self) {
@@ -3369,10 +3424,14 @@ fn activated(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
     const w = forNative(send(notification, "object", Id, .{})) orelse return;
     w.attach() catch |e| report(e);
 }
-fn resized(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
+fn backingChanged(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
     const w = forNative(send(notification, "object", Id, .{})) orelse return;
     w.layout();
-    w.revealSelectedTab();
+}
+// The content view already laid out its children in rootResize. A move on
+// the same display only changes the frame saved for session restore.
+fn saveWindowFrame(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
+    const w = forNative(send(notification, "object", Id, .{})) orelse return;
     w.store.db.execute("UPDATE windows SET frame=? WHERE id=?", &.{ value(NSStringFromRect(send(w.native, "frame", o.Rect, .{}))), value(w.store.window) }) catch |e| report(e);
 }
 fn closing(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
@@ -3508,6 +3567,8 @@ fn start() !void {
     const z = std.mem.span(send(path, "UTF8String", [*:0]const u8, .{}));
     database = try sql.Database.open(z);
     loadLook();
+    const workspace = send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{});
+    send(send(workspace, "notificationCenter", Id, .{}), "addObserver:selector:name:object:", void, .{ delegate, o.sel("displayOptionsChanged:"), NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, @as(Id, null) });
     startAgent();
     const profile_url = send(o.cls("NSURL"), "fileURLWithPath:isDirectory:", Id, .{ directory, true });
     extension_manager = broder_extensions_create(profile_url, send(o.cls("WKWebsiteDataStore"), "defaultDataStore", Id, .{}), extensionsChanged, extensionNavigate);
@@ -3543,6 +3604,8 @@ pub fn register() void {
     @import("tab_hover.zig").register();
     const view = o.cls("BroderView");
     const root = o.objc_allocateClassPair(view, "BroderRoot", 0);
+    o.method(root, "cornerConfiguration", &rootCornerConfiguration, "@@:");
+    o.method(root, "viewDidChangeEffectiveCornerRadii", &rootCornersChanged, "v@:");
     o.method(root, "resizeSubviewsWithOldSize:", &rootResize, "v@:{CGSize=dd}");
     o.objc_registerClassPair(root);
     const overlay = o.objc_allocateClassPair(view, "BroderOverlay", 0);
@@ -3560,6 +3623,7 @@ pub fn register() void {
     const web = o.objc_allocateClassPair(o.cls("WKWebView"), "BroderWebView", 0);
     o.objc_registerClassPair(web);
     const d = o.objc_allocateClassPair(o.cls("NSObject"), "BroderDelegate", 0);
+    o.method(d, "displayOptionsChanged:", &displayOptionsChanged, "v@:@");
     o.method(d, "windowDidBecomeKey:", &activated, "v@:@");
     o.method(d, "windowDidResignKey:", &extensionFocusChanged, "v@:@");
     o.method(d, "menuNeedsUpdate:", &menus.menuNeedsUpdate, "v@:@");
@@ -3599,8 +3663,9 @@ pub fn register() void {
         .{ "closeOthersItem:", &closeOthersItem, "v@:@" },
         .{ "copyTabItem:", &copyItem, "v@:@" },
         .{ "moveTabItem:", &moveItem, "v@:@" },
-        .{ "windowDidResize:", &resized, "v@:@" },
-        .{ "windowDidMove:", &resized, "v@:@" },
+        .{ "windowDidChangeBackingProperties:", &backingChanged, "v@:@" },
+        .{ "windowDidResize:", &saveWindowFrame, "v@:@" },
+        .{ "windowDidMove:", &saveWindowFrame, "v@:@" },
         .{ "windowWillClose:", &closing, "v@:@" },
         .{ "attachmentExpired:", &attachmentExpired, "v@:@" },
         .{ "webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:", &mediaRequest, "v@:@@@Q@?" },

@@ -281,10 +281,13 @@ test('settings appearance knobs patch live, coalesce drags and apply whole prese
   });
   const patches = () => messages.filter(message => message.method === 'settings.patch').map(message => JSON.parse(JSON.stringify(message.params)));
   assert.equal(env.get('appearance-frost-value').textContent, '100%');
+  assert.equal(env.get('appearance-frame-padding-value').textContent, '4 pt');
   assert.equal(env.get('appearance-tint-strength').disabled, true, 'tint knobs wait for a tint');
   assert.equal(env.get('appearance-presets').children[0].getAttribute('aria-pressed'), 'true');
   assert.equal(env.get('appearance-reset').disabled, true);
   const frost = env.get('appearance-frost');
+  assert.equal(env.get('appearance-glass').value, 'regular');
+  assert.equal(frost.disabled, false);
   for (const position of ['0.9', '0.8', '0.7']) { frost.value = position; frost.dispatchEvent(new Event('input')); await tick(); }
   assert.equal(frost.disabled, false, 'a dragged slider stays enabled');
   assert.equal(env.get('appearance-frost-value').textContent, '70%');
@@ -300,15 +303,42 @@ test('settings appearance knobs patch live, coalesce drags and apply whole prese
   const aurora = env.get('appearance-presets').children[1];
   aurora.click(); await tick();
   const applied = patches().at(-1);
-  assert.equal(Object.keys(applied).length, 11, 'a preset sets every knob');
+  assert.equal(Object.keys(applied).length, 12, 'a preset sets every knob');
+  assert.equal(applied['appearance.frameCorners'], 'concentric');
+  assert.equal(applied['appearance.glass'], 'regular');
   assert.equal(applied['appearance.tint'], '#6d5dfc');
   current = { ...current, values: { ...current.values, ...applied } };
   env.events.dispatchEvent(new Event('pageshow')); await tick(); await tick();
   assert.equal(aurora.getAttribute('aria-pressed'), 'true');
   assert.equal(env.get('appearance-tint-strength').disabled, false);
+  current.values['appearance.glass'] = 'none';
+  env.events.dispatchEvent(new Event('pageshow')); await tick(); await tick();
+  assert.equal(frost.disabled, true, 'solid windows have no desktop blur');
   assert.equal(env.get('appearance-reset').disabled, false);
   env.get('appearance-reset').click(); await tick();
   assert.ok(Object.values(patches().at(-1)).every(value => value === null));
+});
+
+test('page corners follow the window by default and remember the custom radius', async () => {
+  const current = settingsFixture();
+  current.values['appearance.frameRadius'] = 12;
+  const env = await environment('settings', message => {
+    if (message.method === 'settings.get') return reply(message, current);
+    Object.assign(current.values, message.params);
+    return reply(message, {});
+  });
+  const corners = env.get('appearance-frame-corners');
+  const row = env.get('appearance-frame-radius-row');
+  assert.equal(corners.value, 'concentric');
+  assert.equal(row.hidden, true);
+  for (const mode of ['custom', 'window', 'custom', 'concentric']) {
+    corners.value = mode;
+    corners.dispatchEvent(new Event('change')); await tick(); await tick();
+    assert.equal(current.values['appearance.frameCorners'], mode);
+    assert.equal(row.hidden, mode !== 'custom');
+    assert.equal(env.get('appearance-frame-radius-value').textContent, '12 pt');
+    assert.equal(env.get('appearance-frame-corners-hint').hidden, mode !== 'concentric');
+  }
 });
 
 test('settings list sites allowed to open apps and remove one scheme at a time', async () => {

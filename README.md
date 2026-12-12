@@ -278,8 +278,19 @@ If an HTTP(S) destination fails to load, an error page keeps that destination
 in Open Location. Reload retries the failed address, including after a redirect.
 
 Both palettes use frosted Liquid Glass on the supported macOS versions. A slim scrollbar has a dedicated gutter beside the results.
-The window shell and capsule-shaped tabs share the glass finish, with a stronger
-selected tab and subdued inactive tabs. Their sizing, spacing, and hit targets stay the same.
+Windows use Regular glass and 4 pt of page padding by default. A single glass
+surface spans the tab bar or sidebar and all four edges of the page. At full
+frost, Regular glass uses an opaque window backing. Clear glass and lower
+Frost settings let the desktop show around the page frame.
+**Settings → Appearance → Glass → Off**
+removes the window glass and desktop blur. Tabs and palettes keep their own
+glass effects. Reduce Transparency keeps the window background solid.
+
+Under **Settings → Appearance → Page frame → Corners**, **Follow window curve**
+keeps the padding even around the corners by subtracting it from the window's
+radius. This is the default. **Match window radius** uses the same radius as
+the window, and **Custom radius** uses the saved slider value. The page clip,
+border and shadow follow the selected shape in both tab layouts.
 
 Links opened in new tabs follow their source tab and earlier links opened from
 it, in opening order. The strip adjusts every tab's width after insertion.

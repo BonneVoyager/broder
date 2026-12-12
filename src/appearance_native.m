@@ -8,6 +8,16 @@ static NSString *const BRTintLayer = @"BroderTint";
 static NSString *const BRRimLayer = @"BroderRim";
 static NSString *const BRShadowLayer = @"BroderShadow";
 
+// Assigning windowBackgroundColor itself makes AppKit install a full-window
+// NSVisualEffectView. Resolve its solid color for the current appearance.
+NSColor *broder_appearance_window_color(void) {
+    static NSColor *color;
+    if (!color) color = [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
+        return [NSColor.windowBackgroundColor colorWithAlphaComponent:1];
+    }];
+    return color;
+}
+
 static CALayer *named(CALayer *parent, NSString *name) {
     for (CALayer *child in parent.sublayers) if ([child.name isEqualToString:name]) return child;
     return nil;
@@ -87,14 +97,17 @@ void broder_appearance_fill(NSView *view) {
 
 /// border: 0 none, 1 subtle hairline (drawn by the content layer), 2 gradient rim.
 /// The rim takes the tint colors when supplied (a < 0 means untinted).
-void broder_appearance_frame(NSView *content, NSView *shadow, double radius, long border, double amount, bool visible, double r1, double g1, double b1, double r2, double g2, double b2, double tinted) {
+void broder_appearance_frame(NSView *content, NSView *shadow, long border, double amount, bool visible, double r1, double g1, double b1, double r2, double g2, double b2, double tinted) {
+    CAGradientLayer *rim = (CAGradientLayer *)named(content.layer, BRRimLayer);
+    if (!shadow && border != 2 && !rim) return;
+    const CGFloat radius = content.layer.cornerRadius;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    shadow.wantsLayer = YES;
-    shadow.clipsToBounds = NO;
-    shadow.layer.masksToBounds = NO;
-    shadow.hidden = !visible || amount <= 0;
-    if (!shadow.hidden) {
+    shadow.hidden = !visible;
+    if (shadow && visible) {
+        shadow.wantsLayer = YES;
+        shadow.clipsToBounds = NO;
+        shadow.layer.masksToBounds = NO;
         // AppKit owns the view's backing layer, so cast from a sublayer.
         CALayer *casting = named(shadow.layer, BRShadowLayer);
         if (!casting) {
@@ -121,10 +134,8 @@ void broder_appearance_frame(NSView *content, NSView *shadow, double radius, lon
         casting.shadowOffset = CGSizeMake(0, casting.contentsAreFlipped ? drop : -drop);
     }
 
-    content.wantsLayer = YES;
-    CAGradientLayer *rim = (CAGradientLayer *)named(content.layer, BRRimLayer);
     if (border != 2 || !visible) {
-        rim.hidden = YES;
+        [rim removeFromSuperlayer];
         [CATransaction commit];
         return;
     }
@@ -146,7 +157,6 @@ void broder_appearance_frame(NSView *content, NSView *shadow, double radius, lon
         [rim removeFromSuperlayer];
         [content.layer addSublayer:rim];
     }
-    rim.hidden = NO;
     rim.frame = content.layer.bounds;
     // Keep the rim's outer edge half a point inside the page's clip so the
     // two antialiased curves don't overlap and dim the rim at the corners.

@@ -324,10 +324,18 @@ pub fn webChanged(_: ?*anyopaque, web: Id, changes: c_uint) callconv(.c) void {
     // Resolve ownership at delivery time: a live WebView can move to a child
     // window, and a replaced/closed WebView must never update its old tab.
     const found = forWeb(web) orelse return;
+    // Audio alone changes only the speaker and the space it takes in this
+    // tab. Leave the other tabs, extension toolbars and page layout alone.
+    if (changes == 4) {
+        const playing = send(web, "_isPlayingAudio", bool, .{});
+        if (found.window.popup_header) |*header| {
+            header.setPlayingAudio(playing);
+        } else if (found.tab.cell) |*cell| cell.setPlayingAudio(playing);
+        return;
+    }
     if (found.tab.kind == .web and changes & 1 != 0) {
         updateMetadata(found.window, found.tab) catch |e| report(e);
     }
-    // Audio-only notifications update the cell without writing visit metadata.
     // Loading also changes on cancellation and failed provisional navigation.
     if (changes & (1 | 4) != 0) found.window.updateTabMetadata(found.tab);
     if (changes & 2 != 0 and !webFullscreen(web)) found.window.attach() catch |e| report(e);

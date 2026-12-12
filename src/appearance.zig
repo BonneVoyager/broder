@@ -1,4 +1,4 @@
-//! Window chrome appearance: the frosted window glass, an optional gradient
+//! Window chrome appearance: optional frosted glass, a gradient
 //! tint with film grain, and the frame around web content. Values are
 //! application-wide settings stored as canonical text under `appearance.*`.
 //! This file is Foundation-free except for the snapshot/parse helpers.
@@ -10,6 +10,7 @@ const Id = o.Id;
 
 pub const Glass = enum { regular, clear, none };
 pub const Border = enum { none, subtle, gradient };
+pub const Corners = enum { concentric, window, custom };
 pub const Color = struct {
     r: u8,
     g: u8,
@@ -27,7 +28,7 @@ pub const Color = struct {
 
 pub const Look = struct {
     glass: Glass = .regular,
-    /// Opacity of the behind-window blur; lower values reveal the desktop.
+    /// Opacity of the desktop blur when window glass is enabled.
     frost: f64 = 1,
     /// Null keeps the system window material untinted.
     tint: ?Color = null,
@@ -36,16 +37,32 @@ pub const Look = struct {
     tint_strength: f64 = 0.4,
     gradient_angle: f64 = 135,
     grain: f64 = 0,
-    frame_padding: f64 = 5,
+    frame_padding: f64 = 4,
+    frame_corners: Corners = .concentric,
     frame_radius: f64 = 10,
     frame_border: Border = .subtle,
     frame_shadow: f64 = 0,
+
+    pub fn fullyFrosted(self: Look) bool {
+        return self.glass == .regular and self.frost == 1;
+    }
+
+    pub fn pageRadius(self: Look, window_radius: f64) f64 {
+        return switch (self.frame_corners) {
+            // Use the page padding on every corner, even when a tab bar or
+            // extension sidebar separates one edge from the window.
+            .concentric => @max(0, window_radius - self.frame_padding),
+            .window => window_radius,
+            .custom => self.frame_radius,
+        };
+    }
 };
 
 const Kind = union(enum) {
     number: struct { min: f64, max: f64, step: f64 },
     glass,
     border,
+    corners,
     color,
 };
 pub const Key = enum {
@@ -57,6 +74,7 @@ pub const Key = enum {
     gradientAngle,
     grain,
     framePadding,
+    frameCorners,
     frameRadius,
     frameBorder,
     frameShadow,
@@ -70,6 +88,7 @@ pub const Key = enum {
         return switch (self) {
             .glass => .glass,
             .frameBorder => .border,
+            .frameCorners => .corners,
             .tint, .tintSecondary => .color,
             .frost, .tintStrength, .grain, .frameShadow => unit,
             .gradientAngle => .{ .number = .{ .min = 0, .max = 360, .step = 1 } },
@@ -87,6 +106,7 @@ pub const Key = enum {
             .gradientAngle => "gradient_angle",
             .grain => "grain",
             .framePadding => "frame_padding",
+            .frameCorners => "frame_corners",
             .frameRadius => "frame_radius",
             .frameBorder => "frame_border",
             .frameShadow => "frame_shadow",
@@ -119,6 +139,7 @@ pub fn canonical(k: Key, text: []const u8) !Text {
     switch (k.kind()) {
         .glass => _ = std.meta.stringToEnum(Glass, text) orelse return error.InvalidParameters,
         .border => _ = std.meta.stringToEnum(Border, text) orelse return error.InvalidParameters,
+        .corners => _ = std.meta.stringToEnum(Corners, text) orelse return error.InvalidParameters,
         .color => _ = try Color.parse(text),
         .number => return canonicalNumber(k, std.fmt.parseFloat(f64, text) catch return error.InvalidParameters),
     }
@@ -160,6 +181,7 @@ fn assign(look: *Look, comptime k: Key, text: []const u8) void {
     switch (comptime k.kind()) {
         .glass => ptr.* = std.meta.stringToEnum(Glass, text) orelse return,
         .border => ptr.* = std.meta.stringToEnum(Border, text) orelse return,
+        .corners => ptr.* = std.meta.stringToEnum(Corners, text) orelse return,
         .color => ptr.* = Color.parse(text) catch return,
         .number => |range| {
             const n = std.fmt.parseFloat(f64, text) catch return;
@@ -184,7 +206,7 @@ pub fn snapshot(values: Id, look: Look) void {
         const name = comptime k.settingName();
         const current = @field(look, k.field());
         switch (comptime k.kind()) {
-            .glass, .border => j.set(values, name, o.string(@tagName(current))),
+            .glass, .border, .corners => j.set(values, name, o.string(@tagName(current))),
             .number => j.set(values, name, j.number(current)),
             .color => if (current) |c| {
                 var buffer: [7]u8 = undefined;

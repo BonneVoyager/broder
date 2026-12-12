@@ -163,7 +163,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try std.testing.expect(broder_test_desktop_isolated());
     try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
     try std.testing.expect(w.input != null);
-    try std.testing.expectEqual(native_ui.bounds(w.root), native_ui.bounds(w.backdrop));
+    try std.testing.expect(send(w.native, "isOpaque", bool, .{}));
     try std.testing.expectEqual(@as(f64, 750), native_ui.bounds(w.surface).size.width);
     try std.testing.expect(w.palette_embedded and w.overlay == null);
     try std.testing.expect(w.selected().?.web == null and w.selected().?.observation == null);
@@ -450,6 +450,159 @@ fn runIsolated(comptime body: fn () anyerror!void) !void {
 
 test "native start-page tabs embed palette without creating a web view" {
     try runIsolated(testNativeNewTabs);
+}
+
+fn expectSolidWindow(w: *Window) !void {
+    try std.testing.expect(send(w.native, "isOpaque", bool, .{}));
+    try std.testing.expectEqual(@as(f64, 1), send(send(w.native, "backgroundColor", Id, .{}), "alphaComponent", f64, .{}));
+    try std.testing.expect(w.backdrop == null and w.window_glass == null);
+    // Check AppKit's own background behind the content view as well as ours.
+    for ([_]Id{ w.root, send(w.root, "superview", Id, .{}) }) |parent| {
+        const children = send(parent, "subviews", Id, .{});
+        for (0..send(children, "count", usize, .{})) |i| {
+            const child = send(children, "objectAtIndex:", Id, .{i});
+            try std.testing.expect(!j.is(child, "NSVisualEffectView") and !j.is(child, "NSGlassEffectView"));
+        }
+    }
+}
+
+fn expectRegularGlass(w: *Window, reduced: bool) !void {
+    if (reduced) return expectSolidWindow(w);
+    try std.testing.expect(send(w.native, "isOpaque", bool, .{}));
+    try std.testing.expect(w.backdrop != null and w.window_glass != null);
+    try std.testing.expectEqual(@as(isize, 0), send(w.window_glass, "style", isize, .{}));
+    try std.testing.expectEqual(native_ui.bounds(w.root), v(w.window_glass).frame());
+    try std.testing.expectEqual(native_ui.bounds(w.root), v(w.backdrop).frame());
+}
+
+test "window glass defaults to regular and switching it off removes desktop effects from every window" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const regular = try makeWindow(null, null);
+    const private = try makeWindowMode(null, null, true, .private, null);
+    const popup = try makeWindowConfigured(null, null, true, .regular, regular, .{ .popup = true });
+    const windows = [_]*Window{ regular, private, popup };
+    const input = regular.input;
+    const web = popup.web();
+    const workspace = send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{});
+    const reduced = send(workspace, "accessibilityDisplayShouldReduceTransparency", bool, .{});
+    try std.testing.expectEqual(.regular, app.look.glass);
+    for (windows) |w| {
+        try expectRegularGlass(w, reduced);
+        try std.testing.expect(w.tint_view == null and w.grain_view == null and w.frame_shadow == null);
+    }
+    const patch = testSettingsPatch("appearance.glass", str("clear"));
+    j.set(patch, "appearance.frost", j.number(0.55));
+    j.set(patch, "appearance.tint", str("#123456"));
+    j.set(patch, "appearance.grain", j.number(0.25));
+    j.set(patch, "appearance.frameShadow", j.number(0.3));
+    try patchSettings(private, patch);
+    for (windows) |w| {
+        try std.testing.expectEqual(w.mode == .regular, w.tint_view != null);
+        try std.testing.expectEqual(!reduced, w.grain_view != null);
+        try std.testing.expect(w.frame_shadow != null);
+        if (reduced) {
+            try expectSolidWindow(w);
+            continue;
+        }
+        try std.testing.expect(!send(w.native, "isOpaque", bool, .{}));
+        const children = send(w.root, "subviews", Id, .{});
+        try std.testing.expectEqual(w.backdrop, send(children, "objectAtIndex:", Id, .{@as(usize, 0)}));
+        try std.testing.expectEqual(w.window_glass, send(children, "objectAtIndex:", Id, .{@as(usize, 1)}));
+        try std.testing.expectEqual(native_ui.bounds(w.root), native_ui.bounds(w.backdrop));
+        try std.testing.expectEqual(@as(f64, 0.55), send(w.backdrop, "alphaValue", f64, .{}));
+        try std.testing.expectEqual(@as(isize, 1), send(w.window_glass, "style", isize, .{}));
+    }
+    const glass = regular.window_glass;
+    try patchSettings(regular, testSettingsPatch("appearance.frost", j.number(0)));
+    try std.testing.expect(regular.backdrop == null and regular.window_glass == glass);
+    try patchSettings(regular, testSettingsPatch("appearance.frost", j.number(0.7)));
+    try patchSettings(regular, testSettingsPatch("appearance.glass", str("regular")));
+    if (!reduced) {
+        try std.testing.expect(regular.backdrop != null and regular.window_glass == glass);
+        try std.testing.expectEqual(@as(isize, 0), send(glass, "style", isize, .{}));
+    }
+    try patchSettings(regular, testSettingsPatch("appearance.glass", str("none")));
+    for (windows) |w| try expectSolidWindow(w);
+    try std.testing.expect(regular.tint_view != null and private.tint_view == null);
+    for ([_][]const u8{ "appearance.glass", "appearance.frost", "appearance.tint", "appearance.grain", "appearance.frameShadow" }) |key| j.set(patch, key, j.nullValue());
+    try patchSettings(regular, patch);
+    for (windows) |w| {
+        try expectRegularGlass(w, reduced);
+        try std.testing.expect(w.tint_view == null and w.grain_view == null and w.frame_shadow == null);
+    }
+    try std.testing.expect(input == regular.input and web == popup.web());
+}
+
+fn sublayerNamed(layer: Id, name: []const u8) !Id {
+    const layers = send(layer, "sublayers", Id, .{});
+    for (0..send(layers, "count", usize, .{})) |i| {
+        const child = send(layers, "objectAtIndex:", Id, .{i});
+        if (eqText(send(child, "name", Id, .{}), name)) return child;
+    }
+    return error.MissingFrameLayer;
+}
+
+fn expectPageCorners(w: *Window, expected: f64) !void {
+    const layer = send(w.content, "layer", Id, .{});
+    try std.testing.expect(send(layer, "masksToBounds", bool, .{}));
+    try std.testing.expectEqualStrings("continuous", o.text(send(layer, "cornerCurve", Id, .{})));
+    try std.testing.expectEqual(expected, send(layer, "cornerRadius", f64, .{}));
+    if (w.window_glass) |glass| try std.testing.expectEqual(w.window_radius, send(glass, "cornerRadius", f64, .{}));
+    if (w.frame_shadow) |shadow| {
+        const casting = try sublayerNamed(send(shadow, "layer", Id, .{}), "BroderShadow");
+        try std.testing.expectEqual(@max(0, expected - 2), send(casting, "cornerRadius", f64, .{}));
+    }
+    if (app.look.frame_border == .gradient) {
+        const rim = try sublayerNamed(layer, "BroderRim");
+        try std.testing.expect(send(rim, "zPosition", f64, .{}) > 0);
+        try std.testing.expectEqual(@max(0, expected - 0.5), send(send(rim, "mask", Id, .{}), "cornerRadius", f64, .{}));
+    }
+}
+
+test "page corners follow the native window shape, padding and manual override" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    const outer = send(send(w.root, "effectiveCornerRadii", Id, .{}), "topLeft", f64, .{});
+    try std.testing.expect(outer > 0);
+    try expectPageCorners(w, 0);
+    try load(w, w.selected().?, a.url("about:blank"));
+    const web = w.web();
+    const deadline = model.now() + 6;
+    while (send(web, "alphaValue", f64, .{}) == 0 and model.now() < deadline) pump();
+    try std.testing.expectEqual(@as(f64, 1), send(web, "alphaValue", f64, .{}));
+    try expectPageCorners(w, @max(0, outer - 4));
+
+    const patch = testSettingsPatch("appearance.frameBorder", str("gradient"));
+    j.set(patch, "appearance.frameShadow", j.number(0.4));
+    j.set(patch, "appearance.frameRadius", j.number(12));
+    try patchSettings(w, patch);
+    for ([_]bool{ false, true }) |vertical| {
+        try w.setVerticalTabs(vertical);
+        for ([_]f64{ 0, 20, 8 }) |padding| {
+            try patchSettings(w, testSettingsPatch("appearance.framePadding", j.number(padding)));
+            try expectPageCorners(w, @max(0, outer - padding));
+        }
+    }
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 840, .height = 540 }});
+    try expectPageCorners(w, @max(0, outer - 8));
+    try patchSettings(w, testSettingsPatch("appearance.frameCorners", str("custom")));
+    try expectPageCorners(w, 12);
+    try patchSettings(w, testSettingsPatch("appearance.frameCorners", str("window")));
+    try expectPageCorners(w, outer);
+    const style = send(w.native, "styleMask", usize, .{});
+    send(w.native, "setStyleMask:", void, .{@as(usize, 0)});
+    try expectPageCorners(w, 0);
+    send(w.native, "setStyleMask:", void, .{style});
+    try expectPageCorners(w, outer);
+    try patchSettings(w, testSettingsPatch("appearance.frameCorners", j.nullValue()));
+    try expectPageCorners(w, @max(0, outer - 8));
+    try std.testing.expect(web == w.web());
 }
 
 test "tab strip fitting and compression across window widths" {
@@ -1013,6 +1166,7 @@ test "tabs show the new-tab backdrop only until their first page paints in light
             }
             if (visit == 0) {
                 // A new tab shows its backdrop until the first page paints.
+                if (w.window_glass) |glass| try std.testing.expectEqual(native_ui.bounds(w.root), v(glass).frame());
                 try std.testing.expectEqual(@as(f64, 0), send(tab.web, "alphaValue", f64, .{}));
                 try std.testing.expectEqual(@as(f64, 0), broder_test_layer_point_alpha(layer, 100, 100));
             } else {
@@ -1033,6 +1187,7 @@ test "tabs show the new-tab backdrop only until their first page paints in light
             while (send(tab.web, "alphaValue", f64, .{}) == 0 and model.now() < deadline) pump();
             try std.testing.expectEqual(@as(f64, 1), send(tab.web, "alphaValue", f64, .{}));
             try std.testing.expect(send(tab.web, "isLoading", bool, .{}));
+            if (w.window_glass) |glass| try std.testing.expectEqual(native_ui.bounds(w.root), v(glass).frame());
             try std.testing.expect(CGColorGetAlpha(send(layer, "backgroundColor", Id, .{})) > 0);
             _ = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{release});
             try waitForPath(tab.web, "/tab-loading-wait");
@@ -5917,9 +6072,15 @@ fn testAttachmentEvents() !void {
         try std.testing.expect(send(background.web, "superview", Id, .{}) == null);
         try std.testing.expect(send(first.web, "superview", Id, .{}) == w.content);
         try std.testing.expect(w.attachment_timer == null and w.attachment_expiry == null);
+        const detached_frame = v(background.web).frame();
+        send(w.native, "setContentSize:", void, .{o.Size{ .width = 900, .height = 600 }});
+        try std.testing.expect(!std.meta.eql(detached_frame, native_ui.bounds(w.content)));
+        try std.testing.expectEqual(native_ui.bounds(w.content), v(first.web).frame());
+        try std.testing.expectEqual(detached_frame, v(background.web).frame());
         try w.store.select(background.id);
         try w.sync();
         try std.testing.expect(send(background.web, "superview", Id, .{}) == w.content);
+        try std.testing.expectEqual(native_ui.bounds(w.content), v(background.web).frame());
         const closing_timer = o.retain(w.attachment_timer);
         defer o.release(closing_timer);
         closeWindow(w);
@@ -6160,6 +6321,40 @@ test "AppKit upgrade restores saved tabs and can open legacy history" {
     try std.testing.expectEqual(@as(i64, 42), try db.scalar("SELECT source_visit_id FROM visits WHERE id=?", &.{.{ .integer = visit }}));
     try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM visits WHERE id=42 AND tab_id IS NULL AND source_visit_id IS NULL", &.{}));
     try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "settings page resets to four points of padding and continuous glass around a painted page" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    try w.setVerticalTabs(true);
+    try perform(w, .settings);
+    const web = w.web();
+    try testWaitScript(web, "document.getElementById('settings')?.hidden === false");
+    const workspace = send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{});
+    const reduced = send(workspace, "accessibilityDisplayShouldReduceTransparency", bool, .{});
+    for ([_]bool{ true, false }) |vertical| {
+        if (vertical != w.vertical_tabs) try w.setVerticalTabs(vertical);
+        o.release(try testJavaScript(web, "[...document.querySelectorAll('.preset')].find(b => b.textContent === 'Liquid').click();true"));
+        try testWaitScript(web, "document.getElementById('appearance-frame-padding').value === '10' && !document.getElementById('appearance-reset').disabled");
+        o.release(try testJavaScript(web, "document.getElementById('appearance-reset').click();true"));
+        try testWaitScript(web, "document.getElementById('appearance-frame-padding-value').textContent === '4 pt' && document.getElementById('appearance-reset').disabled");
+        try std.testing.expectEqual(@as(f64, 1), send(web, "alphaValue", f64, .{}));
+        try std.testing.expectEqual(vertical, w.vertical_tabs);
+        try std.testing.expect(w.frame_shadow == null and w.tint_view == null and w.grain_view == null);
+        try expectRegularGlass(w, reduced);
+        const bounds = native_ui.bounds(w.root);
+        const page = v(w.content).frame();
+        try std.testing.expectEqual(if (vertical) @as(f64, 4) else content_top, page.origin.y);
+        try std.testing.expectEqual(if (vertical) tab_strip.sidebar_width + 8 else @as(f64, 4), page.origin.x);
+        try std.testing.expectEqual(bounds.size.width - 4, page.origin.x + page.size.width);
+        try std.testing.expectEqual(bounds.size.height - 4, page.origin.y + page.size.height);
+        try expectPageCorners(w, @max(0, w.window_radius - 4));
+        send(w.native, "setContentSize:", void, .{o.Size{ .width = if (vertical) 900 else 1000, .height = 600 }});
+        try expectRegularGlass(w, reduced);
+    }
 }
 
 test "settings page switches vertical tabs and trails in every window of its profile" {

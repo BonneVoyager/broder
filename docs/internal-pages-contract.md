@@ -44,7 +44,8 @@ The shared client exports `settings.get()` and `settings.patch({...})`.
     "appearance.tintStrength": 0.4,
     "appearance.gradientAngle": 135,
     "appearance.grain": 0,
-    "appearance.framePadding": 5,
+    "appearance.framePadding": 4,
+    "appearance.frameCorners": "concentric",
     "appearance.frameRadius": 10,
     "appearance.frameBorder": "subtle",
     "appearance.frameShadow": 0,
@@ -86,12 +87,13 @@ await settings.patch({
 | `display.highRefreshRate` | Boolean; `null` resets to false; true lets pages render at the display's full refresh rate (e.g. 120 fps) instead of ~60 fps, for web views created afterwards |
 | `search.engine` | An id from `status.engines`. Return uses this engine. `null` restores `"duckduckgo"`. |
 | `search.agent` | An id from `status.agents`, or `null` to disable agent results. The palette offers the selected agent after the engine in regular windows when it is installed. |
-| `appearance.glass` | `"regular"`, `"clear"` or `"none"` window glass; `null` resets to `"regular"` |
+| `appearance.glass` | `"regular"`, `"clear"` or `"none"` (solid). `null` resets to `"regular"`. Frost applies only with glass enabled. Reduce Transparency forces a solid window. |
 | `appearance.frost`, `appearance.tintStrength`, `appearance.grain`, `appearance.frameShadow` | Number from 0 through 1, stored to two decimals; `null` resets (frost 1, tint strength 0.4, grain 0, shadow 0) |
 | `appearance.tint`, `appearance.tintSecondary` | `"#rrggbb"` color (stored lowercase) or `null` for no tint / a solid tint without gradient |
 | `appearance.gradientAngle` | Whole degrees from 0 through 360; `null` resets to 135 |
-| `appearance.framePadding` | Whole points from 0 through 20 around the page; `null` resets to 5 |
-| `appearance.frameRadius` | Whole points from 0 through 28; `null` resets to 10 |
+| `appearance.framePadding` | Whole points from 0 through 20 around the page. `null` resets to 4. |
+| `appearance.frameCorners` | `"concentric"` subtracts the padding from the native window radius, clamped at zero. `"window"` uses the native radius directly. `"custom"` uses `appearance.frameRadius`. `null` resets to `"concentric"`. |
+| `appearance.frameRadius` | Saved custom radius in whole points from 0 through 28. `null` resets to 10. |
 | `appearance.frameBorder` | `"none"`, `"subtle"` (hairline) or `"gradient"` (specular rim); `null` resets to `"subtle"` |
 | `downloads.directory` | Existing absolute directory path; `null` resets to the default Downloads directory |
 

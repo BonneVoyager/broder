@@ -13,6 +13,9 @@ pub fn bounds(target: Id) Rect {
 pub fn add(parent: Id, child: Id) void {
     send(parent, "addSubview:", void, .{child});
 }
+pub fn addBelow(parent: Id, child: Id, sibling: Id) void {
+    send(parent, "addSubview:positioned:relativeTo:", void, .{ child, @as(isize, -1), sibling });
+}
 pub fn remove(target: Id) void {
     send(target, "removeFromSuperview", void, .{});
 }
@@ -94,7 +97,7 @@ pub fn material(parent: Id, rect: Rect, material_: isize, within: bool) Id {
     send(value, "setMaterial:", void, .{material_});
     send(value, "setBlendingMode:", void, .{@as(isize, if (within) 1 else 0)});
     send(value, "setState:", void, .{@as(isize, if (within) 1 else 0)});
-    add(parent, value);
+    addBelow(parent, value, null);
     o.release(value);
     return value;
 }
@@ -106,7 +109,7 @@ pub fn glassBackdrop(parent: Id, rect: Rect, radius: f64) Id {
     send(value, "setStyle:", void, .{@as(isize, 0)});
     send(value, "setCornerRadius:", void, .{radius});
     send(value, "setAutoresizingMask:", void, .{@as(usize, 18)});
-    add(parent, value);
+    addBelow(parent, value, null);
     o.release(value);
     return value;
 }

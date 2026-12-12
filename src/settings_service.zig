@@ -908,7 +908,7 @@ test "settings mutations appearance patches are global canonical and validated" 
     const private = try sql.Database.openEphemeral();
     defer private.deinit();
     const changes = try testApply(private, regular,
-        \\{"appearance.glass":"clear","appearance.frost":0.456,"appearance.tint":"#7B5CFF","appearance.tintSecondary":null,"appearance.framePadding":8,"appearance.frameBorder":"gradient","display.highRefreshRate":false}
+        \\{"appearance.glass":"clear","appearance.frost":0.456,"appearance.tint":"#7B5CFF","appearance.tintSecondary":null,"appearance.framePadding":8,"appearance.frameCorners":"window","appearance.frameBorder":"gradient","display.highRefreshRate":false}
     );
     try std.testing.expect(changes.appearance and changes.display and !changes.zoom);
     try std.testing.expectEqualStrings("clear", o.text(try regular.setting("appearance.glass")));
@@ -921,6 +921,7 @@ test "settings mutations appearance patches are global canonical and validated" 
     var status = testStatus();
     status.look = look;
     const values = j.get(try snapshot(regular, status), "values");
+    try std.testing.expectEqualStrings("window", try j.string(j.get(values, "appearance.frameCorners")));
     try std.testing.expectEqualStrings("#7b5cff", try j.string(j.get(values, "appearance.tint")));
     try std.testing.expect(j.get(values, "appearance.tintSecondary") == j.nullValue());
     try std.testing.expectEqual(@as(f64, 0.46), try j.numeric(j.get(values, "appearance.frost")));
@@ -930,10 +931,10 @@ test "settings mutations appearance patches are global canonical and validated" 
     try std.testing.expect(appearance.load(regular).tint == null);
     try std.testing.expectError(error.MixedScopes, testApply(private, regular, "{\"appearance.frost\":1,\"zoom.default\":2}"));
     for ([_][]const u8{
-        "{\"appearance.glass\":\"frosted\"}", "{\"appearance.frost\":1.5}",        "{\"appearance.frost\":\"0.5\"}",
-        "{\"appearance.tint\":\"red\"}",      "{\"appearance.tint\":\"#12345\"}",  "{\"appearance.framePadding\":-1}",
-        "{\"appearance.frameRadius\":40}",    "{\"appearance.frameBorder\":true}", "{\"appearance.unknown\":1}",
-        "{\"appearance.gradientAngle\":361}",
+        "{\"appearance.glass\":\"frosted\"}", "{\"appearance.frost\":1.5}",              "{\"appearance.frost\":\"0.5\"}",
+        "{\"appearance.tint\":\"red\"}",      "{\"appearance.tint\":\"#12345\"}",        "{\"appearance.framePadding\":-1}",
+        "{\"appearance.frameRadius\":40}",    "{\"appearance.frameBorder\":true}",       "{\"appearance.unknown\":1}",
+        "{\"appearance.gradientAngle\":361}", "{\"appearance.frameCorners\":\"round\"}",
     }) |text| {
         errdefer std.debug.print("invalid appearance patch accepted: {s}\n", .{text});
         try std.testing.expectError(error.InvalidParameters, testApply(regular, regular, text));

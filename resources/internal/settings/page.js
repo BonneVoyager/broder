@@ -144,7 +144,7 @@ const live = new Map();
 const appearanceDefaults = {
   'appearance.glass': 'regular', 'appearance.frost': 1, 'appearance.tint': null, 'appearance.tintSecondary': null,
   'appearance.tintStrength': 0.4, 'appearance.gradientAngle': 135, 'appearance.grain': 0,
-  'appearance.framePadding': 5, 'appearance.frameRadius': 10, 'appearance.frameBorder': 'subtle', 'appearance.frameShadow': 0,
+  'appearance.framePadding': 4, 'appearance.frameCorners': 'concentric', 'appearance.frameRadius': 10, 'appearance.frameBorder': 'subtle', 'appearance.frameShadow': 0,
 };
 const presets = [
   { name: 'Classic', values: {} },
@@ -210,6 +210,12 @@ function renderAppearance(values) {
   }
   value(element('appearance-glass'), values['appearance.glass']);
   disabled(element('appearance-glass'));
+  disabled(element('appearance-frost'), values['appearance.glass'] === 'none');
+  const corners = element('appearance-frame-corners');
+  value(corners, values['appearance.frameCorners']);
+  disabled(corners);
+  element('appearance-frame-corners-hint').hidden = corners.value !== 'concentric';
+  element('appearance-frame-radius-row').hidden = corners.value !== 'custom';
   value(element('appearance-frame-border'), values['appearance.frameBorder']);
   disabled(element('appearance-frame-border'));
   const tint = values['appearance.tint'];
@@ -248,6 +254,7 @@ for (const [id, key] of [['appearance-tint', 'appearance.tint'], ['appearance-ti
 element('appearance-tint-enabled').addEventListener('change', event => patch(event.target, { 'appearance.tint': event.target.checked ? element('appearance-tint').value.toLowerCase() : null }));
 element('appearance-gradient-enabled').addEventListener('change', event => patch(event.target, { 'appearance.tintSecondary': event.target.checked ? element('appearance-tint-secondary').value.toLowerCase() : null }));
 element('appearance-glass').addEventListener('change', event => patch(event.target, { 'appearance.glass': event.target.value }));
+element('appearance-frame-corners').addEventListener('change', event => patch(event.target, { 'appearance.frameCorners': event.target.value }));
 element('appearance-frame-border').addEventListener('change', event => patch(event.target, { 'appearance.frameBorder': event.target.value }));
 element('appearance-reset').addEventListener('click', () => patch(element('appearance-reset'), Object.fromEntries(Object.keys(appearanceDefaults).map(key => [key, null]))));
 function searchOptions(select, choices, current) {

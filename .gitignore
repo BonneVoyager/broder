@@ -7,4 +7,6 @@ zig-out/
 benchmarks/results/
 __pycache__/
 *.pyc
-test/snapshots/
+test/snapshots/*
+# Native tab snapshots are required test inputs.
+!test/snapshots/tabs/

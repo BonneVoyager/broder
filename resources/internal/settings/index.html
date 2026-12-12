@@ -49,10 +49,12 @@
       <div class="row"><label for="appearance-grain">Grain</label><span class="knob"><input type="range" id="appearance-grain" min="0" max="1" step="0.01"><output id="appearance-grain-value" for="appearance-grain"></output></span></div>
       <h3 class="subheading">Page frame</h3>
       <div class="row"><label for="appearance-frame-padding">Padding</label><span class="knob"><input type="range" id="appearance-frame-padding" min="0" max="20" step="1"><output id="appearance-frame-padding-value" for="appearance-frame-padding"></output></span></div>
-      <div class="row"><label for="appearance-frame-radius">Corner radius</label><span class="knob"><input type="range" id="appearance-frame-radius" min="0" max="28" step="1"><output id="appearance-frame-radius-value" for="appearance-frame-radius"></output></span></div>
+      <div class="row"><label for="appearance-frame-corners">Corners</label><select id="appearance-frame-corners"><option value="concentric">Follow window curve</option><option value="window">Match window radius</option><option value="custom">Custom radius</option></select></div>
+      <p class="hint" id="appearance-frame-corners-hint">Following the window curve adjusts the radius to keep the padding even around corners.</p>
+      <div class="row" id="appearance-frame-radius-row" hidden><label for="appearance-frame-radius">Corner radius</label><span class="knob"><input type="range" id="appearance-frame-radius" min="0" max="28" step="1"><output id="appearance-frame-radius-value" for="appearance-frame-radius"></output></span></div>
       <div class="row"><label for="appearance-frame-border">Border</label><select id="appearance-frame-border"><option value="none">None</option><option value="subtle">Hairline</option><option value="gradient">Gradient rim</option></select></div>
       <div class="row"><label for="appearance-frame-shadow">Shadow</label><span class="knob"><input type="range" id="appearance-frame-shadow" min="0" max="1" step="0.01"><output id="appearance-frame-shadow-value" for="appearance-frame-shadow"></output></span></div>
-      <div class="row"><p class="hint">Frost below 100% shows the desktop through the window. Reduce Transparency keeps it fully frosted. Private windows keep their purple tint.</p><button id="appearance-reset" type="button">Reset Appearance</button></div>
+      <div class="row"><p class="hint">Turn off Glass for a solid window without desktop blur. With Glass on, lower Frost to show more of the desktop. Reduce Transparency keeps the window solid. Private windows keep their purple tint.</p><button id="appearance-reset" type="button">Reset Appearance</button></div>
     </section>
     <section class="section" aria-labelledby="tabs-heading">
       <h2 id="tabs-heading">Tabs</h2>
