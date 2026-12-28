@@ -99,7 +99,9 @@ and OS dialogs; Downloads still uses its native page.
 Settings includes default-browser selection, phone-passkey status, zoom,
 EasyList, website permissions, the download folder and profile-folder access.
 Default-browser and EasyList controls apply across windows, including private
-windows. Other settings follow the current browsing session. History uses
+windows. Other settings follow the current browsing session. The search field
+at the top shows only the settings that match, by name, description, menu
+choice or website, and marks the words it found. History uses
 Unicode search and Load More pagination; selecting a result preserves its exact
 visit identity. Internal pages do not create browsing-history records.
 

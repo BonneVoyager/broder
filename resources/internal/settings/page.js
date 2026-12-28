@@ -87,7 +87,7 @@ function reconcile(container, entries, rows, create, update) {
 }
 
 function createZoomRow(origin) {
-  const root = node('div', undefined, 'row site');
+  const root = node('div', undefined, 'row site setting');
   const label = node('label', origin, 'origin');
   const select = node('select');
   select.id = `zoom-${++controlID}`;
@@ -104,7 +104,7 @@ function createZoomRow(origin) {
 }
 
 function permissionControl(container, origin, kind) {
-  const row = node('div', undefined, 'row');
+  const row = node('div', undefined, origin === null ? 'row setting' : 'row');
   const label = node('label', permissionNames[kind]);
   const select = node('select');
   select.id = `permission-${++controlID}`;
@@ -125,7 +125,7 @@ function permissionControl(container, origin, kind) {
 
 const defaults = Object.fromEntries(Object.keys(permissionNames).map(kind => [kind, permissionControl(element('default-permissions'), null, kind)]));
 function createPermissionRow(origin) {
-  const root = node('div', undefined, 'site');
+  const root = node('div', undefined, 'site setting');
   const heading = node('div', undefined, 'row');
   const reset = node('button', 'Reset');
   reset.type = 'button';
@@ -286,7 +286,7 @@ function renderSearch(values, status) {
   hint.hidden = !hint.textContent;
 }
 function createAppLinkRow(origin, { scheme }) {
-  const root = node('div', undefined, 'row site');
+  const root = node('div', undefined, 'row site setting');
   const label = node('p');
   const remove = node('button', 'Remove');
   remove.type = 'button';
@@ -294,6 +294,39 @@ function createAppLinkRow(origin, { scheme }) {
   remove.addEventListener('click', () => patch(remove, { 'links.sites': { [origin]: { [scheme]: null } } }));
   root.append(label, remove);
   return { root, label, remove, controls: [remove] };
+}
+
+// Search shows the settings whose text has every word of the query. The
+// headings above a setting count as its text, so a section's name finds all of
+// it. Each `.setting` is shown or left out as one, and a section or `.group`
+// shows while any of its settings do.
+function* shownText(root) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, child =>
+    child.nodeType === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT
+      : child.hidden || child.classList.contains('unmatched') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP);
+  while (walker.nextNode()) yield walker.currentNode;
+}
+function findSettings() {
+  const words = element('search').value.toLowerCase().split(/\s+/).filter(Boolean);
+  const root = element('settings');
+  const text = part => part ? Array.from(shownText(part), child => child.data).join('\n').toLowerCase() : '';
+  for (const setting of root.querySelectorAll('.setting')) {
+    const all = [setting.closest('section').querySelector('h2'), setting.closest('.group')?.firstElementChild, setting].map(text).join('\n');
+    setting.classList.toggle('unmatched', setting.hidden || !words.every(word => all.includes(word)));
+  }
+  for (const group of root.querySelectorAll('.section, .group')) group.classList.toggle('unmatched', !group.querySelector('.setting:not(.unmatched)'));
+  element('search-empty').textContent = root.querySelector('.section:not(.unmatched)') ? '' : 'No settings match your search.';
+  const found = new Highlight();
+  if (words.length) {
+    const pattern = new RegExp(words.map(RegExp.escape).join('|'), 'giu');
+    for (const child of shownText(root)) for (const match of child.data.matchAll(pattern)) {
+      const range = new Range();
+      range.setStart(child, match.index);
+      range.setEnd(child, match.index + match[0].length);
+      found.add(range);
+    }
+  }
+  CSS.highlights.set('found', found);
 }
 
 function render(data) {
@@ -350,6 +383,7 @@ function render(data) {
   disabled(element('profile-reveal'), status.private);
   disabled(element('download-choose'));
   disabled(element('system-privacy'));
+  findSettings();
   globalThis.scrollTo(scrollX, scrollY);
 }
 
@@ -389,6 +423,7 @@ element('sidebar-cut').addEventListener('change', event => patch(event.target, {
 element('search-engine').addEventListener('change', event => patch(event.target, { 'search.engine': event.target.value }));
 element('search-agent').addEventListener('change', event => patch(event.target, { 'search.agent': event.target.value || null }));
 element('adblock-enabled').addEventListener('change', event => patch(event.target, { 'adblock.enabled': event.target.checked }));
+element('search').addEventListener('input', findSettings);
 element('retry').addEventListener('click', () => { element('error').textContent = ''; refresh(); });
 subscribe('settings', refresh);
 refresh();

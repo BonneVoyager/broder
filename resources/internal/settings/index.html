@@ -10,94 +10,132 @@
 <body class="settings-page">
 <main>
   <header><h1>Settings</h1><p id="scope" class="scope">Your browsing preferences.</p></header>
+  <label class="search" for="search">Search settings<input id="search" type="search" placeholder="Name, description or website" autocomplete="off" spellcheck="false" maxlength="256"></label>
   <p id="error" class="error notice" role="alert"></p>
   <p id="status" class="secondary notice" role="status" aria-live="polite" aria-atomic="true">Loading settings…</p>
   <button id="retry" type="button" hidden>Try Again</button>
+  <p id="search-empty" class="secondary notice" role="status"></p>
   <div id="settings" hidden>
     <section class="section" aria-labelledby="browser-heading">
       <h2 id="browser-heading">Default Browser</h2>
-      <div class="row"><p id="default-browser-status"></p><button id="default-browser" type="button">Set as Default Browser</button></div>
-      <p class="hint">Applies across all windows, including private windows.</p>
+      <div class="setting">
+        <div class="row"><p id="default-browser-status"></p><button id="default-browser" type="button">Set as Default Browser</button></div>
+        <p class="hint">Applies across all windows, including private windows.</p>
+      </div>
     </section>
     <section class="section" aria-labelledby="search-heading">
       <h2 id="search-heading">Search</h2>
-      <div class="row"><label for="search-engine">Search engine</label><select id="search-engine"></select></div>
-      <div class="row"><label for="search-agent">Agent</label><select id="search-agent"></select></div>
-      <p id="search-agent-status" class="hint"></p>
-      <p class="hint">Applies across all windows. Private windows always use the search engine.</p>
+      <div class="row setting"><label for="search-engine">Search engine</label><select id="search-engine"></select></div>
+      <div class="setting">
+        <div class="row"><label for="search-agent">Agent</label><select id="search-agent"></select></div>
+        <p id="search-agent-status" class="hint"></p>
+        <p class="hint">Applies across all windows. Private windows always use the search engine.</p>
+      </div>
     </section>
     <section class="section" aria-labelledby="passkeys-heading">
-      <h2 id="passkeys-heading">Passkeys</h2><p id="passkeys-status"></p>
-      <p class="secondary">Keep Bluetooth on and your phone nearby. Your phone stores the passkeys; Broder does not save them or pair with your phone.</p>
+      <h2 id="passkeys-heading">Passkeys</h2>
+      <div class="setting">
+        <p id="passkeys-status"></p>
+        <p class="secondary">Keep Bluetooth on and your phone nearby. Your phone stores the passkeys; Broder does not save them or pair with your phone.</p>
+      </div>
     </section>
     <section class="section" aria-labelledby="zoom-heading">
       <h2 id="zoom-heading">Zoom</h2>
-      <div class="row"><label for="default-zoom">Default zoom</label><select id="default-zoom"></select></div>
-      <p class="hint">Sites get ⌘ + scroll and ⌘+/⌘− first. Unhandled input zooms here; ⌘0 resets both zoom levels.</p>
+      <div class="setting">
+        <div class="row"><label for="default-zoom">Default zoom</label><select id="default-zoom"></select></div>
+        <p class="hint">Sites get ⌘ + scroll and ⌘+/⌘− first. Unhandled input zooms here; ⌘0 resets both zoom levels.</p>
+      </div>
       <div id="site-zoom"></div>
     </section>
     <section class="section" aria-labelledby="appearance-heading">
       <h2 id="appearance-heading">Appearance</h2>
       <p class="secondary">Window glass, color and the frame around pages. Changes apply live.</p>
-      <div id="appearance-presets" class="presets" role="group" aria-label="Appearance presets"></div>
-      <h3 class="subheading">Window</h3>
-      <div class="row"><label for="appearance-glass">Glass</label><select id="appearance-glass"><option value="regular">Regular</option><option value="clear">Clear</option><option value="none">Off</option></select></div>
-      <div class="row"><label for="appearance-frost">Frost</label><span class="knob"><input type="range" id="appearance-frost" min="0" max="1" step="0.01"><output id="appearance-frost-value" for="appearance-frost"></output></span></div>
-      <div class="row"><label><input type="checkbox" id="appearance-tint-enabled">Tint</label><span class="knob"><input type="color" id="appearance-tint" aria-label="Tint color"><label class="inline"><input type="checkbox" id="appearance-gradient-enabled">Gradient to</label><input type="color" id="appearance-tint-secondary" aria-label="Gradient end color"></span></div>
-      <div class="row"><label for="appearance-tint-strength">Tint strength</label><span class="knob"><input type="range" id="appearance-tint-strength" min="0" max="1" step="0.01"><output id="appearance-tint-strength-value" for="appearance-tint-strength"></output></span></div>
-      <div class="row"><label for="appearance-gradient-angle">Gradient angle</label><span class="knob"><input type="range" id="appearance-gradient-angle" min="0" max="360" step="1"><output id="appearance-gradient-angle-value" for="appearance-gradient-angle"></output></span></div>
-      <div class="row"><label for="appearance-grain">Grain</label><span class="knob"><input type="range" id="appearance-grain" min="0" max="1" step="0.01"><output id="appearance-grain-value" for="appearance-grain"></output></span></div>
-      <h3 class="subheading">Page frame</h3>
-      <div class="row"><label for="appearance-frame-padding">Padding</label><span class="knob"><input type="range" id="appearance-frame-padding" min="0" max="20" step="1"><output id="appearance-frame-padding-value" for="appearance-frame-padding"></output></span></div>
-      <div class="row"><label for="appearance-frame-corners">Corners</label><select id="appearance-frame-corners"><option value="concentric">Follow window curve</option><option value="window">Match window radius</option><option value="custom">Custom radius</option></select></div>
-      <p class="hint" id="appearance-frame-corners-hint">Following the window curve adjusts the radius to keep the padding even around corners.</p>
-      <div class="row" id="appearance-frame-radius-row" hidden><label for="appearance-frame-radius">Corner radius</label><span class="knob"><input type="range" id="appearance-frame-radius" min="0" max="28" step="1"><output id="appearance-frame-radius-value" for="appearance-frame-radius"></output></span></div>
-      <div class="row"><label for="appearance-frame-border">Border</label><select id="appearance-frame-border"><option value="none">None</option><option value="subtle">Hairline</option><option value="gradient">Gradient rim</option></select></div>
-      <div class="row"><label for="appearance-frame-shadow">Shadow</label><span class="knob"><input type="range" id="appearance-frame-shadow" min="0" max="1" step="0.01"><output id="appearance-frame-shadow-value" for="appearance-frame-shadow"></output></span></div>
-      <div class="row"><p class="hint">Turn off Glass for a solid window without desktop blur. With Glass on, lower Frost to show more of the desktop. Reduce Transparency keeps the window solid. Private windows keep their purple tint.</p><button id="appearance-reset" type="button">Reset Appearance</button></div>
+      <div id="appearance-presets" class="presets setting" role="group" aria-label="Appearance presets"></div>
+      <div class="group">
+        <h3 class="subheading">Window</h3>
+        <div class="row setting"><label for="appearance-glass">Glass</label><select id="appearance-glass"><option value="regular">Regular</option><option value="clear">Clear</option><option value="none">Off</option></select></div>
+        <div class="row setting"><label for="appearance-frost">Frost</label><span class="knob"><input type="range" id="appearance-frost" min="0" max="1" step="0.01"><output id="appearance-frost-value" for="appearance-frost"></output></span></div>
+        <div class="row setting"><label><input type="checkbox" id="appearance-tint-enabled">Tint</label><span class="knob"><input type="color" id="appearance-tint" aria-label="Tint color"><label class="inline"><input type="checkbox" id="appearance-gradient-enabled">Gradient to</label><input type="color" id="appearance-tint-secondary" aria-label="Gradient end color"></span></div>
+        <div class="row setting"><label for="appearance-tint-strength">Tint strength</label><span class="knob"><input type="range" id="appearance-tint-strength" min="0" max="1" step="0.01"><output id="appearance-tint-strength-value" for="appearance-tint-strength"></output></span></div>
+        <div class="row setting"><label for="appearance-gradient-angle">Gradient angle</label><span class="knob"><input type="range" id="appearance-gradient-angle" min="0" max="360" step="1"><output id="appearance-gradient-angle-value" for="appearance-gradient-angle"></output></span></div>
+        <div class="row setting"><label for="appearance-grain">Grain</label><span class="knob"><input type="range" id="appearance-grain" min="0" max="1" step="0.01"><output id="appearance-grain-value" for="appearance-grain"></output></span></div>
+      </div>
+      <div class="group">
+        <h3 class="subheading">Page frame</h3>
+        <div class="row setting"><label for="appearance-frame-padding">Padding</label><span class="knob"><input type="range" id="appearance-frame-padding" min="0" max="20" step="1"><output id="appearance-frame-padding-value" for="appearance-frame-padding"></output></span></div>
+        <div class="setting">
+          <div class="row"><label for="appearance-frame-corners">Corners</label><select id="appearance-frame-corners"><option value="concentric">Follow window curve</option><option value="window">Match window radius</option><option value="custom">Custom radius</option></select></div>
+          <p class="hint" id="appearance-frame-corners-hint">Following the window curve adjusts the radius to keep the padding even around corners.</p>
+        </div>
+        <div class="row setting" id="appearance-frame-radius-row" hidden><label for="appearance-frame-radius">Corner radius</label><span class="knob"><input type="range" id="appearance-frame-radius" min="0" max="28" step="1"><output id="appearance-frame-radius-value" for="appearance-frame-radius"></output></span></div>
+        <div class="row setting"><label for="appearance-frame-border">Border</label><select id="appearance-frame-border"><option value="none">None</option><option value="subtle">Hairline</option><option value="gradient">Gradient rim</option></select></div>
+        <div class="row setting"><label for="appearance-frame-shadow">Shadow</label><span class="knob"><input type="range" id="appearance-frame-shadow" min="0" max="1" step="0.01"><output id="appearance-frame-shadow-value" for="appearance-frame-shadow"></output></span></div>
+      </div>
+      <div class="row setting"><p class="hint">Turn off Glass for a solid window without desktop blur. With Glass on, lower Frost to show more of the desktop. Reduce Transparency keeps the window solid. Private windows keep their purple tint.</p><button id="appearance-reset" type="button">Reset Appearance</button></div>
     </section>
     <section class="section" aria-labelledby="tabs-heading">
       <h2 id="tabs-heading">Tabs</h2>
-      <div class="row"><label><input type="checkbox" id="vertical-tabs">Vertical tabs</label></div>
-      <p class="hint">Show tabs in a sidebar on the left instead of a strip along the top.</p>
-      <div class="row"><label><input type="checkbox" id="trails">Trails</label></div>
-      <p class="hint">Indent a tab under the tab it was opened from, so you can fold away everything one tab led to. Trails show in the sidebar, so turning them on also turns on vertical tabs.</p>
-      <p class="hint">Also in the menu when you right-click the tabs.</p>
-      <div class="row"><label><input type="checkbox" id="sidebar-cut">Cut unused sidebar space</label></div>
-      <p class="hint">With vertical tabs, end the sidebar below the last tab, so whatever is behind the window shows through the rest of it. Applies to all windows, including private windows.</p>
+      <div class="setting">
+        <div class="row"><label><input type="checkbox" id="vertical-tabs">Vertical tabs</label></div>
+        <p class="hint">Show tabs in a sidebar on the left instead of a strip along the top.</p>
+      </div>
+      <div class="setting">
+        <div class="row"><label><input type="checkbox" id="trails">Trails</label></div>
+        <p class="hint">Indent a tab under the tab it was opened from, so you can fold away everything one tab led to. Trails show in the sidebar, so turning them on also turns on vertical tabs.</p>
+        <p class="hint">Also in the menu when you right-click the tabs.</p>
+      </div>
+      <div class="setting">
+        <div class="row"><label><input type="checkbox" id="sidebar-cut">Cut unused sidebar space</label></div>
+        <p class="hint">With vertical tabs, end the sidebar below the last tab, so whatever is behind the window shows through the rest of it. Applies to all windows, including private windows.</p>
+      </div>
     </section>
     <section class="section" aria-labelledby="display-heading">
       <h2 id="display-heading">Display</h2>
-      <div class="row"><label><input type="checkbox" id="high-refresh-rate">Render pages at up to 120 fps</label></div>
-      <p class="hint">Smoother scrolling and animation on ProMotion displays, at some cost to battery life. Otherwise pages render at 60 fps.</p>
-      <p class="hint">Applies to tabs opened after the change, across all windows, including private windows.</p>
+      <div class="setting">
+        <div class="row"><label><input type="checkbox" id="high-refresh-rate">Render pages at up to 120 fps</label></div>
+        <p class="hint">Smoother scrolling and animation on ProMotion displays, at some cost to battery life. Otherwise pages render at 60 fps.</p>
+        <p class="hint">Applies to tabs opened after the change, across all windows, including private windows.</p>
+      </div>
     </section>
     <section class="section" aria-labelledby="links-heading">
       <h2 id="links-heading">Links to Apps</h2>
-      <p class="secondary">Websites ask before opening links in other apps, such as magnet links in a torrent app.</p>
-      <p id="app-links-empty" class="hint">No websites can open apps without asking.</p><div id="app-links"></div>
+      <div class="setting">
+        <p class="secondary">Websites ask before opening links in other apps, such as magnet links in a torrent app.</p>
+        <p id="app-links-empty" class="hint">No websites can open apps without asking.</p>
+      </div>
+      <div id="app-links"></div>
     </section>
     <section class="section" aria-labelledby="adblock-heading">
       <h2 id="adblock-heading">Ad Blocking</h2>
-      <div class="row"><label><input type="checkbox" id="adblock-enabled">Enable EasyList</label><button id="adblock-update" type="button">Install EasyList</button></div>
-      <p id="adblock-status" role="status"></p><p id="adblock-summary" class="secondary"></p>
-      <p class="hint">Install and update manually here. Changes apply when pages are reloaded.</p>
-      <p class="hint">Applies across all windows, including private windows.</p>
+      <div class="setting">
+        <div class="row"><label><input type="checkbox" id="adblock-enabled">Enable EasyList</label><button id="adblock-update" type="button">Install EasyList</button></div>
+        <p id="adblock-status" role="status"></p><p id="adblock-summary" class="secondary"></p>
+        <p class="hint">Install and update manually here. Changes apply when pages are reloaded.</p>
+        <p class="hint">Applies across all windows, including private windows.</p>
+      </div>
     </section>
     <section class="section" aria-labelledby="permissions-heading">
       <h2 id="permissions-heading">Website Permissions</h2>
-      <p class="secondary">Default permissions for websites</p><div id="default-permissions"></div>
-      <p class="hint">macOS may also ask for access. Manage system permissions in Privacy &amp; Security.</p>
-      <button id="system-privacy" type="button">Open Privacy &amp; Security</button><div id="site-permissions"></div>
+      <div class="group"><p class="secondary">Default permissions for websites</p><div id="default-permissions"></div></div>
+      <div class="setting">
+        <p class="hint">macOS may also ask for access. Manage system permissions in Privacy &amp; Security.</p>
+        <button id="system-privacy" type="button">Open Privacy &amp; Security</button>
+      </div>
+      <div id="site-permissions"></div>
     </section>
     <section class="section" aria-labelledby="downloads-heading">
       <h2 id="downloads-heading">Downloads</h2>
-      <div class="row"><span>Save files to</span><button id="download-choose" type="button">Choose Folder…</button></div>
-      <p id="download-directory" class="secondary"></p>
+      <div class="setting">
+        <div class="row"><span>Save files to</span><button id="download-choose" type="button">Choose Folder…</button></div>
+        <p id="download-directory" class="secondary"></p>
+      </div>
     </section>
     <section class="section" aria-labelledby="data-heading">
-      <h2 id="data-heading">Browser Data</h2><p id="data-status" class="secondary"></p>
-      <button id="profile-reveal" type="button">Show Profile Folder</button>
+      <h2 id="data-heading">Browser Data</h2>
+      <div class="setting">
+        <p id="data-status" class="secondary"></p>
+        <button id="profile-reveal" type="button">Show Profile Folder</button>
+      </div>
     </section>
   </div>
 </main>

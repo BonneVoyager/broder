@@ -55,6 +55,8 @@ input[type='color']:disabled, input[type='range']:disabled { opacity: .45; curso
 /* Status changes must not insert/remove space above a scrolled Settings form. */
 .settings-page #status { display: block; min-height: 1.5em; }
 .settings-page { overflow-anchor: none; }
+.settings-page .unmatched { display: none; }
+::highlight(found) { background-color: #ffd84d; color: #1d1d1f; }
 [hidden] { display: none !important; }
 #download-directory { overflow-wrap: anywhere; }
 .search { display: block; margin: 22px 0 14px; }

@@ -447,6 +447,67 @@ test('native patch validation errors restore the saved control value and keep th
   assert.equal(env.get('error').textContent, 'Zoom must be between 50% and 300%.');
 });
 
+test('settings search shows the settings that match under their headings and marks the words found', async () => {
+  const data = settingsFixture();
+  const env = await environment('settings', message => reply(message, data));
+  const search = async query => { env.get('search').value = query; env.get('search').dispatchEvent(new Event('input')); await tick(); };
+  const shown = element => element.getClientRects().length > 0;
+  const settings = () => list(env.document.querySelectorAll('#settings .setting')).filter(shown);
+  const headings = () => list(env.document.querySelectorAll('#settings h2, #settings .subheading')).filter(shown).map(heading => heading.textContent);
+  const marked = () => list(env.context.CSS.highlights.get('found')).map(String);
+  const everything = settings().length;
+  assert.equal(headings().length, 14);
+  assert.equal(shown(env.get('appearance-frame-radius-row')), false, 'only custom corners have a radius');
+
+  await search('grain');
+  assert.deepEqual(headings(), ['Appearance', 'Window']);
+  assert.deepEqual(settings(), [env.get('appearance-grain').closest('.setting')]);
+  assert.deepEqual(marked(), ['Grain']);
+  assert.equal(env.get('search-empty').textContent, '');
+
+  // A section's or group's name finds everything in it, and narrows with more words.
+  await search('APPEARANCE');
+  assert.deepEqual(headings(), ['Appearance', 'Window', 'Page frame']);
+  assert.equal(settings().length, 12);
+  assert.equal(marked()[0], 'Appearance');
+  await search('page frame');
+  assert.deepEqual(headings(), ['Appearance', 'Page frame']);
+  assert.deepEqual(settings().map(setting => setting.querySelector('label').textContent), ['Padding', 'Corners', 'Border', 'Shadow']);
+  await search('  appearance   border ');
+  assert.deepEqual(settings(), [env.get('appearance-frame-border').closest('.setting')]);
+  await search('default zoom');
+  assert.deepEqual(headings(), ['Zoom']);
+  assert.deepEqual(settings(), [env.get('default-zoom').closest('.setting')]);
+  assert.deepEqual(marked(), ['Zoom', 'Default', 'zoom', 'zoom', 'zoom']);
+
+  // A choice in a menu finds its setting, and a website everything kept for it.
+  await search('kagi');
+  assert.deepEqual(settings(), [env.get('search-engine').closest('.setting')]);
+  await search('example.com');
+  assert.deepEqual(headings(), ['Zoom', 'Links to Apps', 'Website Permissions']);
+  assert.deepEqual(settings(), [env.get('site-zoom').children[0], ...env.get('app-links').children, env.get('site-permissions').children[0]]);
+  assert.equal(shown(env.get('default-permissions')), false);
+
+  // The search still holds when the settings change under it.
+  await search('corner radius');
+  assert.deepEqual(settings(), [env.get('appearance-frame-corners').closest('.setting')]);
+  data.values['appearance.frameCorners'] = 'custom';
+  env.context.__broderChanged({ kind: 'settings' }); await tick();
+  assert.deepEqual(settings(), [env.get('appearance-frame-corners').closest('.setting'), env.get('appearance-frame-radius-row')]);
+  assert.deepEqual(marked().filter(word => word !== 'radius'), ['Corner', 'Corner']);
+
+  // The query is plain text, whatever it holds.
+  for (const query of ['.*', '(?:)', '[a-z', '\\']) {
+    await search(query);
+    assert.deepEqual(headings(), [], query);
+    assert.equal(env.get('search-empty').textContent, 'No settings match your search.');
+    assert.deepEqual(marked(), []);
+  }
+  await search(' ');
+  assert.equal(settings().length, everything + 1);
+  assert.equal(env.get('search-empty').textContent, '');
+  assert.deepEqual(marked(), []);
+});
 test('extensions require explicit permission-review consent and open the store without accepting source input', async () => {
   const data = extensionsFixture();
   data.pending = { ...extensionFixture(), token: 'review-token' };
