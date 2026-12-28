@@ -56,14 +56,15 @@ The shared client exports `settings.get()` and `settings.patch({...})`.
     "defaultBrowser": {"isDefault": false, "pending": false, "error": ""},
     "passkeysAvailable": true,
     "adblock": {"installed": false, "updating": false, "status": "", "summary": ""},
-    "engines": [{"id": "duckduckgo", "name": "DuckDuckGo"}, {"id": "brave", "name": "Brave Search"}, {"id": "kagi", "name": "Kagi"}, {"id": "ecosia", "name": "Ecosia"}, {"id": "google", "name": "Google"}],
-    "agents": [{"id": "codex", "name": "Codex", "available": true}]
+    "engines": [{"id": "duckduckgo", "name": "DuckDuckGo"}, {"id": "brave", "name": "Brave Search"}, {"id": "kagi", "name": "Kagi"}, {"id": "ecosia", "name": "Ecosia"}, {"id": "google", "name": "Google"}, {"id": "duckai", "name": "Duck.ai"}],
+    "agents": [{"id": "codex", "name": "Codex", "available": true}, {"id": "duckai", "name": "Duck.ai", "available": true}]
   }
 }
 ```
 
-`status.agents` lists every agent Broder can launch; `available` is true when
-its executable is installed on this Mac.
+`status.agents` lists every agent Broder can ask; `available` is true when
+a launched agent's executable is installed on this Mac, and always for a chat
+website such as Duck.ai.
 
 `settings.patch` is the only settings-write method. Its params are the patch
 object itself; omitted keys remain unchanged. For example:
@@ -86,7 +87,7 @@ await settings.patch({
 | `adblock.enabled` | Boolean; `null` resets to false; enabling requires an installed filter |
 | `display.highRefreshRate` | Boolean; `null` resets to false; true lets pages render at the display's full refresh rate (e.g. 120 fps) instead of ~60 fps, for web views created afterwards |
 | `search.engine` | An id from `status.engines`. Return uses this engine. `null` restores `"duckduckgo"`. |
-| `search.agent` | An id from `status.agents`, or `null` to disable agent results. The palette offers the selected agent after the engine in regular windows when it is installed. |
+| `search.agent` | An id from `status.agents`, or `null` to disable agent results. The palette offers the selected agent after the engine in regular windows when it is installed. A chat website such as `duckai` is always available and is offered in private windows too. |
 | `appearance.glass` | `"regular"`, `"clear"` or `"none"` (solid). `null` resets to `"regular"`. Frost applies only with glass enabled. Reduce Transparency forces a solid window. |
 | `appearance.frost`, `appearance.tintStrength`, `appearance.grain`, `appearance.frameShadow` | Number from 0 through 1, stored to two decimals; `null` resets (frost 1, tint strength 0.4, grain 0, shadow 0) |
 | `appearance.tint`, `appearance.tintSecondary` | `"#rrggbb"` color (stored lowercase) or `null` for no tint / a solid tint without gradient |

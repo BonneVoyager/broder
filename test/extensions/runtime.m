@@ -458,9 +458,9 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Sync(manager,Snapshot(window,web,page,@"tab",YES));
     BREToolbar *toolbar=CFBridgingRelease(broder_extensions_toolbar(handle,(__bridge void *)window));
     [window.contentView addSubview:toolbar];
-    Check([toolbar desiredWidth]==36 && !toolbar.canInstall,@"empty toolbar keeps one management action");
+    Check([toolbar desiredWidth]==0 && !toolbar.canInstall && toolbar.glass.hidden && toolbar.more.hidden,@"a toolbar with no actions and nothing to install shows nothing");
     NSGlassEffectView *glass=toolbar.glass;
-    Check(glass && glass.cornerRadius==15 && glass.effectIsInteractive && NSEqualSizes(glass.frame.size,NSMakeSize(30,30)) && NSMinY(glass.frame)==5 && !toolbar.more.bordered,@"shared glass matches the tab's 30-point height and five-point top inset");
+    Check(glass && glass.cornerRadius==15 && glass.effectIsInteractive && NSHeight(glass.frame)==30 && NSMinY(glass.frame)==5 && !toolbar.more.bordered,@"shared glass matches the tab's 30-point height and five-point top inset");
     FixtureWeb *storeWeb=[[FixtureWeb alloc] initWithFrame:web.frame configuration:configuration];
     NSString *storeURL=@"https://chromewebstore.google.com/detail/fixture/abcdefghijklmnopabcdefghijklmnop";
     storeWeb.fixtureURL=[NSURL URLWithString:storeURL]; Sync(manager,Snapshot(window,storeWeb,storeURL,@"tab",YES));
@@ -474,7 +474,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     storeWeb.fixtureURL=[NSURL URLWithString:mymindURL]; Sync(manager,Snapshot(window,storeWeb,mymindURL,@"tab",YES)); [toolbar refresh];
     Check(toolbar.canInstall && !toolbar.add.hidden && toolbar.add.enabled && [toolbar desiredWidth]==160,@"search to Unicode mymind listing reveals enabled native Add to Broder and reserves toolbar width");
     storeWeb.fixtureURL=[NSURL URLWithString:searchURL]; Sync(manager,Snapshot(window,storeWeb,searchURL,@"tab",YES)); [toolbar refresh];
-    Check(!toolbar.canInstall && toolbar.add.hidden && [toolbar desiredWidth]==36,@"returning from listing to CWS search hides the install action");
+    Check(!toolbar.canInstall && toolbar.add.hidden && toolbar.more.hidden && glass.hidden && [toolbar desiredWidth]==0,@"returning from listing to CWS search hides the install action and the empty toolbar");
     storeWeb.fixtureURL=[NSURL URLWithString:@"https://chromewebstore.google.com.evil.test/detail/fixture/abcdefghijklmnopabcdefghijklmnop"];
     Check(!toolbar.canInstall,@"lookalike store origin cannot expose install control");
     storeWeb.fixtureURL=[NSURL URLWithString:@"https://chromewebstore.google.com/detail/fixture/abcdefghijklmnopabcdefghijklmnop#bad"];

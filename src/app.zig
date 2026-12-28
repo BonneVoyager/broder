@@ -131,6 +131,27 @@ fn channels(color: chrome_look.Color) [3]f64 {
 pub fn loadLook() void {
     look = if (database) |db| chrome_look.load(db) else .{};
     content_inset = look.frame_padding;
+    const saved = if (database) |db| std.fmt.parseFloat(f64, o.text(db.setting("tabs.sidebarWidth") catch null)) catch tab_strip.sidebar_width else tab_strip.sidebar_width;
+    sidebar_width = std.math.clamp(saved, sidebar_min, sidebar_max);
+}
+/// Width of the vertical tab sidebar, application-wide like the window
+/// appearance. Dragging the sidebar's edge sets it.
+pub var sidebar_width: f64 = tab_strip.sidebar_width;
+pub const sidebar_min: f64 = 140;
+pub const sidebar_max: f64 = 600;
+extern "c" fn broder_sidebar_resizer(Id) Id;
+/// The sidebar's edge was dragged to `x` in the window's root view, or
+/// double-clicked (`x` is NaN) to restore the default width. Every window
+/// follows; the width is saved once the drag ends.
+export fn broder_sidebar_resize(native: Id, x: f64, finished: bool) void {
+    const w = forNative(native) orelse return;
+    const wanted = if (std.math.isNan(x)) tab_strip.sidebar_width else x - content_inset;
+    sidebar_width = std.math.clamp(wanted, sidebar_min, sidebar_max);
+    for (windows.items) |window| if (!window.closed and window.vertical_tabs and (window == w or finished)) window.layout();
+    if (!finished) return;
+    var buffer: [16]u8 = undefined;
+    const db = database orelse return;
+    db.setSetting("tabs.sidebarWidth", std.fmt.bufPrint(&buffer, "{d:.0}", .{sidebar_width}) catch return) catch |e| report(e);
 }
 pub fn appearanceChanged() void {
     loadLook();
@@ -352,6 +373,10 @@ pub const Window = struct {
     trail_tree: tab_trails.Trails = .{},
     /// The pointer over the tab strip, in the tabs' coordinates; none outside it.
     strip_pointer: ?o.Point = null,
+    /// Dragged to resize the vertical tab sidebar; owned by the root view.
+    sidebar_resizer: Id = null,
+    /// The tab a middle button was pressed on, until its release.
+    middle_tab: Id = null,
     /// The tab being dragged with its trail, which is folded into it meanwhile.
     drag_trail: Id = null,
     tab_drag_active: bool = false,
@@ -908,8 +933,40 @@ pub const Window = struct {
         send(trails, "setRepresentedObject:", void, .{self.store.window});
         send(trails, "setState:", void, .{@as(isize, if (self.trails) 1 else 0)});
     }
+    /// The tab whose cell is under `location`, in window coordinates.
+    fn tabAt(self: *Window, location: o.Point) ?*Tab {
+        for (self.tabs.items) |tab| if (tab.cell) |*cell| {
+            // The visible rect leaves out what the strip clips or a fold hides.
+            const root = ui.native.id(cell.root);
+            if (tab_drag.contains(send(root, "convertPoint:fromView:", o.Point, .{ location, @as(Id, null) }), send(root, "visibleRect", o.Rect, .{}))) return tab;
+        };
+        return null;
+    }
+    /// A middle click on a tab closes it, wherever in its cell it lands. The
+    /// press and the release must name the same tab; anything else, such as a
+    /// middle click in the page, is left to its view.
+    pub fn middleMouse(self: *Window, down: bool, location: o.Point) bool {
+        const pressed = self.middle_tab;
+        defer o.release(pressed);
+        self.middle_tab = null;
+        if (self.overlay != null or self.file_panel != null) return false;
+        const tab = self.tabAt(location) orelse return pressed != null;
+        if (down) {
+            self.middle_tab = o.retain(tab.id);
+            return true;
+        }
+        if (!eq(pressed, tab.id)) return pressed != null;
+        self.store.close(tab.id) catch |e| report(e);
+        self.sync() catch |e| report(e);
+        return true;
+    }
+    /// The sidebar keeps its chosen width while the page beside it has room.
+    pub fn sidebarWidth(self: *Window) f64 {
+        const available = native_ui.bounds(self.root).size.width - content_inset * 2 - 240;
+        return @max(sidebar_min, @min(sidebar_width, available));
+    }
     pub fn verticalHeaderMenu(self: *Window, point: o.Point) Id {
-        if (self.popup or !self.vertical_tabs or self.overlay != null or self.file_panel != null or !tab_drag.contains(point, o.rect(0, 0, content_inset + tab_strip.sidebar_width, content_top))) return null;
+        if (self.popup or !self.vertical_tabs or self.overlay != null or self.file_panel != null or !tab_drag.contains(point, o.rect(0, 0, content_inset + self.sidebarWidth(), content_top))) return null;
         const tab = self.selected() orelse return null;
         return if (tab.cell) |cell| send(ui.native.id(cell.button), "menu", Id, .{}) else null;
     }
@@ -978,6 +1035,7 @@ pub const Window = struct {
         const bounds = native_ui.bounds(self.root);
         const size = bounds.size;
         const vertical = self.vertical_tabs and !self.popup;
+        const tabs_width = self.sidebarWidth();
         // The padding exposes all four edges, even when a page is opaque.
         // A bar-sized glass view ends in a visible seam across that padding.
         for ([_]Id{ self.backdrop, self.window_glass }) |view| {
@@ -999,7 +1057,7 @@ pub const Window = struct {
             strip_right = label_x - margin;
         }
         if (!self.popup and self.extension_toolbar != null and extension_manager != null) {
-            const available = if (vertical) content_inset + tab_strip.sidebar_width - 82 else strip_right - 200;
+            const available = if (vertical) content_inset + tabs_width - 82 else strip_right - 200;
             const width = @min(@max(0, available), broder_extensions_toolbar_width(extension_manager, self.native));
             native_ui.frame(self.extension_toolbar, o.rect(if (vertical) 82 else strip_right - width, 0, width, 40));
             if (!vertical) strip_right -= width;
@@ -1010,15 +1068,18 @@ pub const Window = struct {
             header.layout(frame.size.width);
         }
         native_ui.frame(self.strip, if (vertical)
-            o.rect(content_inset, content_top, tab_strip.sidebar_width, @max(0, size.height - content_top - content_inset))
+            o.rect(content_inset, content_top, tabs_width, @max(0, size.height - content_top - content_inset))
         else
             o.rect(82, 0, @max(0, strip_right - 82), 40));
         native_ui.frame(self.strip_scroll, native_ui.bounds(self.strip));
+        // The grip covers the gap between the sidebar and the page, and a little of each.
+        send(self.sidebar_resizer, "setHidden:", void, .{!vertical});
+        native_ui.frame(self.sidebar_resizer, o.rect(content_inset + tabs_width - 3, content_top, content_inset + 6, @max(0, size.height - content_top - content_inset)));
         self.layoutTabs();
         var page_frame = contentFrame(size);
         if (vertical) {
-            page_frame.origin.x += tab_strip.sidebar_width + content_inset;
-            page_frame.size.width = @max(0, page_frame.size.width - tab_strip.sidebar_width - content_inset);
+            page_frame.origin.x += tabs_width + content_inset;
+            page_frame.size.width = @max(0, page_frame.size.width - tabs_width - content_inset);
             page_frame.origin.y = content_inset;
             page_frame.size.height = @max(0, size.height - content_inset * 2);
         }
@@ -1374,11 +1435,13 @@ pub const Window = struct {
     }
     fn searchSuggestions(self: *Window, index: usize, text: []const u8, url: Id, engine: omnibox.Engine) !void {
         try self.webSuggestion(index, text, url, engine.target().name);
-        const harness = self.searchAgent() orelse return;
+        const provider = self.searchAgent() orelse return;
+        // Asking the engine's own chat would repeat the row above.
+        if (provider.site()) |site| if (std.mem.eql(u8, site.endpoint, engine.target().endpoint)) return;
         // The second search choice carries the question until the user activates it.
         const title = try std.fmt.allocPrint(alloc, "Ask “{s}”", .{text});
         defer alloc.free(title);
-        try self.results.insert(alloc, index + 1, .{ .title = o.retain(str(title)), .subtitle = o.retain(str(harness.title())), .symbol = o.retain(str("sparkles")), .action = o.retain(str("ask")), .address = o.retain(str(text)), .tab = null, .window = null });
+        try self.results.insert(alloc, index + 1, .{ .title = o.retain(str(title)), .subtitle = o.retain(str(provider.title())), .symbol = o.retain(str("sparkles")), .action = o.retain(str("ask")), .address = o.retain(str(text)), .tab = null, .window = null });
     }
     pub fn webSuggestion(self: *Window, index: usize, text: []const u8, url: Id, service: ?[]const u8) !void {
         const search_ = service != null;
@@ -1386,24 +1449,27 @@ pub const Window = struct {
         defer alloc.free(title);
         try self.results.insert(alloc, index, .{ .title = o.retain(str(title)), .subtitle = o.retain(str(service orelse a.absolute(url))), .symbol = o.retain(str(if (search_) "magnifyingglass" else "arrow.right")), .action = o.retain(str("navigate")), .address = o.retain(str(a.absolute(url))), .tab = null, .window = null });
     }
-    /// Regular windows may offer an agent below the web search. A chat uses
-    /// the user's account, so private windows omit the agent.
-    fn searchAgent(self: *Window) ?agent.Harness {
-        if (self.mode != .regular) return null;
-        const harness = settings_service.searchAgent(database orelse return null) orelse return null;
-        return if (agent.ready(harness)) harness else null;
+    /// Windows may offer an agent below the web search. A harness chat uses
+    /// the user's account, so private windows offer only chat websites.
+    fn searchAgent(self: *Window) ?agent.Provider {
+        const provider = settings_service.searchAgent(database orelse return null) orelse return null;
+        const harness = provider.harness() orelse return provider;
+        return if (self.mode == .regular and agent.ready(harness)) provider else null;
     }
     /// Opens a chat for the question. If the agent went away since the row was
     /// offered, the question is searched instead.
-    fn askAgent(self: *Window, question: []const u8) Id {
-        if (self.searchAgent()) |harness| if (agent.ask(harness, question)) |chat| return chat;
+    pub fn askAgent(self: *Window, question: []const u8) Id {
+        if (self.searchAgent()) |provider| {
+            if (provider.site()) |site| return site.url(str(question));
+            if (agent.ask(provider.harness().?, question)) |chat| return chat;
+        }
         return searchEngine().target().url(str(question));
     }
     fn computeFooterState(self: *Window, previous: ?palette.FooterState) palette.FooterState {
         var state = palette.FooterState{};
         if (self.selection < self.results.items.len) {
             const result = self.results.items[self.selection];
-            if (eqText(result.action, "ask")) if (self.searchAgent()) |harness| agent.warm(harness);
+            if (eqText(result.action, "ask")) if (self.searchAgent()) |provider| if (provider.harness()) |harness| agent.warm(harness);
             state = .{
                 .enabled = true,
                 .has_address = result.address != null,
@@ -1929,7 +1995,8 @@ pub fn searchEngine() omnibox.Engine {
 /// The agent's own process comes and goes with use.
 pub fn startAgent() void {
     const db = database orelse return;
-    if (settings_service.searchAgent(db) != null) agent.start(db, profileDirectory());
+    const provider = settings_service.searchAgent(db) orelse return;
+    if (provider.harness() != null) agent.start(db, profileDirectory());
 }
 pub fn eq(x: Id, y: Id) bool {
     return x == y or (x != null and y != null and send(x, "isEqual:", bool, .{y}));
@@ -2157,6 +2224,7 @@ pub fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: W
     // Both empty space and the New Tab button inherit the bar's menu.
     for ([_]Id{ strip, doc, tabs, strip_scroll }) |view| send(view, "setMenu:", void, .{strip_menu});
     o.release(strip_menu);
+    w.sidebar_resizer = broder_sidebar_resizer(root);
     if (is_private) {
         w.private_badge = ui.native.id(ui.label(v(root), .{ .text = "Private", .font_size = 12, .alignment = .center }));
     } else if (extension_manager != null) {
@@ -2401,6 +2469,9 @@ fn windowEvent(self: Id, _: o.Sel, event: Id) callconv(.c) void {
     }
     if (kind == 25 or kind == 26 or kind == 27) {
         const button = send(event, "buttonNumber", isize, .{});
+        if (button == 2 and kind != 27) {
+            if (forNative(self)) |w| if (w.middleMouse(kind == 25, send(event, "locationInWindow", o.Point, .{}))) return;
+        }
         if (button == 3 or button == 4) {
             if (kind == 26) {
                 if (forNative(self)) |w| perform(w, if (button == 3) .back else .forward) catch |e| report(e);

@@ -16,8 +16,8 @@ pub const Kind = policies.Kind;
 const max_entries = 1024;
 const max_text = 4096;
 
-/// One launchable agent and whether its executable is installed.
-pub const AgentStatus = struct { harness: agent.Harness, available: bool };
+/// One agent and whether it can answer: a harness needs its executable installed.
+pub const AgentStatus = struct { provider: agent.Provider, available: bool };
 pub const Status = struct {
     private: bool,
     is_default: bool,
@@ -31,7 +31,7 @@ pub const Status = struct {
     vertical_tabs: bool = false,
     trails: bool = false,
     search_engine: Engine = .duckduckgo,
-    search_agent: ?agent.Harness = null,
+    search_agent: ?agent.Provider = null,
     agents: []const AgentStatus = &.{},
     look: appearance.Look = .{},
     adblock_updating: bool,
@@ -88,7 +88,7 @@ pub fn snapshot(db: sql.Database, status: Status) !Id {
     j.set(values, "tabs.vertical", j.boolean(status.vertical_tabs));
     j.set(values, "tabs.trails", j.boolean(status.trails));
     j.set(values, "search.engine", o.string(@tagName(status.search_engine)));
-    j.set(values, "search.agent", if (status.search_agent) |harness| o.string(@tagName(harness)) else j.nullValue());
+    j.set(values, "search.agent", if (status.search_agent) |provider| o.string(@tagName(provider)) else j.nullValue());
     appearance.snapshot(values, status.look);
     const expanded = o.send(status.download_directory orelse o.string("~/Downloads"), "stringByExpandingTildeInPath", Id, .{});
     var resolved: [max_text + 1]u8 = undefined;
@@ -120,8 +120,8 @@ pub fn snapshot(db: sql.Database, status: Status) !Id {
     const agents = j.array();
     for (status.agents) |entry| {
         const item = j.object();
-        j.set(item, "id", o.string(@tagName(entry.harness)));
-        j.set(item, "name", o.string(entry.harness.title()));
+        j.set(item, "id", o.string(@tagName(entry.provider)));
+        j.set(item, "name", o.string(entry.provider.title()));
         j.set(item, "available", j.boolean(entry.available));
         j.add(agents, item);
     }
@@ -133,8 +133,8 @@ pub fn searchEngine(db: sql.Database) Engine {
     return std.meta.stringToEnum(Engine, o.text(db.setting("search.engine") catch return .duckduckgo)) orelse .duckduckgo;
 }
 
-pub fn searchAgent(db: sql.Database) ?agent.Harness {
-    return std.meta.stringToEnum(agent.Harness, o.text(db.setting("search.agent") catch return null));
+pub fn searchAgent(db: sql.Database) ?agent.Provider {
+    return std.meta.stringToEnum(agent.Provider, o.text(db.setting("search.agent") catch return null));
 }
 
 pub fn Update(comptime T: type) type {
@@ -160,7 +160,7 @@ pub const Mutation = union(enum) {
     /// Trails show only in vertical tabs, so turning them on turns those on.
     trails: Update(bool),
     search_engine: ?Engine,
-    search_agent: ?agent.Harness,
+    search_agent: ?agent.Provider,
     /// Application-wide window chrome; null resets to the default.
     appearance: struct { key: appearance.Key, value: ?appearance.Text },
     /// Absolute resolved directory; persisted as a file URL by apply.
@@ -385,7 +385,7 @@ pub fn parsePatch(allocator: std.mem.Allocator, params: Id) !Patch {
         } else if (std.mem.eql(u8, name, "search.engine")) {
             try append(allocator, &list, .{ .search_engine = if (value == j.nullValue()) null else std.meta.stringToEnum(Engine, try j.string(value)) orelse return error.InvalidParameters });
         } else if (std.mem.eql(u8, name, "search.agent")) {
-            try append(allocator, &list, .{ .search_agent = if (value == j.nullValue()) null else std.meta.stringToEnum(agent.Harness, try j.string(value)) orelse return error.InvalidParameters });
+            try append(allocator, &list, .{ .search_agent = if (value == j.nullValue()) null else std.meta.stringToEnum(agent.Provider, try j.string(value)) orelse return error.InvalidParameters });
         } else if (appearance.key(name)) |k| {
             try append(allocator, &list, .{ .appearance = .{ .key = k, .value = try appearance.parse(k, value) } });
         } else if (std.mem.eql(u8, name, "downloads.directory")) {
@@ -553,8 +553,8 @@ pub fn apply(db: sql.Database, global_db: sql.Database, patch: Patch) !Changes {
             try target.setSetting("search.engine", if (engine) |chosen| @tagName(chosen) else null);
             changes.search = true;
         },
-        .search_agent => |harness| {
-            try target.setSetting("search.agent", if (harness) |chosen| @tagName(chosen) else null);
+        .search_agent => |provider| {
+            try target.setSetting("search.agent", if (provider) |chosen| @tagName(chosen) else null);
             changes.search = true;
         },
         .appearance => |value| {
@@ -956,11 +956,11 @@ test "settings mutations choose who answers searches application-wide" {
     try std.testing.expect(searchAgent(regular) == null);
     const chosen = try testApply(private, regular, "{\"search.agent\":\"codex\"}");
     try std.testing.expect(chosen.search and !chosen.zoom and !chosen.display);
-    try std.testing.expectEqual(agent.Harness.codex, searchAgent(regular).?);
+    try std.testing.expectEqual(agent.Provider.codex, searchAgent(regular).?);
     try std.testing.expect(try private.setting("search.agent") == null);
     var status = testStatus();
     status.search_agent = searchAgent(regular);
-    status.agents = &.{.{ .harness = .codex, .available = true }};
+    status.agents = &.{.{ .provider = .codex, .available = true }};
     const snapshot_ = try snapshot(regular, status);
     try std.testing.expectEqualStrings("codex", try j.string(j.get(j.get(snapshot_, "values"), "search.agent")));
     const listed = o.send(j.get(j.get(snapshot_, "status"), "agents"), "firstObject", Id, .{});
@@ -971,10 +971,15 @@ test "settings mutations choose who answers searches application-wide" {
     try std.testing.expectEqual(Engine.duckduckgo, searchEngine(regular));
     _ = try testApply(private, regular, "{\"search.engine\":\"brave\"}");
     try std.testing.expectEqual(Engine.brave, searchEngine(regular));
-    try std.testing.expectEqual(agent.Harness.codex, searchAgent(regular).?);
+    try std.testing.expectEqual(agent.Provider.codex, searchAgent(regular).?);
     try std.testing.expect(try private.setting("search.engine") == null);
     try std.testing.expectError(error.InvalidParameters, testApply(regular, regular, "{\"search.engine\":\"codex\"}"));
     try std.testing.expectError(error.InvalidParameters, testApply(regular, regular, "{\"search.agent\":\"brave\"}"));
+    // A chat website is an agent and an engine under the same id.
+    _ = try testApply(regular, regular, "{\"search.agent\":\"duckai\"}");
+    try std.testing.expectEqual(agent.Provider.duckai, searchAgent(regular).?);
+    try std.testing.expectEqualStrings("Duck.ai", searchAgent(regular).?.title());
+    try std.testing.expect(searchAgent(regular).?.available());
     _ = try testApply(regular, regular, "{\"search.agent\":null}");
     try std.testing.expect(searchAgent(regular) == null);
     try std.testing.expectEqual(Engine.brave, searchEngine(regular));

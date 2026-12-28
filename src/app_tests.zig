@@ -316,6 +316,20 @@ test "AppKit window palette and live WebKit tab identity" {
     try std.testing.expect(!broder_test_click(ui.native.id(closing_cell.root), closing_frame.size.width - 14, 15, ui.native.id(closing_cell.button), 0));
     try std.testing.expect(broder_test_click(ui.native.id(closing_cell.root), closing_frame.size.width - 14, 15, ui.native.id(closing_cell.close), 0));
     try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+    // A middle click closes the tab it was pressed and released on, selected or not.
+    _ = try w.store.add(.web, null, false);
+    try w.sync();
+    const middle_tab = w.tabs.items[w.tabs.items.len - 1];
+    try std.testing.expect(middle_tab != w.selected().?);
+    const middle_root = ui.native.id(middle_tab.cell.?.root);
+    const on_tab = send(middle_root, "convertPoint:toView:", o.Point, .{ o.Point{ .x = 40, .y = 15 }, @as(Id, null) });
+    const on_page = send(w.content, "convertPoint:toView:", o.Point, .{ o.Point{ .x = 200, .y = 200 }, @as(Id, null) });
+    try std.testing.expect(!w.middleMouse(true, on_page) and !w.middleMouse(false, on_page));
+    try std.testing.expect(w.middleMouse(true, on_tab) and w.middleMouse(false, on_page));
+    try std.testing.expect(!w.middleMouse(false, on_tab));
+    try std.testing.expectEqual(@as(usize, 3), w.tabs.items.len);
+    try std.testing.expect(w.middleMouse(true, on_tab) and w.middleMouse(false, on_tab));
+    try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
     try std.testing.expectEqual(tab_button, moved.cell.?.button);
     // Close a disposable third tab, preserving the live WebKit identity fixture.
     _ = try w.store.add(.web, a.url("about:blank"), true);
@@ -834,17 +848,20 @@ test "bang shortcuts require typing and scope the palette search" {
         .{ "kagi", "!kagi", "Kagi", "https://kagi.com/search" },
         .{ "ecosia", "!ecosia", "Ecosia", "https://www.ecosia.org/search" },
         .{ "google", "!g", "Google", "https://www.google.com/search" },
+        .{ "duckai", "!ai", "Duck.ai", "https://duck.ai/chat" },
     }) |case| {
+        // Duck.ai is told to take the query as a prompt and to send it.
+        const address = case[3] ++ "?q=c%2B%2B" ++ if (comptime std.mem.eql(u8, case[0], "duckai")) "&bang=true&prompt=1" else "";
         const input = ui.native.textField(w.input);
         input.selectAll();
         try testTypeText(w, "c++ " ++ case[1]);
         try std.testing.expectEqualStrings("Search " ++ case[2], w.palette_ui.?.primaryTitle());
-        try std.testing.expectEqualStrings(case[3] ++ "?q=c%2B%2B", o.text(w.results.items[0].address));
+        try std.testing.expectEqualStrings(address, o.text(w.results.items[0].address));
         try patchSettings(w, testSettingsPatch("search.engine", str(case[0])));
         input.selectAll();
         try testTypeText(w, "c++");
         try std.testing.expectEqualStrings(case[2], o.text(w.results.items[0].subtitle));
-        try std.testing.expectEqualStrings(case[3] ++ "?q=c%2B%2B", o.text(w.results.items[0].address));
+        try std.testing.expectEqualStrings(address, o.text(w.results.items[0].address));
     }
 }
 
@@ -4137,6 +4154,7 @@ extern "c" fn broder_test_icon_requests() c_int;
 extern "c" fn broder_test_prepare(Id, bool) void;
 extern "c" fn broder_test_desktop_isolated() bool;
 extern "c" fn broder_test_click(Id, f64, f64, Id, usize) bool;
+extern "c" fn broder_sidebar_resize(Id, f64, bool) void;
 extern "c" fn broder_test_key(Id, [*:0]const u8, usize, u16) bool;
 fn testClick(control_: Id) !void {
     const bounds = native_ui.bounds(control_);
@@ -6737,6 +6755,34 @@ fn testSettingsPatch(key: []const u8, val: Id) Id {
     j.set(patch, key, val);
     return patch;
 }
+test "agent search asks a chat website in regular and private windows" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    try app.database.?.setSetting("search.agent", "duckai");
+    const question = "why is the sky blue";
+    // Nothing is installed or started for a website, and it has no account to keep out of private windows.
+    for ([_]*Window{ try makeWindow(null, null), try makeWindowMode(null, null, true, .private, null) }) |w| {
+        ui.native.textField(w.input).setText(question);
+        try w.search();
+        try std.testing.expectEqualStrings("DuckDuckGo", o.text(w.results.items[0].subtitle));
+        try std.testing.expectEqualStrings("Ask “why is the sky blue”", o.text(w.results.items[1].title));
+        try std.testing.expectEqualStrings("Duck.ai", o.text(w.results.items[1].subtitle));
+        try std.testing.expect(eqText(w.results.items[1].action, "ask"));
+        try std.testing.expectEqualStrings("https://duck.ai/chat?q=why%20is%20the%20sky%20blue&bang=true&prompt=1", a.absolute(w.askAgent(question)));
+        try std.testing.expect(!agent.owns(w.askAgent(question)));
+    }
+    try std.testing.expectEqual(@as(usize, 0), agent.processes());
+    // With Duck.ai as the engine too, Return already asks it.
+    const w = try makeWindow(null, null);
+    try patchSettings(w, testSettingsPatch("search.engine", str("duckai")));
+    ui.native.textField(w.input).setText(question);
+    try w.search();
+    try std.testing.expectEqualStrings("Duck.ai", o.text(w.results.items[0].subtitle));
+    try std.testing.expectEqualStrings("https://duck.ai/chat?q=why%20is%20the%20sky%20blue&bang=true&prompt=1", o.text(w.results.items[0].address));
+    for (w.results.items) |result| try std.testing.expect(!eqText(result.action, "ask"));
+}
 test "agent search asks the chosen agent in a chat tab and streams its answer" {
     const pool = o.pool();
     defer o.release(pool);
@@ -7092,6 +7138,22 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
     try std.testing.expectEqualStrings("1", o.text(try app.database.?.setting("tabs.vertical")));
     try std.testing.expect(w.selected() == tab and tab.web == web);
     try std.testing.expectEqual(cell, ui.native.id(tab.cell.?.root));
+    try std.testing.expectEqual(@as(f64, tab_strip.sidebar_width), v(w.strip).frame().size.width);
+    // Dragging the sidebar's edge resizes it in every window, within limits, and is saved.
+    const resizer = v(w.sidebar_resizer);
+    try std.testing.expect(!send(w.sidebar_resizer, "isHidden", bool, .{}));
+    try std.testing.expectEqual(v(w.strip).frame().origin.x + tab_strip.sidebar_width - 3, resizer.frame().origin.x);
+    broder_sidebar_resize(w.native, app.content_inset + 320, false);
+    try std.testing.expectEqual(@as(f64, 320), v(w.strip).frame().size.width);
+    try std.testing.expectEqual(app.content_inset * 2 + 320, v(w.content).frame().origin.x);
+    try std.testing.expect(try app.database.?.setting("tabs.sidebarWidth") == null);
+    broder_sidebar_resize(w.native, 10, true);
+    try std.testing.expectEqual(app.sidebar_min, v(w.strip).frame().size.width);
+    try std.testing.expectEqual(app.sidebar_min, v(other.strip).frame().size.width);
+    try std.testing.expectEqualStrings("140", o.text(try app.database.?.setting("tabs.sidebarWidth")));
+    loadLook();
+    try std.testing.expectEqual(app.sidebar_min, app.sidebar_width);
+    broder_sidebar_resize(w.native, std.math.nan(f64), true);
     try std.testing.expectEqual(@as(f64, tab_strip.sidebar_width), v(w.strip).frame().size.width);
     try std.testing.expect(send(w.strip, "clipsToBounds", bool, .{}));
     try std.testing.expect(v(w.content).frame().origin.x >= v(w.strip).frame().origin.x + v(w.strip).frame().size.width);

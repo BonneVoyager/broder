@@ -116,15 +116,20 @@ text; no frontend framework or remote assets are required.
 ## Agent search
 
 In **Settings → Search**, choose **DuckDuckGo** (the default), **Brave Search**, **Kagi**,
-**Ecosia**, or **Google** as the search engine. Return searches the selected engine. The separate **Agent**
-setting offers installed providers. Choose **Codex** to add a second result, or
+**Ecosia**, **Google**, or **Duck.ai** as the search engine. Return searches the selected engine;
+Duck.ai opens a chat with the query as its prompt. The separate **Agent**
+setting offers installed providers and Duck.ai. Choose **Codex** or **Duck.ai** to add a second result, or
 **None** for web search alone. Existing profiles that selected Codex keep it.
 Press ↓ then Return to ask the agent, or ↓ then ⌘↵ to open its chat in a
-background tab. Private windows use the selected search engine.
+background tab. Duck.ai is a website: it needs nothing installed, opens as an
+ordinary tab at `https://duck.ai/chat?q=…&bang=true&prompt=1`, which sends the
+question as the chat's first prompt, and is the one agent private
+windows offer. Codex is left out of private windows. With Duck.ai as both
+engine and agent, the second result is omitted.
 
 Type a shortcut at either end of a palette query, such as `!g red pandas`,
 `red pandas!g`, or `red pandas !g`, then press Return to search that service. Supported shortcuts include Brave Search
-(`!brave`), Kagi (`!kagi`), Ecosia (`!ecosia`), Google (`!g`), Wikipedia
+(`!brave`), Kagi (`!kagi`), Ecosia (`!ecosia`), Google (`!g`), Duck.ai (`!ai`), Wikipedia
 (`!w`), YouTube (`!yt`), GitHub (`!gh`), Reddit (`!r`), Amazon (`!a`) and Stack
 Overflow (`!so`). Pasted shortcuts and shortcuts inside a sentence stay literal
 in the palette. Backspace in an empty service search restores normal input.
@@ -254,7 +259,10 @@ typed UI API checks properties and handlers at compile time.
 
 In vertical mode, right-click the sidebar header to use the selected tab's
 context menu. The command palette offers **Switch to Vertical Tabs** or
-**Switch to Horizontal Tabs**, according to the current layout.
+**Switch to Horizontal Tabs**, according to the current layout. Drag the edge
+between the sidebar and the page to resize the sidebar, from 140 to 600 points;
+double-click the edge to restore the default 242. The width applies to every
+window and is remembered.
 
 **New Tab** (`⌘T` or the plus button) immediately creates and selects a tab.
 Its native command palette sits directly on the window glass, in the same
