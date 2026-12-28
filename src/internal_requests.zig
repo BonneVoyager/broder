@@ -54,6 +54,7 @@ pub fn settingsSnapshot(w: *Window) !Id {
         .sidebar_cut = app.sidebar_cut,
         .search_engine = app.searchEngine(),
         .search_agent = if (app.database) |db| settings_service.searchAgent(db) else null,
+        .search_default = app.searchDefault(),
         .agents = &agents,
         .look = app.look,
         .adblock_updating = if (app.blocker) |b| b.updating else false,

@@ -6755,6 +6755,46 @@ fn testSettingsPatch(key: []const u8, val: Id) Id {
     j.set(patch, key, val);
     return patch;
 }
+test "settings page changes the default agent search in open palettes" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const settings = try makeWindow(null, null);
+    const regular = try makeWindow(null, null);
+    const private = try makeWindowMode(null, null, true, .private, null);
+    for ([_]*Window{ regular, private }) |w| {
+        ui.native.textField(w.input).setText("c++ & zig");
+        try w.search();
+    }
+    try perform(settings, .settings);
+    const web = settings.web();
+    try testWaitScript(web, "document.getElementById('settings')?.hidden === false");
+    o.release(try testJavaScript(web,
+        \\const provider = document.getElementById('search-agent'), preference = document.getElementById('search-default');
+        \\provider.value = 'duckai'; provider.dispatchEvent(new Event('change')); true
+    ));
+    try testWaitScript(web, "preference.value === 'engine' && !preference.querySelector('[value=agent]').disabled");
+    o.release(try testJavaScript(web, "preference.value = 'agent'; preference.dispatchEvent(new Event('change')); true"));
+    try testWaitScript(web, "!preference.disabled && preference.value === 'agent'");
+    try std.testing.expectEqualStrings("agent", o.text(try app.database.?.setting("search.default")));
+    for ([_]*Window{ regular, private }) |w| {
+        try std.testing.expectEqualStrings("Ask Agent", w.palette_ui.?.primaryTitle());
+        try std.testing.expectEqualStrings("Duck.ai", o.text(w.results.items[0].subtitle));
+        try std.testing.expectEqualStrings("c++ & zig", o.text(w.results.items[0].address));
+        try std.testing.expect(textCommand(w, ui.native.textField(w.input), .down));
+        try std.testing.expectEqualStrings("Search Web", w.palette_ui.?.primaryTitle());
+        try std.testing.expectEqualStrings("https://duckduckgo.com/?q=c%2B%2B%20%26%20zig", o.text(w.results.items[w.selection].address));
+    }
+    // Disabling the provider falls back to the engine without losing the preference.
+    try patchSettings(private, testSettingsPatch("search.agent", j.nullValue()));
+    try std.testing.expectEqualStrings("Search Web", regular.palette_ui.?.primaryTitle());
+    try patchSettings(private, testSettingsPatch("search.agent", str("duckai")));
+    try std.testing.expectEqualStrings("Ask Agent", regular.palette_ui.?.primaryTitle());
+    try patchSettings(private, testSettingsPatch("search.default", str("engine")));
+    try std.testing.expectEqualStrings("Search Web", regular.palette_ui.?.primaryTitle());
+    try testWaitScript(web, "preference.value === 'engine' && provider.value === 'duckai'");
+}
 test "agent search asks a chat website in regular and private windows" {
     const pool = o.pool();
     defer o.release(pool);
@@ -6782,6 +6822,18 @@ test "agent search asks a chat website in regular and private windows" {
     try std.testing.expectEqualStrings("Duck.ai", o.text(w.results.items[0].subtitle));
     try std.testing.expectEqualStrings("https://duck.ai/chat?q=why%20is%20the%20sky%20blue&bang=true&prompt=1", o.text(w.results.items[0].address));
     for (w.results.items) |result| try std.testing.expect(!eqText(result.action, "ask"));
+    try patchSettings(w, testSettingsPatch("search.default", str("agent")));
+    try std.testing.expectEqual(@as(usize, 1), w.results.items.len);
+    try std.testing.expectEqualStrings("Ask Agent", w.palette_ui.?.primaryTitle());
+    ui.native.textField(w.input).setText("? example.com");
+    try w.search();
+    try std.testing.expect(textCommand(w, ui.native.textField(w.input), .complete));
+    try std.testing.expectEqualStrings("? example.com", ui.native.textField(w.input).text());
+    try std.testing.expectEqualStrings("Ask Agent", w.palette_ui.?.primaryTitle());
+    ui.native.textField(w.input).selectAll();
+    try testTypeText(w, "!g red pandas");
+    try std.testing.expectEqualStrings("Search Google", w.palette_ui.?.primaryTitle());
+    try std.testing.expectEqualStrings("https://www.google.com/search?q=red%20pandas", o.text(w.results.items[0].address));
 }
 test "agent search asks the chosen agent in a chat tab and streams its answer" {
     const pool = o.pool();
@@ -6861,14 +6913,25 @@ test "agent search asks the chosen agent in a chat tab and streams its answer" {
     const warm_deadline = model.now() + 10;
     while (agent.processes() == 0 and model.now() < warm_deadline) pump();
     try std.testing.expectEqual(@as(usize, 1), agent.processes());
+    // Agent first applies to ordinary and forced searches. Private windows still exclude Codex.
+    try patchSettings(w, testSettingsPatch("search.default", str("agent")));
+    try std.testing.expectEqualStrings("Search Web", private.palette_ui.?.primaryTitle());
+    for ([_][]const u8{ "effect.webdocs", "? settings" }) |query| {
+        ui.native.textField(w.input).setText(query);
+        try w.search();
+        try std.testing.expectEqualStrings("Codex", o.text(w.results.items[0].subtitle));
+        try std.testing.expectEqualStrings("DuckDuckGo", o.text(w.results.items[1].subtitle));
+        if (query[0] != '?') try std.testing.expectEqualStrings("Go to effect.webdocs", o.text(w.results.items[2].title));
+    }
     // Addresses still navigate; only what would have been searched is asked.
     ui.native.textField(w.input).setText("example.com");
     try w.search();
     try std.testing.expectEqualStrings("Go to example.com", o.text(w.results.items[0].title));
     ui.native.textField(w.input).setText(question);
     try w.search();
-    try std.testing.expect(textCommand(w, ui.native.textField(w.input), .down));
-    try w.activateResult(0);
+    try std.testing.expectEqualStrings("Ask Agent", w.palette_ui.?.primaryTitle());
+    try std.testing.expect(textCommand(w, ui.native.textField(w.input), .submit));
+    try patchSettings(w, testSettingsPatch("search.default", j.nullValue()));
     const tab = w.selected().?;
     try std.testing.expect(agent.owns(a.url(o.text(tab.url))));
     try std.testing.expect(std.mem.indexOf(u8, o.text(tab.url), "/codex/threads/") != null);

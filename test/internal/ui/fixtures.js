@@ -15,6 +15,7 @@ export function settingsFixture() {
       'tabs.sidebarCut': false,
       'search.engine': 'duckduckgo',
       'search.agent': null,
+      'search.default': 'engine',
       'appearance.glass': 'regular',
       'appearance.frost': 1,
       'appearance.tint': null,

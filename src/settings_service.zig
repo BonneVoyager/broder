@@ -15,7 +15,10 @@ pub const Decision = policies.Decision;
 pub const Kind = policies.Kind;
 const max_entries = 1024;
 const max_text = 4096;
+const scalar_keys = 13 + appearance.Key.count;
+const site_maps = 3; // Zoom, permissions and app links.
 
+pub const SearchDefault = enum { engine, agent };
 /// One agent and whether it can answer: a harness needs its executable installed.
 pub const AgentStatus = struct { provider: agent.Provider, available: bool };
 pub const Status = struct {
@@ -33,6 +36,7 @@ pub const Status = struct {
     sidebar_cut: bool = false,
     search_engine: Engine = .duckduckgo,
     search_agent: ?agent.Provider = null,
+    search_default: SearchDefault = .engine,
     agents: []const AgentStatus = &.{},
     look: appearance.Look = .{},
     adblock_updating: bool,
@@ -91,6 +95,7 @@ pub fn snapshot(db: sql.Database, status: Status) !Id {
     j.set(values, "tabs.sidebarCut", j.boolean(status.sidebar_cut));
     j.set(values, "search.engine", o.string(@tagName(status.search_engine)));
     j.set(values, "search.agent", if (status.search_agent) |provider| o.string(@tagName(provider)) else j.nullValue());
+    j.set(values, "search.default", o.string(@tagName(status.search_default)));
     appearance.snapshot(values, status.look);
     const expanded = o.send(status.download_directory orelse o.string("~/Downloads"), "stringByExpandingTildeInPath", Id, .{});
     var resolved: [max_text + 1]u8 = undefined;
@@ -139,6 +144,11 @@ pub fn searchAgent(db: sql.Database) ?agent.Provider {
     return std.meta.stringToEnum(agent.Provider, o.text(db.setting("search.agent") catch return null));
 }
 
+/// The saved preference is independent of agent availability in a given window.
+pub fn searchDefault(db: sql.Database) SearchDefault {
+    return std.meta.stringToEnum(SearchDefault, o.text(db.setting("search.default") catch return .engine)) orelse .engine;
+}
+
 pub fn Update(comptime T: type) type {
     return union(enum) { reset, set: T };
 }
@@ -165,6 +175,7 @@ pub const Mutation = union(enum) {
     sidebar_cut: Update(bool),
     search_engine: ?Engine,
     search_agent: ?agent.Provider,
+    search_default: ?SearchDefault,
     /// Application-wide window chrome; null resets to the default.
     appearance: struct { key: appearance.Key, value: ?appearance.Text },
     /// Absolute resolved directory; persisted as a file URL by apply.
@@ -290,7 +301,8 @@ fn resolveDirectory(path: []const u8, buffer: *[max_text + 1]u8) ![]const u8 {
 
 /// Application-wide values are stored in the regular profile even from private windows.
 fn globalKey(name: []const u8) bool {
-    return std.mem.eql(u8, name, "adblock.enabled") or std.mem.eql(u8, name, "display.highRefreshRate") or std.mem.eql(u8, name, "tabs.sidebarCut") or std.mem.eql(u8, name, "search.engine") or std.mem.eql(u8, name, "search.agent") or appearance.key(name) != null;
+    return std.mem.eql(u8, name, "adblock.enabled") or std.mem.eql(u8, name, "display.highRefreshRate") or std.mem.eql(u8, name, "tabs.sidebarCut") or
+        std.mem.eql(u8, name, "search.engine") or std.mem.eql(u8, name, "search.agent") or std.mem.eql(u8, name, "search.default") or appearance.key(name) != null;
 }
 
 fn append(allocator: std.mem.Allocator, list: *std.ArrayList(Mutation), operation: Mutation) !void {
@@ -301,7 +313,7 @@ fn append(allocator: std.mem.Allocator, list: *std.ArrayList(Mutation), operatio
 /// Own every string and validate the whole object before mutation. Null means
 /// reset; optional permission fields distinguish omitted keys from resets.
 pub fn parsePatch(allocator: std.mem.Allocator, params: Id) !Patch {
-    const fields = try keys(params, 13 + appearance.Key.count);
+    const fields = try keys(params, scalar_keys + site_maps);
     var list: std.ArrayList(Mutation) = .empty;
     var profile_scope = false;
     errdefer {
@@ -392,6 +404,8 @@ pub fn parsePatch(allocator: std.mem.Allocator, params: Id) !Patch {
             try append(allocator, &list, .{ .search_engine = if (value == j.nullValue()) null else std.meta.stringToEnum(Engine, try j.string(value)) orelse return error.InvalidParameters });
         } else if (std.mem.eql(u8, name, "search.agent")) {
             try append(allocator, &list, .{ .search_agent = if (value == j.nullValue()) null else std.meta.stringToEnum(agent.Provider, try j.string(value)) orelse return error.InvalidParameters });
+        } else if (std.mem.eql(u8, name, "search.default")) {
+            try append(allocator, &list, .{ .search_default = if (value == j.nullValue()) null else std.meta.stringToEnum(SearchDefault, try j.string(value)) orelse return error.InvalidParameters });
         } else if (appearance.key(name)) |k| {
             try append(allocator, &list, .{ .appearance = .{ .key = k, .value = try appearance.parse(k, value) } });
         } else if (std.mem.eql(u8, name, "downloads.directory")) {
@@ -419,7 +433,7 @@ fn sameTarget(first: Mutation, second: Mutation) bool {
 }
 
 fn validatePatch(patch: Patch) !void {
-    if (patch.operations.len > 3 * max_entries + 11 + appearance.Key.count) return error.InvalidParameters;
+    if (patch.operations.len > site_maps * max_entries + scalar_keys) return error.InvalidParameters;
     for (patch.operations, 0..) |operation, index|
         for (patch.operations[0..index]) |previous| {
             if (sameTarget(operation, previous)) return error.InvalidParameters;
@@ -484,7 +498,7 @@ pub fn apply(db: sql.Database, global_db: sql.Database, patch: Patch) !Changes {
             global = true;
             if (value == .set and value.set) enabling = true;
         },
-        .high_refresh_rate, .sidebar_cut, .search_engine, .search_agent, .appearance => global = true,
+        .high_refresh_rate, .sidebar_cut, .search_engine, .search_agent, .search_default, .appearance => global = true,
         else => profile = true,
     };
     if (global and profile and db.handle != global_db.handle) return error.MixedScopes;
@@ -565,6 +579,10 @@ pub fn apply(db: sql.Database, global_db: sql.Database, patch: Patch) !Changes {
         },
         .search_agent => |provider| {
             try target.setSetting("search.agent", if (provider) |chosen| @tagName(chosen) else null);
+            changes.search = true;
+        },
+        .search_default => |preference| {
+            try target.setSetting("search.default", if (preference) |chosen| @tagName(chosen) else null);
             changes.search = true;
         },
         .appearance => |value| {
@@ -682,6 +700,7 @@ test "settings mutations revalidate native typed values and reject duplicate tar
         .{ .high_refresh_rate = .{ .set = true } },
         .{ .search_engine = .brave },
         .{ .search_agent = .codex },
+        .{ .search_default = .agent },
         .{ .appearance = .{ .key = .frost, .value = null } },
         .{ .download_directory = .reset },
     };
@@ -1020,6 +1039,39 @@ test "settings mutations choose who answers searches application-wide" {
     // An unknown saved value, such as a harness removed in a later version, searches.
     try regular.setSetting("search.agent", "retired-agent");
     try std.testing.expect(searchAgent(regular) == null);
+}
+
+test "settings mutations remember the default search action across windows independently of providers" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const regular = try sql.Database.openEphemeral();
+    defer regular.deinit();
+    const private = try sql.Database.openEphemeral();
+    defer private.deinit();
+    try std.testing.expectEqual(SearchDefault.engine, searchDefault(regular));
+    const changes = try testApply(private, regular, "{\"search.default\":\"agent\"}");
+    try std.testing.expect(changes.search);
+    try std.testing.expect(try private.setting("search.default") == null);
+    try std.testing.expect(searchAgent(regular) == null);
+    var status = testStatus();
+    status.private = true;
+    status.search_default = searchDefault(regular);
+    const values = j.get(try snapshot(private, status), "values");
+    try std.testing.expectEqualStrings("agent", try j.string(j.get(values, "search.default")));
+
+    try std.testing.expectError(error.MixedScopes, testApply(private, regular, "{\"search.default\":\"engine\",\"zoom.default\":2}"));
+    try std.testing.expectError(error.InvalidParameters, testApply(regular, regular, "{\"search.default\":\"codex\"}"));
+    try std.testing.expectError(error.InvalidParameters, testApply(regular, regular, "{\"search.default\":true}"));
+    _ = try testApply(regular, regular, "{\"search.agent\":\"duckai\",\"search.engine\":\"brave\"}");
+    try std.testing.expectEqual(SearchDefault.agent, searchDefault(regular));
+    _ = try testApply(regular, regular, "{\"search.default\":\"engine\"}");
+    try std.testing.expectEqual(SearchDefault.engine, searchDefault(regular));
+    try std.testing.expectEqual(agent.Provider.duckai, searchAgent(regular).?);
+    try std.testing.expectEqual(Engine.brave, searchEngine(regular));
+    _ = try testApply(regular, regular, "{\"search.default\":null}");
+    try std.testing.expect(try regular.setting("search.default") == null);
+    try regular.setSetting("search.default", "retired");
+    try std.testing.expectEqual(SearchDefault.engine, searchDefault(regular));
 }
 
 test "settings list sites allowed to open app links and only remove them" {

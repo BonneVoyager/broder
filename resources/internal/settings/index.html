@@ -27,9 +27,10 @@
       <h2 id="search-heading">Search</h2>
       <div class="row setting"><label for="search-engine">Search engine</label><select id="search-engine"></select></div>
       <div class="setting">
-        <div class="row"><label for="search-agent">Agent</label><select id="search-agent"></select></div>
+        <div class="row"><label for="search-agent">Search agent</label><select id="search-agent" aria-describedby="search-agent-status"></select></div>
+        <div class="row"><label for="search-default">Default search</label><select id="search-default" aria-describedby="search-agent-status"><option value="engine">Search engine</option><option value="agent">Search agent</option></select></div>
         <p id="search-agent-status" class="hint"></p>
-        <p class="hint">Applies across all windows. Private windows always use the search engine.</p>
+        <p class="hint">Applies across all windows. Duck.ai is the only search agent available in private windows.</p>
       </div>
     </section>
     <section class="section" aria-labelledby="passkeys-heading">

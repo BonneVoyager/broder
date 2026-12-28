@@ -1510,14 +1510,19 @@ pub const Window = struct {
         };
     }
     fn searchSuggestions(self: *Window, index: usize, text: []const u8, url: Id, engine: omnibox.Engine) !void {
-        try self.webSuggestion(index, text, url, engine.target().name);
-        const provider = self.searchAgent() orelse return;
-        // Asking the engine's own chat would repeat the row above.
-        if (provider.site()) |site| if (std.mem.eql(u8, site.endpoint, engine.target().endpoint)) return;
-        // The second search choice carries the question until the user activates it.
+        const target = engine.target();
+        const provider = self.searchAgent() orelse return self.webSuggestion(index, text, url, target.name);
+        const agent_first = searchDefault() == .agent;
+        // When both choices open the same chat, keep only the preferred action.
+        const same_site = if (provider.site()) |site| std.mem.eql(u8, site.endpoint, target.endpoint) else false;
+        if (!agent_first or !same_site) try self.webSuggestion(index, text, url, target.name);
+        if (agent_first or !same_site) try self.agentSuggestion(if (agent_first) index else index + 1, text, provider);
+    }
+    fn agentSuggestion(self: *Window, index: usize, text: []const u8, provider: agent.Provider) !void {
+        // Carry the question until the user activates the result.
         const title = try std.fmt.allocPrint(alloc, "Ask “{s}”", .{text});
         defer alloc.free(title);
-        try self.results.insert(alloc, index + 1, .{ .title = o.retain(str(title)), .subtitle = o.retain(str(provider.title())), .symbol = o.retain(str("sparkles")), .action = o.retain(str("ask")), .address = o.retain(str(text)), .tab = null, .window = null });
+        try self.results.insert(alloc, index, .{ .title = o.retain(str(title)), .subtitle = o.retain(str(provider.title())), .symbol = o.retain(str("sparkles")), .action = o.retain(str("ask")), .address = o.retain(str(text)), .tab = null, .window = null });
     }
     pub fn webSuggestion(self: *Window, index: usize, text: []const u8, url: Id, service: ?[]const u8) !void {
         const search_ = service != null;
@@ -1525,8 +1530,7 @@ pub const Window = struct {
         defer alloc.free(title);
         try self.results.insert(alloc, index, .{ .title = o.retain(str(title)), .subtitle = o.retain(str(service orelse a.absolute(url))), .symbol = o.retain(str(if (search_) "magnifyingglass" else "arrow.right")), .action = o.retain(str("navigate")), .address = o.retain(str(a.absolute(url))), .tab = null, .window = null });
     }
-    /// Windows may offer an agent below the web search. A harness chat uses
-    /// the user's account, so private windows offer only chat websites.
+    /// A harness chat uses the user's account, so private windows offer only chat websites.
     fn searchAgent(self: *Window) ?agent.Provider {
         const provider = settings_service.searchAgent(database orelse return null) orelse return null;
         const harness = provider.harness() orelse return provider;
@@ -2061,6 +2065,9 @@ pub fn highRefreshRate() bool {
 }
 pub fn searchEngine() omnibox.Engine {
     return settings_service.searchEngine(database orelse return .duckduckgo);
+}
+pub fn searchDefault() settings_service.SearchDefault {
+    return settings_service.searchDefault(database orelse return .engine);
 }
 /// The agent server costs a web process and a listening port, so it runs only
 /// once an agent is chosen to answer searches, and then until Broder quits.
@@ -3151,7 +3158,10 @@ pub fn textCommand(w: *Window, field: ui.TextField, key: ui.Command) bool {
         },
         .complete => {
             if (w.selection < w.results.items.len) {
-                if (w.results.items[w.selection].address) |address| {
+                const result = w.results.items[w.selection];
+                // An agent's prompt is already in the field. Replacing it would drop a leading '?'.
+                if (eqText(result.action, "ask")) return true;
+                if (result.address) |address| {
                     w.bang_input = .{};
                     field.complete(o.text(address));
                     w.search() catch |e| report(e);

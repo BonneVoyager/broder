@@ -278,12 +278,26 @@ function renderSearch(values, status) {
     .map(agent => [agent.id, agent.available ? agent.name : `${agent.name} (not installed)`]);
   searchOptions(element('search-agent'), [['', 'None'], ...choices], current ?? '');
   const chosen = status.agents.find(agent => agent.id === current);
+  const searchDefault = element('search-default');
+  value(searchDefault, values['search.default']);
+  disabled(searchDefault);
+  searchDefault.querySelector('[value="agent"]').disabled = !chosen?.available;
   const hint = element('search-agent-status');
-  hint.textContent = chosen
-    ? chosen.available ? `Choose the second search result to ask ${chosen.name}.` : `${chosen.name} is not installed.`
-    : choices.length ? 'An agent adds a second result for your query.'
-      : status.agents.length ? `Install ${status.agents.map(agent => agent.name).join(' or ')} to enable agent searches.` : '';
-  hint.hidden = !hint.textContent;
+  if (!chosen) {
+    hint.textContent = values['search.default'] === 'agent'
+      ? 'Broder uses your search engine until you choose an agent.'
+      : 'Choose a search agent before making it the default.';
+  } else if (!chosen.available) {
+    hint.textContent = `${chosen.name} is not installed. Broder uses your search engine.`;
+  } else if (current === values['search.engine']) {
+    hint.textContent = `${chosen.name} appears once because it is both your engine and your agent.`;
+  } else if (status.private && current !== 'duckai') {
+    hint.textContent = `Private windows use your search engine. You can ask ${chosen.name} in regular windows.`;
+  } else if (values['search.default'] === 'agent') {
+    hint.textContent = `Press Return to ask ${chosen.name}. Choose the second search result to use your search engine.`;
+  } else {
+    hint.textContent = `Choose the second search result to ask ${chosen.name}.`;
+  }
 }
 function createAppLinkRow(origin, { scheme }) {
   const root = node('div', undefined, 'row site setting');
@@ -422,6 +436,7 @@ element('trails').addEventListener('change', event => patch(event.target, { 'tab
 element('sidebar-cut').addEventListener('change', event => patch(event.target, { 'tabs.sidebarCut': event.target.checked }));
 element('search-engine').addEventListener('change', event => patch(event.target, { 'search.engine': event.target.value }));
 element('search-agent').addEventListener('change', event => patch(event.target, { 'search.agent': event.target.value || null }));
+element('search-default').addEventListener('change', event => patch(event.target, { 'search.default': event.target.value }));
 element('adblock-enabled').addEventListener('change', event => patch(event.target, { 'adblock.enabled': event.target.checked }));
 element('search').addEventListener('input', findSettings);
 element('retry').addEventListener('click', () => { element('error').textContent = ''; refresh(); });
