@@ -133,13 +133,26 @@ pub fn loadLook() void {
     content_inset = look.frame_padding;
     const saved = if (database) |db| std.fmt.parseFloat(f64, o.text(db.setting("tabs.sidebarWidth") catch null)) catch tab_strip.sidebar_width else tab_strip.sidebar_width;
     sidebar_width = std.math.clamp(saved, sidebar_min, sidebar_max);
+    sidebar_cut = if (database) |db| eqText(db.setting("tabs.sidebarCut") catch null, "1") else false;
 }
+/// Whether a window with vertical tabs ends its sidebar below the last row,
+/// so whatever is behind the window shows through the rest of that column.
+/// Off unless chosen in Settings; application-wide like the sidebar's width.
+pub var sidebar_cut: bool = false;
 /// Width of the vertical tab sidebar, application-wide like the window
 /// appearance. Dragging the sidebar's edge sets it.
 pub var sidebar_width: f64 = tab_strip.sidebar_width;
 pub const sidebar_min: f64 = 140;
 pub const sidebar_max: f64 = 600;
 extern "c" fn broder_sidebar_resizer(Id) Id;
+extern "c" fn broder_window_background(Id) Id;
+extern "c" fn broder_window_background_fill(Id, Id) void;
+extern "c" fn broder_sidebar_cut(Id) Id;
+extern "c" fn broder_sidebar_cut_shape(Id, o.Rect, f64, f64, bool) void;
+/// Space kept below the New Tab row before the sidebar is cut away.
+const sidebar_cut_margin: f64 = 8;
+/// A cut shorter than this would be a notch rather than a view of the desktop.
+const sidebar_cut_min: f64 = 80;
 /// The sidebar's edge was dragged to `x` in the window's root view, or
 /// double-clicked (`x` is NaN) to restore the default width. Every window
 /// follows; the width is saved once the drag ends.
@@ -355,10 +368,17 @@ pub const Window = struct {
     native: Id,
     root: Id,
     window_radius: f64 = 0,
+    /// Holds the backdrop, glass, tint and grain, so one mask shapes them all.
+    background: Id = null,
+    /// The look paints a solid window color behind everything.
+    solid: bool = true,
+    /// The part of the sidebar below the last tab row, which the window
+    /// leaves out so whatever is behind it shows. In root coordinates.
+    cut: ?o.Rect = null,
     /// Desktop blur beneath the window glass.
     backdrop: Id = null,
     window_glass: Id = null,
-    /// Gradient tint and film grain above the window glass, below the chrome.
+    /// Gradient tint and film grain above the window glass.
     tint_view: Id = null,
     grain_view: Id = null,
     /// Casts the content frame's shadow; content itself clips to its corners.
@@ -375,6 +395,8 @@ pub const Window = struct {
     strip_pointer: ?o.Point = null,
     /// Dragged to resize the vertical tab sidebar; owned by the root view.
     sidebar_resizer: Id = null,
+    /// Lets clicks in the cut reach whatever shows there; owned by the root view.
+    cut_tracker: Id = null,
     /// The tab a middle button was pressed on, until its release.
     middle_tab: Id = null,
     /// The tab being dragged with its trail, which is folded into it meanwhile.
@@ -397,6 +419,10 @@ pub const Window = struct {
     store: model.Store,
     tabs: std.ArrayList(*Tab) = .empty,
     overlay: Id = null,
+    /// Dims the window inside the overlay, in the window's shape.
+    scrim: Id = null,
+    /// Entering or showing full screen, where nothing is behind the window.
+    full_screen: bool = false,
     surface: Id = null,
     input: Id = null,
     results: std.ArrayList(Result) = .empty,
@@ -907,6 +933,58 @@ pub const Window = struct {
             if (!std.meta.eql(button.view().frame(), target)) tab_motion.frame(ui.native.id(button), target, animate);
             native_ui.frame(self.new_tab_hover, native_ui.bounds(ui.native.id(button)));
         }
+        self.cutSidebar(animate);
+    }
+    /// The sidebar ends below its last row and the window leaves the rest of
+    /// that column out, so whatever is behind the window shows.
+    fn sidebarCut(self: *Window) ?o.Rect {
+        if (!sidebar_cut or !self.vertical_tabs or self.popup or self.full_screen) return null;
+        const size = native_ui.bounds(self.root).size;
+        const top = content_top + self.tabLayout().buttonX() + tab_strip.row_height + sidebar_cut_margin;
+        if (size.height - top < sidebar_cut_min) return null;
+        return o.rect(0, top, content_inset + self.sidebarWidth(), size.height - top);
+    }
+    fn cutSidebar(self: *Window, animate: bool) void {
+        const cut = self.sidebarCut();
+        const changed = (cut == null) != (self.cut == null);
+        self.cut = cut;
+        if (changed) self.paintWindow();
+        const shape = cut orelse o.Rect{};
+        const moving = animate and tab_motion.enabled();
+        broder_sidebar_cut_shape(self.background, shape, self.window_radius, self.window_radius, moving);
+        if (self.scrim != null) {
+            native_ui.frame(self.scrim, native_ui.bounds(self.root));
+            broder_sidebar_cut_shape(self.scrim, shape, self.window_radius, self.window_radius, moving);
+        }
+        // The palette and dialogs can lie across the cut and keep their clicks.
+        const passes = cut != null and self.overlay == null;
+        send(self.cut_tracker, "setHidden:", void, .{!passes});
+        if (passes) native_ui.frame(self.cut_tracker, cut.?);
+    }
+    /// AppKit paints a window's color across its whole frame, so a window
+    /// with a cut is clear and its background view paints the color instead.
+    fn paintWindow(self: *Window) void {
+        const clear = native_ui.color("clearColor");
+        const color = if (!self.solid) clear else if (self.mode == .private) privateColor(0.20) else broder_appearance_window_color();
+        const whole = self.cut == null;
+        send(self.native, "setBackgroundColor:", void, .{if (whole) color else clear});
+        send(self.native, "setOpaque:", void, .{self.solid and whole});
+        broder_window_background_fill(self.background, if (whole) clear else color);
+    }
+    /// Covers the window beneath the palette or a dialog. The dimming is a
+    /// child, so it takes the window's shape without clipping the panel.
+    fn dim(self: *Window) Id {
+        const overlay = native_ui.view("BroderOverlay", native_ui.bounds(self.root));
+        native_ui.add(self.root, overlay);
+        o.release(overlay);
+        const scrim = native_ui.view("BroderDecoration", native_ui.bounds(overlay));
+        native_ui.background(scrim, native_ui.alpha(native_ui.color("blackColor"), 0.2), 0);
+        native_ui.add(overlay, scrim);
+        o.release(scrim);
+        self.overlay = overlay;
+        self.scrim = scrim;
+        self.cutSidebar(false);
+        return overlay;
     }
     fn configureTabScroller(self: *Window) void {
         send(self.strip_scroll, "setHasVerticalScroller:", void, .{self.vertical_tabs});
@@ -1021,7 +1099,8 @@ pub const Window = struct {
     fn paletteFrame(self: *Window) o.Rect {
         const size = native_ui.bounds(self.root).size;
         const top = @min(84, size.height * 0.1);
-        const page = if (self.palette_embedded and self.vertical_tabs and !self.popup) v(self.content).frame() else native_ui.bounds(self.root);
+        // Centered on the window, the palette would hang over a sidebar cut.
+        const page = if ((self.palette_embedded or self.cut != null) and self.vertical_tabs and !self.popup) v(self.content).frame() else native_ui.bounds(self.root);
         const width = @min(750, page.size.width - 48);
         const height = @min(475, size.height - top - 24);
         const frame = o.rect(page.origin.x + (page.size.width - width) / 2, top, width, height);
@@ -1038,7 +1117,7 @@ pub const Window = struct {
         const tabs_width = self.sidebarWidth();
         // The padding exposes all four edges, even when a page is opaque.
         // A bar-sized glass view ends in a visible seam across that padding.
-        for ([_]Id{ self.backdrop, self.window_glass }) |view| {
+        for ([_]Id{ self.background, self.backdrop, self.window_glass }) |view| {
             if (view != null and !std.meta.eql(v(view).frame(), bounds)) native_ui.frame(view, bounds);
         }
         if (self.grain_view) |view| native_ui.frame(view, bounds);
@@ -1147,13 +1226,14 @@ pub const Window = struct {
         const tinted = look.tint != null and self.mode == .regular;
         broder_appearance_frame(self.content, self.frame_shadow, @backingInt(look.frame_border), look.frame_shadow, visible, first[0], first[1], first[2], second[0], second[1], second[2], if (tinted) 1 else 0);
     }
+    /// Adds or removes a background layer, below a sibling or above them all.
     fn decoration(self: *Window, slot: *Id, enabled: bool, below: Id) void {
         if (!enabled) {
             native_ui.remove(slot.*);
             slot.* = null;
         } else if (slot.* == null) {
             slot.* = native_ui.view("BroderDecoration", native_ui.bounds(self.root));
-            native_ui.addBelow(self.root, slot.*, below);
+            if (below != null) native_ui.addBelow(self.background, slot.*, below) else native_ui.add(self.background, slot.*);
             o.release(slot.*);
         }
     }
@@ -1169,10 +1249,8 @@ pub const Window = struct {
     /// Keep the desktop blur below the glass and both below the chrome.
     /// Removing an effect also releases its backing layers when switched off.
     fn applyWindowGlass(self: *Window, style: chrome_look.Glass) void {
-        const is_opaque = style == .none or look.fullyFrosted();
-        const background = if (!is_opaque) native_ui.color("clearColor") else if (self.mode == .private) privateColor(0.20) else broder_appearance_window_color();
-        send(self.native, "setBackgroundColor:", void, .{background});
-        send(self.native, "setOpaque:", void, .{is_opaque});
+        self.solid = style == .none or look.fullyFrosted();
+        self.paintWindow();
         if (style == .none or look.frost == 0) {
             native_ui.remove(self.backdrop);
             self.backdrop = null;
@@ -1183,12 +1261,12 @@ pub const Window = struct {
             return;
         }
         if (self.window_glass == null) {
-            self.window_glass = native_ui.glassBackdrop(self.root, native_ui.bounds(self.root), self.window_radius);
+            self.window_glass = native_ui.glassBackdrop(self.background, native_ui.bounds(self.background), self.window_radius);
             if (self.mode == .private) send(self.window_glass, "setTintColor:", void, .{privateColor(0.08)});
         }
         send(self.window_glass, "setStyle:", void, .{@as(isize, if (style == .clear) 1 else 0)});
         if (look.frost > 0 and self.backdrop == null) {
-            self.backdrop = native_ui.material(self.root, native_ui.bounds(self.root), 3, false);
+            self.backdrop = native_ui.material(self.background, native_ui.bounds(self.background), 3, false);
             if (self.mode == .private) native_ui.background(self.backdrop, native_ui.alpha(privateColor(0.20), 0.72), 0);
         }
         send(self.backdrop, "setAlphaValue:", void, .{look.frost});
@@ -1197,16 +1275,18 @@ pub const Window = struct {
         const workspace = send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{});
         const reduced = send(workspace, "accessibilityDisplayShouldReduceTransparency", bool, .{});
         self.applyWindowGlass(if (reduced) .none else look.glass);
-        self.decoration(&self.grain_view, look.grain > 0 and !reduced, self.strip);
+        self.decoration(&self.grain_view, look.grain > 0 and !reduced, self.frame_shadow);
         if (self.grain_view != null) broder_appearance_grain(self.grain_view, look.grain);
         // Private windows keep their own purple tint.
-        self.decoration(&self.tint_view, self.mode == .regular and look.tint != null and look.tint_strength > 0, self.grain_view orelse self.strip);
+        self.decoration(&self.tint_view, self.mode == .regular and look.tint != null and look.tint_strength > 0, self.grain_view orelse self.frame_shadow);
         if (self.tint_view != null) {
             const first = channels(look.tint.?);
             const second = if (look.tint_secondary) |c| channels(c) else first;
             broder_appearance_tint(self.tint_view, first[0], first[1], first[2], second[0], second[1], second[2], look.tint_strength, look.gradient_angle);
         }
-        self.decoration(&self.frame_shadow, look.frame_shadow > 0, self.content);
+        // The shadow shares the mask: spilling into the cut, it would give the
+        // window a second, ragged outline there.
+        self.decoration(&self.frame_shadow, look.frame_shadow > 0, null);
     }
     fn configurePresentation(self: *Window) void {
         send(self.strip, "setHidden:", void, .{self.popup});
@@ -1254,7 +1334,10 @@ pub const Window = struct {
         // Embedded surfaces have no modal overlay to own their lifetime.
         native_ui.remove(self.surface);
         if (self.overlay != null) native_ui.remove(self.overlay);
+        const covered = self.overlay != null;
         self.overlay = null;
+        self.scrim = null;
+        if (covered) self.cutSidebar(false);
         self.surface = null;
         self.input = null;
         self.bang_input = .{};
@@ -1298,14 +1381,7 @@ pub const Window = struct {
         self.dismissPalette();
         self.store.present();
         self.palette_embedded = self.showingStartPage();
-        const parent = if (self.palette_embedded) self.native_page else blk: {
-            const overlay = native_ui.view("BroderOverlay", native_ui.bounds(self.root));
-            native_ui.background(overlay, native_ui.alpha(native_ui.color("blackColor"), 0.2), 0);
-            native_ui.add(self.root, overlay);
-            o.release(overlay);
-            self.overlay = overlay;
-            break :blk overlay;
-        };
+        const parent = if (self.palette_embedded) self.native_page else self.dim();
         const frame = self.paletteFrame();
         const w = frame.size.width;
         const h = frame.size.height;
@@ -1632,11 +1708,7 @@ pub const Window = struct {
         self.ensurePanelSpace();
         self.dialog = dialog;
         const size = native_ui.bounds(self.root).size;
-        const overlay = native_ui.view("BroderOverlay", native_ui.bounds(self.root));
-        native_ui.background(overlay, native_ui.alpha(native_ui.color("blackColor"), 0.2), 0);
-        native_ui.add(self.root, overlay);
-        o.release(overlay);
-        self.overlay = overlay;
+        const overlay = self.dim();
         const w = @min(520, size.width - 48);
         const panel = native_ui.view("BroderView", o.rect((size.width - w) / 2, @min(84, size.height * 0.1), w, height));
         self.styleSurface(panel);
@@ -2206,6 +2278,7 @@ pub fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: W
     native_ui.add(root, content);
     o.release(content);
     w.* = .{ .mode = mode, .session = session, .ui_scope = ui.Scope.init(), .native = native, .root = root, .strip = strip, .strip_scroll = strip_scroll, .strip_doc = doc, .strip_tabs = tabs, .content = content, .store = try model.Store.init(db, existing) };
+    w.background = broder_window_background(root);
     errdefer if (!registered) {
         w.ui_scope.deinit();
         if (existing == null) db.execute("DELETE FROM windows WHERE id=?", &.{value(w.store.window)}) catch {};
@@ -2225,6 +2298,7 @@ pub fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: W
     for ([_]Id{ strip, doc, tabs, strip_scroll }) |view| send(view, "setMenu:", void, .{strip_menu});
     o.release(strip_menu);
     w.sidebar_resizer = broder_sidebar_resizer(root);
+    w.cut_tracker = broder_sidebar_cut(root);
     if (is_private) {
         w.private_badge = ui.native.id(ui.label(v(root), .{ .text = "Private", .font_size = 12, .alignment = .center }));
     } else if (extension_manager != null) {
@@ -3494,6 +3568,16 @@ fn activated(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
     const w = forNative(send(notification, "object", Id, .{})) orelse return;
     w.attach() catch |e| report(e);
 }
+fn fullScreenEntering(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
+    const w = forNative(send(notification, "object", Id, .{})) orelse return;
+    w.full_screen = true;
+    w.layout();
+}
+fn fullScreenLeft(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
+    const w = forNative(send(notification, "object", Id, .{})) orelse return;
+    w.full_screen = false;
+    w.layout();
+}
 fn backingChanged(_: Id, _: o.Sel, notification: Id) callconv(.c) void {
     const w = forNative(send(notification, "object", Id, .{})) orelse return;
     w.layout();
@@ -3734,6 +3818,9 @@ pub fn register() void {
         .{ "copyTabItem:", &copyItem, "v@:@" },
         .{ "moveTabItem:", &moveItem, "v@:@" },
         .{ "windowDidChangeBackingProperties:", &backingChanged, "v@:@" },
+        .{ "windowWillEnterFullScreen:", &fullScreenEntering, "v@:@" },
+        .{ "windowDidFailToEnterFullScreen:", &fullScreenLeft, "v@:@" },
+        .{ "windowDidExitFullScreen:", &fullScreenLeft, "v@:@" },
         .{ "windowDidResize:", &saveWindowFrame, "v@:@" },
         .{ "windowDidMove:", &saveWindowFrame, "v@:@" },
         .{ "windowWillClose:", &closing, "v@:@" },

@@ -254,6 +254,9 @@ test('settings controls send only changed dotted keys, scoped map entries and re
   assert.equal(env.get('trails').checked, false);
   env.get('trails').checked = true;
   env.get('trails').dispatchEvent(new Event('change')); await tick();
+  assert.equal(env.get('sidebar-cut').checked, false);
+  env.get('sidebar-cut').checked = true;
+  env.get('sidebar-cut').dispatchEvent(new Event('change')); await tick();
   const patches = messages.filter(message => message.method === 'settings.patch').map(message => JSON.parse(JSON.stringify(message.params)));
   assert.deepEqual(patches, [
     { 'permissions.location': 'block' },
@@ -264,6 +267,7 @@ test('settings controls send only changed dotted keys, scoped map entries and re
     { 'adblock.enabled': false },
     { 'display.highRefreshRate': true },
     { 'tabs.trails': true },
+    { 'tabs.sidebarCut': true },
   ]);
   assert.deepEqual([...new Set(messages.map(message => message.method))].sort(), ['settings.get', 'settings.patch']);
 });

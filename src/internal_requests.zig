@@ -51,6 +51,7 @@ pub fn settingsSnapshot(w: *Window) !Id {
         .high_refresh_rate = highRefreshRate(),
         .vertical_tabs = w.vertical_tabs,
         .trails = w.trails,
+        .sidebar_cut = app.sidebar_cut,
         .search_engine = app.searchEngine(),
         .search_agent = if (app.database) |db| settings_service.searchAgent(db) else null,
         .agents = &agents,

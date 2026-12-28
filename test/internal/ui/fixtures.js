@@ -12,6 +12,7 @@ export function settingsFixture() {
       'display.highRefreshRate': false,
       'tabs.vertical': true,
       'tabs.trails': false,
+      'tabs.sidebarCut': false,
       'search.engine': 'duckduckgo',
       'search.agent': null,
       'appearance.glass': 'regular',

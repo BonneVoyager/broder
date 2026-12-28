@@ -30,6 +30,7 @@ pub const Status = struct {
     /// The window's own tab layout, which a private session may inherit.
     vertical_tabs: bool = false,
     trails: bool = false,
+    sidebar_cut: bool = false,
     search_engine: Engine = .duckduckgo,
     search_agent: ?agent.Provider = null,
     agents: []const AgentStatus = &.{},
@@ -87,6 +88,7 @@ pub fn snapshot(db: sql.Database, status: Status) !Id {
     j.set(values, "display.highRefreshRate", j.boolean(status.high_refresh_rate));
     j.set(values, "tabs.vertical", j.boolean(status.vertical_tabs));
     j.set(values, "tabs.trails", j.boolean(status.trails));
+    j.set(values, "tabs.sidebarCut", j.boolean(status.sidebar_cut));
     j.set(values, "search.engine", o.string(@tagName(status.search_engine)));
     j.set(values, "search.agent", if (status.search_agent) |provider| o.string(@tagName(provider)) else j.nullValue());
     appearance.snapshot(values, status.look);
@@ -159,6 +161,8 @@ pub const Mutation = union(enum) {
     vertical_tabs: Update(bool),
     /// Trails show only in vertical tabs, so turning them on turns those on.
     trails: Update(bool),
+    /// Application-wide, like the sidebar's width.
+    sidebar_cut: Update(bool),
     search_engine: ?Engine,
     search_agent: ?agent.Provider,
     /// Application-wide window chrome; null resets to the default.
@@ -286,7 +290,7 @@ fn resolveDirectory(path: []const u8, buffer: *[max_text + 1]u8) ![]const u8 {
 
 /// Application-wide values are stored in the regular profile even from private windows.
 fn globalKey(name: []const u8) bool {
-    return std.mem.eql(u8, name, "adblock.enabled") or std.mem.eql(u8, name, "display.highRefreshRate") or std.mem.eql(u8, name, "search.engine") or std.mem.eql(u8, name, "search.agent") or appearance.key(name) != null;
+    return std.mem.eql(u8, name, "adblock.enabled") or std.mem.eql(u8, name, "display.highRefreshRate") or std.mem.eql(u8, name, "tabs.sidebarCut") or std.mem.eql(u8, name, "search.engine") or std.mem.eql(u8, name, "search.agent") or appearance.key(name) != null;
 }
 
 fn append(allocator: std.mem.Allocator, list: *std.ArrayList(Mutation), operation: Mutation) !void {
@@ -382,6 +386,8 @@ pub fn parsePatch(allocator: std.mem.Allocator, params: Id) !Patch {
             try append(allocator, &list, .{ .vertical_tabs = if (value == j.nullValue()) .reset else .{ .set = try j.boolValue(value) } });
         } else if (std.mem.eql(u8, name, "tabs.trails")) {
             try append(allocator, &list, .{ .trails = if (value == j.nullValue()) .reset else .{ .set = try j.boolValue(value) } });
+        } else if (std.mem.eql(u8, name, "tabs.sidebarCut")) {
+            try append(allocator, &list, .{ .sidebar_cut = if (value == j.nullValue()) .reset else .{ .set = try j.boolValue(value) } });
         } else if (std.mem.eql(u8, name, "search.engine")) {
             try append(allocator, &list, .{ .search_engine = if (value == j.nullValue()) null else std.meta.stringToEnum(Engine, try j.string(value)) orelse return error.InvalidParameters });
         } else if (std.mem.eql(u8, name, "search.agent")) {
@@ -478,7 +484,7 @@ pub fn apply(db: sql.Database, global_db: sql.Database, patch: Patch) !Changes {
             global = true;
             if (value == .set and value.set) enabling = true;
         },
-        .high_refresh_rate, .search_engine, .search_agent, .appearance => global = true,
+        .high_refresh_rate, .sidebar_cut, .search_engine, .search_agent, .appearance => global = true,
         else => profile = true,
     };
     if (global and profile and db.handle != global_db.handle) return error.MixedScopes;
@@ -548,6 +554,10 @@ pub fn apply(db: sql.Database, global_db: sql.Database, patch: Patch) !Changes {
             try target.setSetting("tabs.trails", if (value == .set) if (value.set) "1" else "0" else null);
             trails_on = value == .set and value.set;
             changes.tabs = true;
+        },
+        .sidebar_cut => |value| {
+            try target.setSetting("tabs.sidebarCut", if (value == .set and value.set) "1" else "0");
+            changes.appearance = true;
         },
         .search_engine => |engine| {
             try target.setSetting("search.engine", if (engine) |chosen| @tagName(chosen) else null);
@@ -734,6 +744,28 @@ test "settings mutations merge maps reset fields and preserve omitted values and
     try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM permission_overrides WHERE origin='https://a.test'", &.{}));
     try std.testing.expectEqual(Changes{}, try testApply(db, db, "{}"));
     try std.testing.expectEqual(Changes{}, try testApply(db, db, "{\"zoom.sites\":{},\"permissions.sites\":{}}"));
+}
+
+test "cutting unused sidebar space is application-wide and off until chosen" {
+    const pool = o.pool();
+    defer o.release(pool);
+    const regular = try sql.Database.openEphemeral();
+    defer regular.deinit();
+    const private = try sql.Database.openEphemeral();
+    defer private.deinit();
+    var status = testStatus();
+    try std.testing.expect(!try j.boolValue(j.get(j.get(try snapshot(regular, status), "values"), "tabs.sidebarCut")));
+    status.sidebar_cut = true;
+    try std.testing.expect(try j.boolValue(j.get(j.get(try snapshot(regular, status), "values"), "tabs.sidebarCut")));
+    // A private window's choice is stored for every window, and redraws them.
+    const on = try testApply(private, regular, "{\"tabs.sidebarCut\":true}");
+    try std.testing.expect(on.appearance and !on.tabs);
+    try std.testing.expectEqualStrings("1", o.text(try regular.setting("tabs.sidebarCut")));
+    try std.testing.expect(try private.setting("tabs.sidebarCut") == null);
+    _ = try testApply(regular, regular, "{\"tabs.sidebarCut\":null}");
+    try std.testing.expectEqualStrings("0", o.text(try regular.setting("tabs.sidebarCut")));
+    try std.testing.expectError(error.MixedScopes, testApply(private, regular, "{\"tabs.sidebarCut\":true,\"tabs.vertical\":true}"));
+    try std.testing.expectError(error.InvalidParameters, testApply(regular, regular, "{\"tabs.sidebarCut\":1}"));
 }
 
 test "settings mutations private patches route global values and reject mixed scopes before writes" {

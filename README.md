@@ -1,5 +1,7 @@
 # Broder
 
+> Browser I always wanted, but never had.
+
 A macOS browser written in Zig, using AppKit for native UI, WebKit for web
 content, and SQLite for profile storage and history filtering. Small
 Objective-C bridges handle blocks and native event ownership. The build does
@@ -263,6 +265,11 @@ context menu. The command palette offers **Switch to Vertical Tabs** or
 between the sidebar and the page to resize the sidebar, from 140 to 600 points;
 double-click the edge to restore the default 242. The width applies to every
 window and is remembered.
+
+**Cut unused sidebar space** in Settings, off by default, ends the sidebar
+below the last tab. The window leaves the rest of that column out, so whatever
+is behind it shows there and takes the clicks. The cut follows the tabs as they
+open and close, and goes away in full screen or when the tabs reach the bottom.
 
 **New Tab** (`⌘T` or the plus button) immediately creates and selects a tab.
 Its native command palette sits directly on the window glass, in the same

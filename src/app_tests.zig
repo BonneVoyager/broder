@@ -471,7 +471,7 @@ fn expectSolidWindow(w: *Window) !void {
     try std.testing.expectEqual(@as(f64, 1), send(send(w.native, "backgroundColor", Id, .{}), "alphaComponent", f64, .{}));
     try std.testing.expect(w.backdrop == null and w.window_glass == null);
     // Check AppKit's own background behind the content view as well as ours.
-    for ([_]Id{ w.root, send(w.root, "superview", Id, .{}) }) |parent| {
+    for ([_]Id{ w.background, w.root, send(w.root, "superview", Id, .{}) }) |parent| {
         const children = send(parent, "subviews", Id, .{});
         for (0..send(children, "count", usize, .{})) |i| {
             const child = send(children, "objectAtIndex:", Id, .{i});
@@ -522,7 +522,7 @@ test "window glass defaults to regular and switching it off removes desktop effe
             continue;
         }
         try std.testing.expect(!send(w.native, "isOpaque", bool, .{}));
-        const children = send(w.root, "subviews", Id, .{});
+        const children = send(w.background, "subviews", Id, .{});
         try std.testing.expectEqual(w.backdrop, send(children, "objectAtIndex:", Id, .{@as(usize, 0)}));
         try std.testing.expectEqual(w.window_glass, send(children, "objectAtIndex:", Id, .{@as(usize, 1)}));
         try std.testing.expectEqual(native_ui.bounds(w.root), native_ui.bounds(w.backdrop));
@@ -7095,6 +7095,85 @@ test "vertical tabs header shares the selected tab menu and palette switches bot
     };
     try std.testing.expect(found);
     try std.testing.expect(broder_test_desktop_isolated());
+}
+
+test "cutting unused sidebar space is off until chosen, then leaves it out of the window" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    w.ensureWebView(w.selected().?);
+    w.dismissPalette();
+    const mask = struct {
+        fn of(view: Id) Id {
+            return send(send(view, "layer", Id, .{}), "mask", Id, .{});
+        }
+    }.of;
+    // Off by default: vertical tabs keep the whole window, which AppKit paints.
+    try w.setVerticalTabs(true);
+    try std.testing.expect(!app.sidebar_cut and w.cut == null and mask(w.background) == null);
+    try std.testing.expect(send(w.cut_tracker, "isHidden", bool, .{}));
+    try std.testing.expect(send(w.native, "isOpaque", bool, .{}));
+
+    // Horizontal tabs have no sidebar to cut.
+    try w.setVerticalTabs(false);
+    try patchSettings(w, testSettingsPatch("tabs.sidebarCut", j.boolean(true)));
+    try std.testing.expectEqualStrings("1", o.text(try app.database.?.setting("tabs.sidebarCut")));
+    try std.testing.expect(app.sidebar_cut and w.cut == null and mask(w.background) == null);
+    try std.testing.expect(send(w.native, "isOpaque", bool, .{}));
+
+    try w.setVerticalTabs(true);
+    // The cut starts below the New Tab row and takes the rest of the column.
+    const size = native_ui.bounds(w.root).size;
+    const rows = content_top + w.new_tab_button.?.view().frame().origin.y + tab_strip.row_height;
+    try std.testing.expectEqual(o.rect(0, rows + 8, app.content_inset + tab_strip.sidebar_width, size.height - rows - 8), w.cut.?);
+    try std.testing.expect(mask(w.background) != null);
+    // AppKit would paint a solid window across the cut, so the background view paints the color.
+    try std.testing.expect(!send(w.native, "isOpaque", bool, .{}));
+    try std.testing.expectEqual(@as(f64, 0), send(send(w.native, "backgroundColor", Id, .{}), "alphaComponent", f64, .{}));
+    try std.testing.expectEqual(@as(f64, 1), send(send(w.background, "fill", Id, .{}), "alphaComponent", f64, .{}));
+    // Clicks in the cut go to whatever shows there.
+    try std.testing.expect(!send(w.cut_tracker, "isHidden", bool, .{}));
+    try std.testing.expectEqual(w.cut.?, v(w.cut_tracker).frame());
+    // Every window follows, and a new one starts with the cut.
+    const other = try makeWindow(null, null);
+    try std.testing.expect(other.vertical_tabs and other.cut != null and mask(other.background) != null);
+
+    // The palette dims the window in its shape and keeps the clicks on itself.
+    try w.presentPalette(true);
+    try std.testing.expect(w.overlay != null and mask(w.scrim) != null);
+    try std.testing.expectEqual(native_ui.bounds(w.root), v(w.scrim).frame());
+    try std.testing.expect(send(w.cut_tracker, "isHidden", bool, .{}));
+    w.dismissPalette();
+    try std.testing.expect(w.scrim == null and !send(w.cut_tracker, "isHidden", bool, .{}));
+
+    // Nothing shows behind a full-screen window.
+    w.full_screen = true;
+    w.layout();
+    try std.testing.expect(w.cut == null and mask(w.background) == null);
+    try std.testing.expect(send(w.native, "isOpaque", bool, .{}));
+    w.full_screen = false;
+    w.layout();
+    try std.testing.expect(w.cut != null);
+
+    // Each tab moves the cut down a row, until the tabs reach the bottom.
+    const top = w.cut.?.origin.y;
+    _ = try w.store.add(.web, null, true);
+    try w.sync();
+    try std.testing.expectEqual(top + 35, w.cut.?.origin.y);
+    for (0..30) |_| _ = try w.store.add(.web, null, true);
+    try w.sync();
+    try std.testing.expect(w.cut == null and mask(w.background) == null);
+    try std.testing.expect(send(w.cut_tracker, "isHidden", bool, .{}));
+    try std.testing.expect(send(w.native, "isOpaque", bool, .{}));
+
+    // Switching it off makes every window whole again.
+    try patchSettings(w, testSettingsPatch("tabs.sidebarCut", j.nullValue()));
+    try std.testing.expectEqualStrings("0", o.text(try app.database.?.setting("tabs.sidebarCut")));
+    try std.testing.expect(!app.sidebar_cut and other.cut == null and mask(other.background) == null);
+    try std.testing.expect(send(other.cut_tracker, "isHidden", bool, .{}));
+    try std.testing.expect(send(other.native, "isOpaque", bool, .{}));
 }
 
 test "vertical tabs menu toggles layout scrolling drag axis and isolated preferences" {

@@ -35,6 +35,7 @@ The shared client exports `settings.get()` and `settings.patch({...})`.
     "links.sites": {"https://example.com": {"magnet": {"app": "Transmission", "default": true}}},
     "adblock.enabled": false,
     "display.highRefreshRate": false,
+    "tabs.sidebarCut": false,
     "search.engine": "duckduckgo",
     "search.agent": null,
     "appearance.glass": "regular",
@@ -86,6 +87,7 @@ await settings.patch({
 | `links.sites` | Object of origins to maps of URL schemes; a scheme's `null` stops that site opening those links without asking, an origin's `null` removes all its schemes. Any other value is rejected: sites are allowed only from the app prompt |
 | `adblock.enabled` | Boolean; `null` resets to false; enabling requires an installed filter |
 | `display.highRefreshRate` | Boolean; `null` resets to false; true lets pages render at the display's full refresh rate (e.g. 120 fps) instead of ~60 fps, for web views created afterwards |
+| `tabs.sidebarCut` | Boolean; `null` resets to false; true makes a window with vertical tabs end its sidebar below the last tab and leave the rest of that column out, so whatever is behind the window shows there. Application-wide |
 | `search.engine` | An id from `status.engines`. Return uses this engine. `null` restores `"duckduckgo"`. |
 | `search.agent` | An id from `status.agents`, or `null` to disable agent results. The palette offers the selected agent after the engine in regular windows when it is installed. A chat website such as `duckai` is always available and is offered in private windows too. |
 | `appearance.glass` | `"regular"`, `"clear"` or `"none"` (solid). `null` resets to `"regular"`. Frost applies only with glass enabled. Reduce Transparency forces a solid window. |
