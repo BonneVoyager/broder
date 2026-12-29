@@ -190,3 +190,19 @@ void broder_appearance_frame(NSView *content, NSView *shadow, long border, doubl
     endpoints(rim, 150);
     [CATransaction commit];
 }
+
+// A tab symbol is a mask over a solid color. Resolve its tint alongside
+// the title when AppKit draws the tab or switches appearance.
+@interface BroderTabGlyph : NSView
+@property(weak) CALayer *picture;
+@property(weak) NSTextField *titleField;
+@end
+
+@implementation BroderTabGlyph
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (BOOL)wantsUpdateLayer { return YES; }
+- (void)updateLayer {
+    if (self.picture.mask) self.picture.backgroundColor = self.titleField.textColor.CGColor;
+}
+@end

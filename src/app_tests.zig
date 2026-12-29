@@ -4631,6 +4631,52 @@ fn testDownloadProgressEvents() !void {
     try app.database.?.execute("DELETE FROM settings WHERE key='downloads.directory'", &.{});
 }
 
+test "downloads page background follows the window appearance" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    defer closeWindow(w);
+    try w.setVerticalTabs(true);
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 1024, .height = 560 }});
+    const light = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str("NSAppearanceNameAqua")});
+    const dark = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str("NSAppearanceNameDarkAqua")});
+    const previous = o.retain(send(o.cls("NSAppearance"), "currentAppearance", Id, .{}));
+    defer o.release(previous);
+    defer send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{previous});
+    send(w.native, "setAppearance:", void, .{light});
+    send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{dark});
+    try perform(w, .downloads);
+    try std.testing.expect(w.downloads_page != null);
+    for ([_]Id{ light, dark }, 0..) |appearance, index| {
+        send(w.native, "setAppearance:", void, .{appearance});
+        send(w.root, "displayIfNeeded", void, .{});
+        if (getenv("BRODER_SNAPSHOT")) |path| {
+            var buffer: [1024]u8 = undefined;
+            try snapshot(w, try std.fmt.bufPrint(&buffer, "{s}-{s}.png", .{ std.mem.span(path), if (index == 0) "light" else "dark" }));
+        }
+        const space = send(o.cls("NSColorSpace"), "sRGBColorSpace", Id, .{});
+        // Check the title bar inset and the body of the transparent list.
+        for ([_]f64{ 8, 200 }) |y| {
+            const area = o.rect(40, y, 8, 8);
+            const bitmap = send(w.content, "bitmapImageRepForCachingDisplayInRect:", Id, .{area});
+            send(w.content, "cacheDisplayInRect:toBitmapImageRep:", void, .{ area, bitmap });
+            const pixel = send(bitmap, "colorAtX:y:", Id, .{ @as(isize, 2), @as(isize, 2) });
+            const rgb = send(pixel, "colorUsingColorSpace:", Id, .{space});
+            const level = send(rgb, "redComponent", f64, .{});
+            try std.testing.expect(if (index == 0) level > 0.8 else level < 0.35);
+        }
+        const contents = w.selected().?.cell.?.contents;
+        // The hidden test window may not have drawn its sidebar yet.
+        send(ui.native.id(contents.glyph), "display", void, .{});
+        const tint = send(contents.picture, "backgroundColor", Id, .{}) orelse return error.MissingTabSymbolColor;
+        const ink = send(o.cls("NSColor"), "colorWithCGColor:", Id, .{tint});
+        const red = send(send(ink, "colorUsingColorSpace:", Id, .{space}), "redComponent", f64, .{});
+        try std.testing.expect(if (index == 0) red < 0.35 else red > 0.8);
+    }
+}
+
 test "rui downloads page and notice dialog work live in Broder" {
     const p = o.pool();
     defer o.release(p);

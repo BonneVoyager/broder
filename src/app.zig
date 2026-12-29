@@ -1194,8 +1194,9 @@ pub const Window = struct {
         }
         if (self.native_page != null) {
             native_ui.frame(self.native_page, page_bounds);
-            native_ui.background(self.native_page, background, 0);
-            if (self.downloads_page) |page| page.setFrame(native_ui.bounds(self.native_page));
+            if (self.downloads_page) |page| {
+                page.setFrame(native_ui.bounds(self.native_page));
+            } else native_ui.background(self.native_page, background, 0);
         }
         if (self.overlay != null) native_ui.frame(self.overlay, o.rect(0, 0, size.width, size.height));
         if (self.surface != null and self.dialog != null) {
@@ -1704,11 +1705,15 @@ pub const Window = struct {
     fn renderNative(self: *Window, kind: model.Kind) !void {
         self.clearNativePage();
         const page = native_ui.view("BroderView", native_ui.bounds(self.content));
-        native_ui.background(page, self.contentBackground(self.selected()), 0);
         native_ui.add(self.content, page);
         o.release(page);
         self.native_page = page;
         if (kind == .downloads) {
+            // The transparent list needs an appearance-aware fill across the
+            // entire page, including the title bar inset in vertical mode.
+            const background = broder_window_background(page);
+            send(background, "setAutoresizingMask:", void, .{@as(usize, 18)});
+            broder_window_background_fill(background, if (self.mode == .private) privateColor(0.30) else native_ui.color("windowBackgroundColor"));
             const dl_page = try downloads_page.DownloadsPage.create(self);
             errdefer dl_page.destroy();
             dl_page.setFrame(native_ui.bounds(page));
