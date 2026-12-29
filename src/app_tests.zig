@@ -7657,6 +7657,89 @@ fn testUnfinishedPDFSave(w: *Window, files: TestFiles) !void {
     }
 }
 
+test "page find bar follows the window appearance and keeps feedback clear of the query" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, a.url("about:blank"));
+    defer closeWindow(w);
+    try testFilePage(w.web());
+    const light = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str("NSAppearanceNameAqua")});
+    const dark = send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str("NSAppearanceNameDarkAqua")});
+    const previous = o.retain(send(o.cls("NSAppearance"), "currentAppearance", Id, .{}));
+    defer o.release(previous);
+    defer send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{previous});
+    send(w.native, "setAppearance:", void, .{light});
+    send(o.cls("NSAppearance"), "setCurrentAppearance:", void, .{dark});
+    try perform(w, .find);
+    try testTypeText(w, "for");
+    const deadline = model.now() + 4;
+    while (!eqText(send(w.find_message, "stringValue", Id, .{}), "No matches") and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings("No matches", ui.native.label(w.find_message).text());
+    const input = v(w.find_input).frame();
+    const message = v(w.find_message).frame();
+    try std.testing.expect(input.origin.x + input.size.width <= message.origin.x);
+    for ([_]Id{ light, dark }, 0..) |appearance, index| {
+        send(w.native, "setAppearance:", void, .{appearance});
+        send(w.find_panel, "displayIfNeeded", void, .{});
+        if (getenv("BRODER_SNAPSHOT")) |path| {
+            var buffer: [1024]u8 = undefined;
+            try snapshotRegion(w.find_panel, native_ui.bounds(w.find_panel), try std.fmt.bufPrint(&buffer, "{s}.find-{s}.png", .{ std.mem.span(path), if (index == 0) "light" else "dark" }));
+        }
+        const bg = send(send(w.find_panel, "layer", Id, .{}), "backgroundColor", Id, .{});
+        const rgb = send(send(o.cls("NSColor"), "colorWithCGColor:", Id, .{bg}), "colorUsingColorSpace:", Id, .{send(o.cls("NSColorSpace"), "sRGBColorSpace", Id, .{})});
+        const level = send(rgb, "redComponent", f64, .{});
+        try std.testing.expect(if (index == 0) level > 0.75 else level < 0.35);
+    }
+    ui.native.textField(w.find_input).selectAll();
+    try std.testing.expect(broder_test_key(w.native, "\x7f", 0, 51));
+    try std.testing.expectEqualStrings("", ui.native.textField(w.find_input).text());
+    try std.testing.expectEqualStrings("", ui.native.label(w.find_message).text());
+}
+
+fn clickFindButton(w: *Window, label: []const u8) !void {
+    const children = send(w.find_panel, "subviews", Id, .{});
+    for (0..send(children, "count", usize, .{})) |i| {
+        const child = send(children, "objectAtIndex:", Id, .{i});
+        if (j.is(child, "NSButton") and eqText(send(child, "accessibilityLabel", Id, .{}), label)) return testClick(child);
+    }
+    return error.MissingFindButton;
+}
+
+test "page find bar navigates matches and returns focus to the page" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, a.url("about:blank"));
+    defer closeWindow(w);
+    const web = w.web();
+    try testFilePage(web);
+    o.release(try testJavaScript(web, "document.body.innerHTML='<p>fox</p><p>fox</p><p>fox</p>'; true"));
+    try std.testing.expect(try testShortcut(w, "f", command, 3));
+    try testTypeText(w, "fox");
+    try testWaitScript(web, "getSelection().toString() === 'fox'");
+    o.release(try testJavaScript(web, "window.startMatch = getSelection().anchorNode.parentElement; window.nextMatch = startMatch.nextElementSibling || document.body.firstElementChild; true"));
+    const next = "getSelection().anchorNode.parentElement === nextMatch";
+    const start = "getSelection().anchorNode.parentElement === startMatch";
+    try clickFindButton(w, "Next match");
+    try testWaitScript(web, next);
+    try clickFindButton(w, "Previous match");
+    try testWaitScript(web, start);
+    try std.testing.expect(broder_test_key(w.native, "\r", 0, 36));
+    try testWaitScript(web, next);
+    try std.testing.expect(broder_test_key(w.native, "\r", shift, 36));
+    try testWaitScript(web, start);
+    try std.testing.expect(try testShortcut(w, "\x1b", 0, 53));
+    try std.testing.expect(w.find_panel == null);
+    try std.testing.expect(send(w.native, "firstResponder", Id, .{}) == web);
+    try perform(w, .find);
+    try clickFindButton(w, "Close Find");
+    try std.testing.expect(w.find_panel == null);
+    try std.testing.expect(send(w.native, "firstResponder", Id, .{}) == web);
+}
+
 test "browser menus route redo and selected text into page find" {
     const pool = o.pool();
     defer o.release(pool);
