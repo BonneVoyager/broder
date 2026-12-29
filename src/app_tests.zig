@@ -2546,6 +2546,27 @@ extern "c" fn broder_test_key_fallback_count() usize;
 extern "c" fn broder_test_key_fallback_remove() void;
 extern "c" fn broder_test_key_up(Id, [*:0]const u8, usize, u16) bool;
 
+test "Control-Shift-R reloads the selected page from origin" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = broder_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer broder_test_private_server_stop(server);
+    var buffer: [128]u8 = undefined;
+    const w = try makeWindow(null, a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/reload", .{port})));
+    defer closeWindow(w);
+    const tab = w.selected().?;
+    const initial = try waitForVisit(tab, null);
+    try std.testing.expect(try testShortcut(w, "R", control | shift, 15));
+    _ = try waitForVisit(tab, initial);
+    const header = try testJavaScript(tab.web, "document.body.textContent");
+    defer o.release(header);
+    try std.testing.expectEqualStrings("no-cache", o.text(header));
+}
+
 test "recently closed windows share the reopen shortcut and appear in menu and palette" {
     const pool = o.pool();
     defer o.release(pool);

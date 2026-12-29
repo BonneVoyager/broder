@@ -148,6 +148,7 @@ fn website(connection: *Connection, request: *const Request, arena: Allocator) !
         return page(connection, "<!doctype html><title>OAuth callback</title><h1>Callback reached</h1>");
     }
 
+    if (eql(u8, target, "/reload")) return connection.reply(200, "text/plain", request.header("cache-control") orelse "default", &.{});
     if (eql(u8, target, "/playback")) return page(connection,
         \\<!doctype html><title>Playback fixture</title>
         \\<video id="video" src="/playback.mp4" loop playsinline controls></video>
