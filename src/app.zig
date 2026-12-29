@@ -2623,6 +2623,10 @@ fn keyEquivalent(self: Id, _: o.Sel, event: Id) callconv(.c) bool {
         perform(w, action) catch |err| report(err);
         return true;
     }
+    if (modifiers == control | shift and std.ascii.eqlIgnoreCase(o.text(chars), "r")) {
+        perform(w, .reload_origin) catch |e| report(e);
+        return true;
+    }
     // Resolve privacy-sensitive creation before WebKit/native menu matching.
     if (modifiers == command | shift and (eqText(chars, "n") or eqText(chars, "N"))) {
         perform(w, .new_private_window) catch |e| report(e);

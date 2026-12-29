@@ -294,6 +294,8 @@ macOS app with the original callback URL. Subframe navigations and download
 requests cannot launch apps; internal and extension URLs keep their separate
 navigation rules.
 
+Press `⌘R` to reload the current page. For **Reload from Origin**, use
+`⌃⇧R` (Ctrl+Shift+R) or `⌥⌘R`.
 If an HTTP(S) destination fails to load, an error page keeps that destination
 in Open Location. Reload retries the failed address, including after a redirect.
 
