@@ -313,3 +313,43 @@ static NSImage *fileTabImage(NSURL *url) {
         }];
 }
 @end
+
+// The edge between the vertical tab sidebar and the page. Dragging it resizes
+// the sidebar; a double click restores the default width.
+void broder_sidebar_resize(void *window, double x, bool finished);
+
+@interface BroderSidebarResizer : NSView
+@end
+
+@implementation BroderSidebarResizer
+- (BOOL)isFlipped { return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (void)resetCursorRects { [self addCursorRect:self.bounds cursor:NSCursor.resizeLeftRightCursor]; }
+- (void)mouseDown:(NSEvent *)event {
+    NSWindow *window = self.window;
+    if (event.clickCount == 2) {
+        broder_sidebar_resize((__bridge void *)window, NAN, true);
+        return;
+    }
+    // Keep the grabbed point under the pointer: the sidebar's edge is three points in.
+    CGFloat grab = [self convertPoint:event.locationInWindow fromView:nil].x - 3;
+    CGFloat edge = NSMinX(self.frame) + 3;
+    while (self.window == window) {
+        NSEvent *next = [window nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp];
+        if (!next) return;
+        edge = [self.superview convertPoint:next.locationInWindow fromView:nil].x - grab;
+        BOOL finished = next.type == NSEventTypeLeftMouseUp;
+        broder_sidebar_resize((__bridge void *)window, edge, finished);
+        if (finished) return;
+    }
+}
+@end
+
+void *broder_sidebar_resizer(void *root) {
+    BroderSidebarResizer *resizer = [[BroderSidebarResizer alloc] initWithFrame:NSZeroRect];
+    resizer.hidden = YES;
+    resizer.accessibilityLabel = @"Resize Tab Sidebar";
+    [(__bridge NSView *)root addSubview:resizer];
+    return (__bridge void *)resizer;
+}

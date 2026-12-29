@@ -1,5 +1,7 @@
 # Broder
 
+> Browser I always wanted, but never had.
+
 A macOS browser written in Zig, using AppKit for native UI, WebKit for web
 content, and SQLite for profile storage and history filtering. Small
 Objective-C bridges handle blocks and native event ownership. The build does
@@ -96,8 +98,10 @@ and OS dialogs; Downloads still uses its native page.
 
 Settings includes default-browser selection, phone-passkey status, zoom,
 EasyList, website permissions, the download folder and profile-folder access.
-Default-browser and EasyList controls apply across windows, including private
-windows. Other settings follow the current browsing session. History uses
+Default-browser, search and EasyList controls apply across windows, including private
+windows. Site permissions and zoom follow the current browsing session. The search field
+at the top shows only the settings that match, by name, description, menu
+choice or website, and marks the words it found. History uses
 Unicode search and Load More pagination; selecting a result preserves its exact
 visit identity. Internal pages do not create browsing-history records.
 
@@ -116,15 +120,22 @@ text; no frontend framework or remote assets are required.
 ## Agent search
 
 In **Settings → Search**, choose **DuckDuckGo** (the default), **Brave Search**, **Kagi**,
-**Ecosia**, or **Google** as the search engine. Return searches the selected engine. The separate **Agent**
-setting offers installed providers. Choose **Codex** to add a second result, or
-**None** for web search alone. Existing profiles that selected Codex keep it.
-Press ↓ then Return to ask the agent, or ↓ then ⌘↵ to open its chat in a
-background tab. Private windows use the selected search engine.
+**Ecosia**, **Google**, or **Duck.ai** as the search engine. Under **Search agent**,
+choose **Codex** if installed, **Duck.ai**, or **None** for the engine alone.
+
+**Default search** starts on **Search engine**. Choose **Search agent** to put
+the agent first for ordinary queries. Press Return to use the first result,
+↓ then Return to use the other, or ⌘↵ to open the selected result in a
+background tab. The choice applies to all windows. If the agent is unavailable
+or disabled, Broder uses the engine and keeps your preference.
+
+Private windows allow Duck.ai and exclude Codex. Duck.ai opens an ordinary
+tab at `https://duck.ai/chat?q=…&bang=true&prompt=1` and sends the query as
+the chat's first prompt. Choosing it as both engine and agent gives one result.
 
 Type a shortcut at either end of a palette query, such as `!g red pandas`,
 `red pandas!g`, or `red pandas !g`, then press Return to search that service. Supported shortcuts include Brave Search
-(`!brave`), Kagi (`!kagi`), Ecosia (`!ecosia`), Google (`!g`), Wikipedia
+(`!brave`), Kagi (`!kagi`), Ecosia (`!ecosia`), Google (`!g`), Duck.ai (`!ai`), Wikipedia
 (`!w`), YouTube (`!yt`), GitHub (`!gh`), Reddit (`!r`), Amazon (`!a`) and Stack
 Overflow (`!so`). Pasted shortcuts and shortcuts inside a sentence stay literal
 in the palette. Backspace in an empty service search restores normal input.
@@ -148,8 +159,8 @@ relays requests through WebKit message handlers; the realm talks to
 `codex app-server` through the same bridge. Codex runs read-only, with
 approvals off, in an empty directory inside the profile. The server starts only
 once an agent is chosen. Codex itself is one `codex app-server` process shared
-by every chat: it starts when you select **Ask Agent**
-in the palette or open a chat tab, and stops after half an
+by every chat. It starts when **Ask Agent** is highlighted in the palette
+(including by default) or you open a chat tab, and stops after half an
 hour without use. See [agent search](docs/agent-search.md) for the
 architecture, the bridge protocol, what the port exposes and how to add another
 agent. Set `BRODER_CODEX_PATH` to use a specific `codex` executable.
@@ -254,7 +265,15 @@ typed UI API checks properties and handlers at compile time.
 
 In vertical mode, right-click the sidebar header to use the selected tab's
 context menu. The command palette offers **Switch to Vertical Tabs** or
-**Switch to Horizontal Tabs**, according to the current layout.
+**Switch to Horizontal Tabs**, according to the current layout. Drag the edge
+between the sidebar and the page to resize the sidebar, from 140 to 600 points;
+double-click the edge to restore the default 242. The width applies to every
+window and is remembered.
+
+**Cut unused sidebar space** in Settings, off by default, ends the sidebar
+below the last tab. The window leaves the rest of that column out, so whatever
+is behind it shows there and takes the clicks. The cut follows the tabs as they
+open and close, and goes away in full screen or when the tabs reach the bottom.
 
 **New Tab** (`⌘T` or the plus button) immediately creates and selects a tab.
 Its native command palette sits directly on the window glass, in the same
@@ -264,9 +283,9 @@ switching or moving between windows. Escape clears the draft while keeping the
 embedded palette visible. On web pages, Escape still dismisses the overlay.
 **Reopen Last Closed** (`⇧⌘T`) restores the most recently closed tab or window.
 The File menu and command palette also offer separate commands for each.
-Ambiguous input such as `immiseration.`, `3.14`, or an email address searches the
-web. Domains, IP addresses, `localhost`, and explicit URLs open directly. Prefix
-input with `? ` to force a web search (for example, `? example.com`), or use
+Ambiguous input such as `immiseration.`, `3.14`, or an email address uses the
+default search. Domains, IP addresses, `localhost`, and explicit URLs open directly. Prefix
+input with `? ` to force a search (for example, `? example.com`), or use
 `http://` / `https://` to explicitly navigate to an unusual hostname.
 
 HTTP and JavaScript redirects follow local OAuth callbacks across hosts and

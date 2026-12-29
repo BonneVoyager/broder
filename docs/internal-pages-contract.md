@@ -35,8 +35,10 @@ The shared client exports `settings.get()` and `settings.patch({...})`.
     "links.sites": {"https://example.com": {"magnet": {"app": "Transmission", "default": true}}},
     "adblock.enabled": false,
     "display.highRefreshRate": false,
+    "tabs.sidebarCut": false,
     "search.engine": "duckduckgo",
     "search.agent": null,
+    "search.default": "engine",
     "appearance.glass": "regular",
     "appearance.frost": 1,
     "appearance.tint": null,
@@ -56,14 +58,15 @@ The shared client exports `settings.get()` and `settings.patch({...})`.
     "defaultBrowser": {"isDefault": false, "pending": false, "error": ""},
     "passkeysAvailable": true,
     "adblock": {"installed": false, "updating": false, "status": "", "summary": ""},
-    "engines": [{"id": "duckduckgo", "name": "DuckDuckGo"}, {"id": "brave", "name": "Brave Search"}, {"id": "kagi", "name": "Kagi"}, {"id": "ecosia", "name": "Ecosia"}, {"id": "google", "name": "Google"}],
-    "agents": [{"id": "codex", "name": "Codex", "available": true}]
+    "engines": [{"id": "duckduckgo", "name": "DuckDuckGo"}, {"id": "brave", "name": "Brave Search"}, {"id": "kagi", "name": "Kagi"}, {"id": "ecosia", "name": "Ecosia"}, {"id": "google", "name": "Google"}, {"id": "duckai", "name": "Duck.ai"}],
+    "agents": [{"id": "codex", "name": "Codex", "available": true}, {"id": "duckai", "name": "Duck.ai", "available": true}]
   }
 }
 ```
 
-`status.agents` lists every agent Broder can launch; `available` is true when
-its executable is installed on this Mac.
+`status.agents` lists every agent Broder can ask; `available` is true when
+a launched agent's executable is installed on this Mac, and always for a chat
+website such as Duck.ai.
 
 `settings.patch` is the only settings-write method. Its params are the patch
 object itself; omitted keys remain unchanged. For example:
@@ -85,8 +88,10 @@ await settings.patch({
 | `links.sites` | Object of origins to maps of URL schemes; a scheme's `null` stops that site opening those links without asking, an origin's `null` removes all its schemes. Any other value is rejected: sites are allowed only from the app prompt |
 | `adblock.enabled` | Boolean; `null` resets to false; enabling requires an installed filter |
 | `display.highRefreshRate` | Boolean; `null` resets to false; true lets pages render at the display's full refresh rate (e.g. 120 fps) instead of ~60 fps, for web views created afterwards |
-| `search.engine` | An id from `status.engines`. Return uses this engine. `null` restores `"duckduckgo"`. |
-| `search.agent` | An id from `status.agents`, or `null` to disable agent results. The palette offers the selected agent after the engine in regular windows when it is installed. |
+| `tabs.sidebarCut` | Boolean; `null` resets to false; true makes a window with vertical tabs end its sidebar below the last tab and leave the rest of that column out, so whatever is behind the window shows there. Application-wide |
+| `search.engine` | An id from `status.engines`. `null` restores `"duckduckgo"`. |
+| `search.agent` | An id from `status.agents`, or `null` to disable agent results. Installed agents are available in regular windows. Chat websites such as `duckai` are available in private windows too. |
+| `search.default` | `"engine"` or `"agent"` selects which search option the palette offers first for ordinary queries. `null` restores `"engine"`. If the agent is disabled or unavailable in the current window, the engine handles searches without changing the saved preference. |
 | `appearance.glass` | `"regular"`, `"clear"` or `"none"` (solid). `null` resets to `"regular"`. Frost applies only with glass enabled. Reduce Transparency forces a solid window. |
 | `appearance.frost`, `appearance.tintStrength`, `appearance.grain`, `appearance.frameShadow` | Number from 0 through 1, stored to two decimals; `null` resets (frost 1, tint strength 0.4, grain 0, shadow 0) |
 | `appearance.tint`, `appearance.tintSecondary` | `"#rrggbb"` color (stored lowercase) or `null` for no tint / a solid tint without gradient |
@@ -116,7 +121,7 @@ invalidation events occur only after commit. An empty patch succeeds without
 invalidating pages. Successful patches return `{}`. Forms retain focus and scroll.
 
 Profile values use the native caller's session. `adblock.enabled`,
-`display.highRefreshRate`, `search.engine`, `search.agent` and every `appearance.*` key are application-wide;
+`display.highRefreshRate`, `search.engine`, `search.agent`, `search.default` and every `appearance.*` key are application-wide;
 appearance changes restyle all open windows immediately. In private browsing, a patch
 mixing these global keys with profile keys is rejected
 with `MixedScopes` before writes; send separate patches for the separate scopes.

@@ -315,6 +315,7 @@ fn nativeModule(
     m.addCSourceFile(.{ .file = b.path("src/web_zoom.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/web_transient_ui.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/tab_drag.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
+    m.addCSourceFile(.{ .file = b.path("src/sidebar_cut.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/ui_callbacks.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/appearance_native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/favicon_bridge.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });

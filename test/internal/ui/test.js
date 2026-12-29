@@ -254,6 +254,9 @@ test('settings controls send only changed dotted keys, scoped map entries and re
   assert.equal(env.get('trails').checked, false);
   env.get('trails').checked = true;
   env.get('trails').dispatchEvent(new Event('change')); await tick();
+  assert.equal(env.get('sidebar-cut').checked, false);
+  env.get('sidebar-cut').checked = true;
+  env.get('sidebar-cut').dispatchEvent(new Event('change')); await tick();
   const patches = messages.filter(message => message.method === 'settings.patch').map(message => JSON.parse(JSON.stringify(message.params)));
   assert.deepEqual(patches, [
     { 'permissions.location': 'block' },
@@ -264,6 +267,7 @@ test('settings controls send only changed dotted keys, scoped map entries and re
     { 'adblock.enabled': false },
     { 'display.highRefreshRate': true },
     { 'tabs.trails': true },
+    { 'tabs.sidebarCut': true },
   ]);
   assert.deepEqual([...new Set(messages.map(message => message.method))].sort(), ['settings.get', 'settings.patch']);
 });
@@ -362,7 +366,7 @@ test('settings list sites allowed to open apps and remove one scheme at a time',
   assert.equal(env.get('app-links-empty').hidden, false);
 });
 
-test('settings selects the search engine and any installed agent independently', async () => {
+test('settings selects the search engine, agent and default independently', async () => {
   const patches = [];
   const data = settingsFixture();
   data.status.agents.push({ id: 'fixture', name: 'Fixture Agent', available: true });
@@ -374,20 +378,52 @@ test('settings selects the search engine and any installed agent independently',
     return reply(message, message.method === 'settings.get' ? data : {});
   });
   const engine = env.get('search-engine'), agent = env.get('search-agent');
+  const searchDefault = env.get('search-default'), hint = env.get('search-agent-status');
   assert.deepEqual(list(engine.options).map(o => o.textContent), ['DuckDuckGo', 'Brave Search', 'Kagi', 'Ecosia', 'Google']);
   assert.deepEqual(list(agent.options).map(o => o.textContent), ['None', 'Codex', 'Fixture Agent']);
   assert.equal(agent.value, '');
+  assert.equal(searchDefault.value, 'engine');
+  assert.equal(searchDefault.options[1].disabled, true);
   engine.value = 'brave'; engine.dispatchEvent(new Event('change')); await tick();
   agent.value = 'fixture'; agent.dispatchEvent(new Event('change')); await tick();
-  assert.match(env.get('search-agent-status').textContent, /ask Fixture Agent/);
+  assert.match(hint.textContent, /second search result to ask Fixture Agent/);
+  assert.equal(searchDefault.options[1].disabled, false);
+  searchDefault.value = 'agent'; searchDefault.dispatchEvent(new Event('change')); await tick();
+  assert.equal(searchDefault.value, 'agent');
+  assert.match(hint.textContent, /Return to ask Fixture Agent/);
   data.status.agents[1].available = false;
   env.context.__broderChanged({ kind: 'settings' }); await tick();
   assert.equal(agent.value, 'fixture');
   assert.equal(agent.options[2].textContent, 'Fixture Agent (not installed)');
+  assert.equal(searchDefault.value, 'agent');
+  assert.equal(searchDefault.options[1].disabled, true);
+  assert.match(hint.textContent, /uses your search engine/);
   agent.value = ''; agent.dispatchEvent(new Event('change')); await tick();
   assert.equal(engine.value, 'brave');
   assert.deepEqual(list(agent.options).map(o => o.textContent), ['None', 'Codex']);
-  assert.deepEqual(patches, [{ 'search.engine': 'brave' }, { 'search.agent': 'fixture' }, { 'search.agent': null }]);
+  assert.equal(searchDefault.value, 'agent');
+  assert.equal(searchDefault.disabled, false);
+  assert.match(hint.textContent, /uses your search engine until you choose an agent/);
+  searchDefault.value = 'engine'; searchDefault.dispatchEvent(new Event('change')); await tick();
+  assert.deepEqual(patches, [{ 'search.engine': 'brave' }, { 'search.agent': 'fixture' }, { 'search.default': 'agent' }, { 'search.agent': null }, { 'search.default': 'engine' }]);
+});
+
+test('search hints reflect private windows and matching Duck.ai choices', async () => {
+  const data = settingsFixture();
+  data.status.private = true;
+  data.status.engines.push({ id: 'duckai', name: 'Duck.ai' });
+  data.status.agents.push({ id: 'duckai', name: 'Duck.ai', available: true });
+  data.values['search.agent'] = 'codex';
+  data.values['search.default'] = 'agent';
+  const env = await environment('settings', message => reply(message, data));
+  const hint = env.get('search-agent-status');
+  assert.match(hint.textContent, /Private windows use your search engine/);
+  data.values['search.agent'] = 'duckai';
+  env.context.__broderChanged({ kind: 'settings' }); await tick();
+  assert.match(hint.textContent, /Return to ask Duck\.ai/);
+  data.values['search.engine'] = 'duckai';
+  env.context.__broderChanged({ kind: 'settings' }); await tick();
+  assert.match(hint.textContent, /appears once/);
 });
 
 test('settings native actions use the command enum independently of writable settings', async () => {
@@ -443,6 +479,70 @@ test('native patch validation errors restore the saved control value and keep th
   assert.equal(env.get('error').textContent, 'Zoom must be between 50% and 300%.');
 });
 
+test('settings search shows the settings that match under their headings and marks the words found', async () => {
+  const data = settingsFixture();
+  const env = await environment('settings', message => reply(message, data));
+  const search = async query => { env.get('search').value = query; env.get('search').dispatchEvent(new Event('input')); await tick(); };
+  const shown = element => element.getClientRects().length > 0;
+  const settings = () => list(env.document.querySelectorAll('#settings .setting')).filter(shown);
+  const headings = () => list(env.document.querySelectorAll('#settings h2, #settings .subheading')).filter(shown).map(heading => heading.textContent);
+  const marked = () => list(env.context.CSS.highlights.get('found')).map(String);
+  const everything = settings().length;
+  assert.equal(headings().length, 14);
+  assert.equal(shown(env.get('appearance-frame-radius-row')), false, 'only custom corners have a radius');
+
+  await search('grain');
+  assert.deepEqual(headings(), ['Appearance', 'Window']);
+  assert.deepEqual(settings(), [env.get('appearance-grain').closest('.setting')]);
+  assert.deepEqual(marked(), ['Grain']);
+  assert.equal(env.get('search-empty').textContent, '');
+
+  // A section's or group's name finds everything in it, and narrows with more words.
+  await search('APPEARANCE');
+  assert.deepEqual(headings(), ['Appearance', 'Window', 'Page frame']);
+  assert.equal(settings().length, 12);
+  assert.equal(marked()[0], 'Appearance');
+  await search('page frame');
+  assert.deepEqual(headings(), ['Appearance', 'Page frame']);
+  assert.deepEqual(settings().map(setting => setting.querySelector('label').textContent), ['Padding', 'Corners', 'Border', 'Shadow']);
+  await search('  appearance   border ');
+  assert.deepEqual(settings(), [env.get('appearance-frame-border').closest('.setting')]);
+  await search('default zoom');
+  assert.deepEqual(headings(), ['Zoom']);
+  assert.deepEqual(settings(), [env.get('default-zoom').closest('.setting')]);
+  assert.deepEqual(marked(), ['Zoom', 'Default', 'zoom', 'zoom', 'zoom']);
+
+  // A choice in a menu finds its setting, and a website everything kept for it.
+  await search('kagi');
+  assert.deepEqual(settings(), [env.get('search-engine').closest('.setting')]);
+  await search('default search');
+  assert.deepEqual(settings(), [env.get('search-default').closest('.setting')]);
+  assert.ok(shown(env.get('search-agent')), 'the agent choice stays visible with its default setting');
+  await search('example.com');
+  assert.deepEqual(headings(), ['Zoom', 'Links to Apps', 'Website Permissions']);
+  assert.deepEqual(settings(), [env.get('site-zoom').children[0], ...env.get('app-links').children, env.get('site-permissions').children[0]]);
+  assert.equal(shown(env.get('default-permissions')), false);
+
+  // The search still holds when the settings change under it.
+  await search('corner radius');
+  assert.deepEqual(settings(), [env.get('appearance-frame-corners').closest('.setting')]);
+  data.values['appearance.frameCorners'] = 'custom';
+  env.context.__broderChanged({ kind: 'settings' }); await tick();
+  assert.deepEqual(settings(), [env.get('appearance-frame-corners').closest('.setting'), env.get('appearance-frame-radius-row')]);
+  assert.deepEqual(marked().filter(word => word !== 'radius'), ['Corner', 'Corner']);
+
+  // The query is plain text, whatever it holds.
+  for (const query of ['.*', '(?:)', '[a-z', '\\']) {
+    await search(query);
+    assert.deepEqual(headings(), [], query);
+    assert.equal(env.get('search-empty').textContent, 'No settings match your search.');
+    assert.deepEqual(marked(), []);
+  }
+  await search(' ');
+  assert.equal(settings().length, everything + 1);
+  assert.equal(env.get('search-empty').textContent, '');
+  assert.deepEqual(marked(), []);
+});
 test('extensions require explicit permission-review consent and open the store without accepting source input', async () => {
   const data = extensionsFixture();
   data.pending = { ...extensionFixture(), token: 'review-token' };

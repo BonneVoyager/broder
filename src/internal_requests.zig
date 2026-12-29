@@ -38,8 +38,8 @@ extern "c" fn broder_is_default_browser() bool;
 extern "c" fn broder_default_browser_pending() bool;
 extern "c" fn broder_set_default_browser(*const fn (Id) callconv(.c) void) void;
 pub fn settingsSnapshot(w: *Window) !Id {
-    var agents: [agent.Harness.all.len]settings_service.AgentStatus = undefined;
-    for (agent.Harness.all, &agents) |harness, *entry| entry.* = .{ .harness = harness, .available = agent.installed(harness) };
+    var agents: [agent.Provider.all.len]settings_service.AgentStatus = undefined;
+    for (agent.Provider.all, &agents) |provider, *entry| entry.* = .{ .provider = provider, .available = provider.available() };
     return settings_service.snapshot(w.store.db, .{
         .private = w.mode == .private,
         .is_default = broder_is_default_browser(),
@@ -51,8 +51,10 @@ pub fn settingsSnapshot(w: *Window) !Id {
         .high_refresh_rate = highRefreshRate(),
         .vertical_tabs = w.vertical_tabs,
         .trails = w.trails,
+        .sidebar_cut = app.sidebar_cut,
         .search_engine = app.searchEngine(),
         .search_agent = if (app.database) |db| settings_service.searchAgent(db) else null,
+        .search_default = app.searchDefault(),
         .agents = &agents,
         .look = app.look,
         .adblock_updating = if (app.blocker) |b| b.updating else false,

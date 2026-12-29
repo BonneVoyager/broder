@@ -9,7 +9,7 @@ The test fixture opens `test/runner.html` in a hidden web view, which runs
 `resources/internal` in its own frame, with the native bridge replaced by
 mocked replies. No npm install or browser framework is required. The tests
 cover request limits and cancellation, errors, document nonce propagation,
-settings focus and private scope, picker cancellation, literal hostile text,
+settings focus, search and private scope, picker cancellation, literal hostile text,
 exact 64-bit visit identities, cursor pagination, stale search replies and
 refresh of expanded history.
 

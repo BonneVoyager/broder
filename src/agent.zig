@@ -21,6 +21,7 @@ const j = @import("internal_json.zig");
 const sql = @import("database.zig");
 const http = @import("agent_http.zig");
 const assets = @import("agent_assets");
+const engines = @import("omnibox/engine.zig");
 const Id = o.Id;
 const send = o.send;
 const str = o.string;
@@ -64,6 +65,33 @@ pub const Harness = enum {
         return switch (self) {
             .codex => "BRODER_CODEX_PATH",
         };
+    }
+};
+
+/// What the Agent setting can name: a harness Broder launches, or a chat
+/// website that takes the question in its address and needs nothing installed.
+pub const Provider = enum {
+    codex,
+    duckai,
+
+    pub const all = std.meta.tags(Provider);
+    pub fn harness(self: Provider) ?Harness {
+        return switch (self) {
+            .codex => .codex,
+            .duckai => null,
+        };
+    }
+    pub fn site(self: Provider) ?engines.Target {
+        return switch (self) {
+            .codex => null,
+            .duckai => engines.Engine.duckai.target(),
+        };
+    }
+    pub fn title(self: Provider) []const u8 {
+        return if (self.harness()) |launched| launched.title() else self.site().?.name;
+    }
+    pub fn available(self: Provider) bool {
+        return if (self.harness()) |launched| installed(launched) else true;
     }
 };
 

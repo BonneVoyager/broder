@@ -601,7 +601,13 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     NSURL *url = window.active.web.URL;
     return window.active && !window.active.web.loading && [url.scheme isEqual:@"https"] && BRChromeWebStoreID(url.absoluteString) != nil;
 }
-- (double)desiredWidth { return [self canInstall] ? BRToolbarLeading+BRToolbarInstallWidth+BRToolbarGap+BRToolbarButtonWidth : BRToolbarWidth(MIN((NSUInteger)4,[self actions].count)+1); }
+// With no action to show and nothing to install, the menu button alone would
+// only repeat the Extensions command, so the toolbar takes no room.
+- (double)desiredWidth {
+    if ([self canInstall]) return BRToolbarLeading+BRToolbarInstallWidth+BRToolbarGap+BRToolbarButtonWidth;
+    NSUInteger count=[self actions].count;
+    return count ? BRToolbarWidth(MIN((NSUInteger)4,count)+1) : 0;
+}
 - (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; [self refresh]; }
 - (NSButton *)button:(NSString *)label action:(SEL)action {
     BREActionButton *button = [BREActionButton buttonWithTitle:label target:self action:action];
@@ -651,9 +657,10 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     self.more.imagePosition=NSImageOnly;
     self.more.symbolConfiguration=[NSImageSymbolConfiguration configurationWithPointSize:16 weight:NSFontWeightRegular];
     self.more.accessibilityLabel = @"Extensions menu"; self.more.toolTip = @"Extensions";
-    self.more.hidden=slots==0;
+    BOOL empty=!install && actions.count==0;
+    self.more.hidden=slots==0 || empty;
     [self placeButton:self.more x:install && !self.add.hidden ? addWidth+BRToolbarGap : visible*(BRToolbarButtonWidth+BRToolbarGap) width:BRToolbarButtonWidth];
-    self.glass.hidden=slots==0;
+    self.glass.hidden=slots==0 || empty;
     self.glass.frame=NSMakeRect(BRToolbarLeading,(NSHeight(self.bounds)-BRToolbarHeight)/2,slots ? NSMaxX(self.more.frame) : 0,BRToolbarHeight);
     self.glass.contentView.frame=self.glass.bounds;
 }
