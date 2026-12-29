@@ -1472,7 +1472,8 @@ fn testSiblingFavicons() !void {
     defer broder_test_private_server_stop(server);
     const w = try makeWindowWithInitial(null, null, true);
     defer closeWindow(w);
-    try w.setTrails(true);
+    try w.setVerticalTabs(true);
+    try std.testing.expect(w.trailsShown());
     const parent = w.selected().?;
     var buffer: [128]u8 = undefined;
     try load(w, parent, a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/ui-check", .{port})));
@@ -1531,11 +1532,14 @@ fn testTabTrails() !void {
     // Horizontal tabs have no trails.
     try std.testing.expect(!w.vertical_tabs and !w.trailsShown());
     for (w.tabs.items) |tab| try std.testing.expectEqual(@as(usize, 0), tab.cell.?.depth);
-    // Trails live in the sidebar: the tab bar menu's Trails item turns them on and shows vertical tabs.
+    // Turn the default off, then back on through the menu to show the sidebar.
     const menu = send(ui.native.id(w.selected().?.cell.?.button), "menu", Id, .{});
     menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), menu);
     const trails_item = send(menu, "itemWithTitle:", Id, .{str("Trails")});
     try std.testing.expect(trails_item != null);
+    try std.testing.expectEqual(@as(isize, 1), send(trails_item, "state", isize, .{}));
+    send(menu, "performActionForItemAtIndex:", void, .{send(menu, "indexOfItem:", isize, .{trails_item})});
+    try std.testing.expect(!w.trails and !w.vertical_tabs);
     send(menu, "performActionForItemAtIndex:", void, .{send(menu, "indexOfItem:", isize, .{trails_item})});
     try std.testing.expectEqual(@as(isize, 1), send(trails_item, "state", isize, .{}));
     try std.testing.expect(w.vertical_tabs and w.trailsShown());
@@ -6410,12 +6414,18 @@ test "settings page switches vertical tabs and trails in every window of its pro
     const private = try makeWindowMode(null, null, true, .private, null);
     try perform(w, .settings);
     const web = w.web();
-    try testWaitScript(web, "document.getElementById('settings')?.hidden === false && document.getElementById('trails').checked === false && document.getElementById('vertical-tabs').checked === false");
+    try testWaitScript(web, "document.getElementById('settings')?.hidden === false && document.getElementById('trails').checked === true && document.getElementById('vertical-tabs').checked === false");
+    try std.testing.expect(private.trails and !private.vertical_tabs);
+    o.release(try testJavaScript(web, "document.getElementById('trails').click();true"));
+    try testWaitScript(web, "document.getElementById('trails').disabled === false && document.getElementById('trails').checked === false");
+    try std.testing.expect(!w.trails and !other.trails and private.trails);
+    const later = try makeWindow(null, null);
+    try std.testing.expect(!later.trails);
     // Trails show in the sidebar, so the Trails checkbox turns on vertical tabs too.
     o.release(try testJavaScript(web, "document.getElementById('trails').click();true"));
     try testWaitScript(web, "document.getElementById('trails').disabled === false && document.getElementById('trails').checked === true && document.getElementById('vertical-tabs').checked === true");
     try std.testing.expect(w.trailsShown() and other.trailsShown());
-    try std.testing.expect(!private.vertical_tabs and !private.trails);
+    try std.testing.expect(!private.vertical_tabs and private.trails);
     try std.testing.expectEqualStrings("1", o.text(try app.database.?.setting("tabs.trails")));
     try std.testing.expectEqualStrings("1", o.text(try app.database.?.setting("tabs.vertical")));
     // The tab bar menu's switches show on the page.
@@ -6424,6 +6434,8 @@ test "settings page switches vertical tabs and trails in every window of its pro
     o.release(try testJavaScript(web, "document.getElementById('vertical-tabs').click();true"));
     try testWaitScript(web, "document.getElementById('vertical-tabs').disabled === false && document.getElementById('vertical-tabs').checked === false");
     try std.testing.expect(!w.vertical_tabs and !other.vertical_tabs and !w.trails);
+    try patchSettings(w, testSettingsPatch("tabs.trails", j.nullValue()));
+    try std.testing.expect(w.trails and other.trails and later.trails and !w.vertical_tabs);
     try std.testing.expect(broder_test_desktop_isolated());
 }
 
@@ -7286,7 +7298,7 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
     try std.testing.expectEqual(@as(isize, 0), send(toggle, "state", isize, .{}));
     const trails_item = send(menu, "itemWithTitle:", Id, .{str("Trails")});
     try std.testing.expectEqual(send(menu, "indexOfItem:", isize, .{toggle}) + 1, send(menu, "indexOfItem:", isize, .{trails_item}));
-    try std.testing.expectEqual(@as(isize, 0), send(trails_item, "state", isize, .{}));
+    try std.testing.expectEqual(@as(isize, 1), send(trails_item, "state", isize, .{}));
     const background_menu = send(w.strip_doc, "menu", Id, .{});
     try std.testing.expectEqual(@as(usize, 3), send(background_menu, "numberOfItems", usize, .{}));
 

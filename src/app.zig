@@ -389,7 +389,7 @@ pub const Window = struct {
     strip_tabs: Id,
     vertical_tabs: bool = false,
     /// Vertical tabs nest each tab under the one it was opened from.
-    trails: bool = false,
+    trails: bool = model.default_trails,
     trail_tree: tab_trails.Trails = .{},
     /// The pointer over the tab strip, in the tabs' coordinates; none outside it.
     strip_pointer: ?o.Point = null,
@@ -2065,9 +2065,9 @@ pub fn notifyInternal(page: internal_pages.Page, db: ?sql.Database) void {
 }
 /// tabs.vertical or tabs.trails; a private session without its own choice follows the regular profile.
 fn tabSetting(db: sql.Database, key: []const u8) !bool {
-    const choice = try db.setting(key);
-    if (choice == null) if (database) |regular| if (regular.handle != db.handle) return eqText(try regular.setting(key), "1");
-    return eqText(choice, "1");
+    if (try db.setting(key)) |choice| return eqText(choice, "1");
+    if (database) |regular| if (regular.handle != db.handle) return tabSetting(regular, key);
+    return if (std.mem.eql(u8, key, "tabs.trails")) model.default_trails else false;
 }
 /// Settings wrote tabs.vertical or tabs.trails; show them in every window of that profile.
 pub fn tabSettingsChanged(db: sql.Database) !void {
