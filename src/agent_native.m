@@ -1,5 +1,5 @@
 // The agent realm and its child processes. Policy lives in agent.zig: this
-// file only hosts the hidden WebKit page that runs resources/agent/server,
+// file only hosts the hidden WebKit page that runs res/agent/server,
 // relays its messages, and owns NSTask plumbing. All entry points and
 // callbacks are main-thread.
 #import <AppKit/AppKit.h>

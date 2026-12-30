@@ -1,0 +1,6 @@
+.{
+    .name = .rui,
+    .fingerprint = 0xce123163b5ae72b6,
+    .version = "0.0.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "swift", "README.md" },
+}

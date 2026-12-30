@@ -1,0 +1,7 @@
+.{
+    .name = .origami,
+    .fingerprint = 0x3983f83f0047437d,
+    .version = "0.0.0",
+    .dependencies = .{ .rui = .{ .path = "lib/rui" } },
+    .paths = .{ "build.zig", "build.zig.zon", "lib", "src", "res", "test", "doc", "README.md", "TESTING.md" },
+}

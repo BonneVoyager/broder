@@ -6,12 +6,15 @@ pub fn build(b: *std.Build) void {
     const strip = b.option(bool, "strip", "Omit debug information (faster optimized builds; reduced crash diagnostics)") orelse false;
     const sdk = std.mem.trim(u8, b.run(&.{ "xcrun", "--sdk", "macosx", "--show-sdk-path" }), "\r\n ");
 
-    const rui_module = b.addModule("rui", .{
-        .root_source_file = b.path("rui/src/root.zig"),
+    const rui = b.dependency("rui", .{
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .sdk = sdk,
     });
-    const rui_swift_lib = addSwiftStaticLibrary(b, sdk, optimize);
+    const rui_module = rui.module("rui");
 
-    const app = b.addExecutable(.{ .name = "origami", .root_module = nativeModule(b, target, optimize, sdk, rui_module, rui_swift_lib, "src/main.zig") });
+    const app = b.addExecutable(.{ .name = "origami", .root_module = nativeModule(b, target, optimize, sdk, rui_module, "src/main.zig") });
     app.root_module.strip = strip;
     const bundle = addBundle(b, app);
     b.getInstallStep().dependOn(&bundle.install.step);
@@ -39,7 +42,7 @@ pub fn build(b: *std.Build) void {
     const tab_snapshots = b.option([]const u8, "tab-snapshots", "Directory for native fitting, insertion, and loading tab PNGs in light and dark appearances");
 
     const tests = b.addTest(.{
-        .root_module = nativeModule(b, target, optimize, sdk, rui_module, rui_swift_lib, "src/tests.zig"),
+        .root_module = nativeModule(b, target, optimize, sdk, rui_module, "src/tests.zig"),
         .test_runner = test_runner,
     });
     tests.root_module.addOptions("test_fixture", fixture_options);
@@ -87,15 +90,15 @@ pub fn build(b: *std.Build) void {
         if (fixture_shards > 1) run_fixture_tests.addArg(b.fmt("--shard={d}/{d}", .{ shard_index, fixture_shards }));
         // The UI API test compiles programs against src/ui.zig, and the installer packs these.
         run_fixture_tests.addFileInput(b.path("src/ui.zig"));
-        for ([_][]const u8{ "resources/Info.plist", "resources/AppIcon.icns", "resources/Origami.entitlements" }) |input| run_fixture_tests.addFileInput(b.path(input));
+        for ([_][]const u8{ "res/Info.plist", "res/AppIcon.icns", "res/Origami.entitlements" }) |input| run_fixture_tests.addFileInput(b.path(input));
         test_step.dependOn(&run_fixture_tests.step);
         fixture_step.dependOn(&run_fixture_tests.step);
     }
 
     // The JavaScript suites, in a hidden web view the fixture opens.
-    const ui_checks = addJavaScriptSuite(b, fixture, "internal/ui/test.js", &.{ "resources/internal", "test/internal/ui" });
+    const ui_checks = addJavaScriptSuite(b, fixture, "internal/ui/test.js", &.{ "res/internal", "test/internal/ui" });
     b.step("test-ui", "Run internal-page UI and bridge-client tests").dependOn(&ui_checks.step);
-    const agent_checks = addJavaScriptSuite(b, fixture, "agent/test.js", &.{ "resources/agent", "test/agent" });
+    const agent_checks = addJavaScriptSuite(b, fixture, "agent/test.js", &.{ "res/agent", "test/agent" });
 
     // The extension runtime in a real WebKit extension controller. With
     // `zig build test-extensions -- --tap` it also records the test's own sound.
@@ -133,7 +136,7 @@ pub fn build(b: *std.Build) void {
         if (comptime std.mem.eql(u8, lane[0], "test-agent")) lane_step.dependOn(&agent_checks.step);
     }
     addUpdateTlds(b);
-    addReactiveUi(b, target, optimize, sdk, strip);
+    b.step("test-rui", "Run the RUI library tests").dependOn(&rui.builder.top_level_steps.get("test").?.step);
     // Without requesting an emitted binary, this checks semantics without LLVM code generation.
     const check = b.addExecutable(.{ .name = "origami-check", .root_module = app.root_module });
     const check_step = b.step("check", "Check the application and its tests without generating a binary");
@@ -252,18 +255,14 @@ fn nativeModule(
     optimize: std.builtin.Optimize,
     sdk: []const u8,
     rui_module: *std.Build.Module,
-    rui_swift_lib: std.Build.LazyPath,
     source: []const u8,
 ) *std.Build.Module {
     const m = b.createModule(.{ .root_source_file = b.path(source), .target = target, .optimize = optimize, .link_libc = true });
     m.addImport("rui", rui_module);
-    m.addObjectFile(rui_swift_lib);
     m.addSystemIncludePath(.{ .cwd_relative = b.fmt("{s}/usr/include", .{sdk}) });
     m.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/usr/lib", .{sdk}) });
-    m.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/usr/lib/swift", .{sdk}) });
     m.addFrameworkPath(.{ .cwd_relative = b.fmt("{s}/System/Library/Frameworks", .{sdk}) });
     m.linkFramework("AppKit", .{});
-    m.linkFramework("SwiftUI", .{});
     m.linkFramework("Foundation", .{});
     m.linkFramework("WebKit", .{});
     m.linkFramework("QuartzCore", .{});
@@ -279,28 +278,8 @@ fn nativeModule(
     m.linkSystemLibrary("z", .{});
     m.linkSystemLibrary("objc", .{});
     m.linkSystemLibrary("sqlite3", .{});
-    for ([_][]const u8{
-        "swiftCore",
-        "swiftCoreAudio",
-        "swiftCoreFoundation",
-        "swiftCoreImage",
-        "swiftDispatch",
-        "swiftIOKit",
-        "swiftMetal",
-        "swiftOSLog",
-        "swiftObjectiveC",
-        "swiftObservation",
-        "swiftQuartzCore",
-        "swiftSpatial",
-        "swiftUniformTypeIdentifiers",
-        "swiftXPC",
-        "swift_Builtin_float",
-        "swift_Concurrency",
-        "swiftos",
-        "swiftsimd",
-    }) |lib| m.linkSystemLibrary(lib, .{});
-    m.addAnonymousImport("internal_assets", .{ .root_source_file = b.path("resources/internal/assets.zig") });
-    m.addAnonymousImport("agent_assets", .{ .root_source_file = b.path("resources/agent/assets.zig") });
+    m.addAnonymousImport("internal_assets", .{ .root_source_file = b.path("res/internal/assets.zig") });
+    m.addAnonymousImport("agent_assets", .{ .root_source_file = b.path("res/agent/assets.zig") });
     m.addCSourceFile(.{ .file = b.path("src/agent_native.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/extensions_runtime.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
     m.addCSourceFile(.{ .file = b.path("src/extension_diagnostics.m"), .flags = &.{ "-fobjc-arc", "-fblocks" } });
@@ -334,7 +313,7 @@ fn addUpdateTlds(b: *std.Build) void {
     fetch.has_side_effects = true;
     const generator = b.addExecutable(.{
         .name = "origami-tlds",
-        .root_module = b.createModule(.{ .root_source_file = b.path("build/tlds.zig"), .target = b.graph.host, .optimize = .fast }),
+        .root_module = b.createModule(.{ .root_source_file = b.path("lib/tlds.zig"), .target = b.graph.host, .optimize = .fast }),
     });
     const generate = b.addRunArtifact(generator);
     generate.addFileArg(fetch.captureStdOut(.{ .basename = "tlds-alpha-by-domain.txt" }));
@@ -359,18 +338,18 @@ fn addBundle(b: *std.Build, app: *std.Build.Step.Compile) Bundle {
     const identity = b.option([]const u8, "sign-identity", "Signing identity; '-' for ad hoc (default: kbdcmd-dev if available)") orelse env.get("SIGN_IDENTITY") orelse defaultIdentity(b);
     const packager = b.addExecutable(.{
         .name = "origami-package",
-        .root_module = b.createModule(.{ .root_source_file = b.path("build/package.zig"), .target = b.graph.host, .optimize = .fast, .link_libc = true }),
+        .root_module = b.createModule(.{ .root_source_file = b.path("lib/package.zig"), .target = b.graph.host, .optimize = .fast, .link_libc = true }),
     });
     const files = b.addWriteFiles();
     _ = files.addCopyFile(app.getEmittedBin(), "Contents/MacOS/Origami");
-    _ = files.addCopyFile(b.path("resources/Info.plist"), "Contents/Info.plist");
-    _ = files.addCopyFile(b.path("resources/AppIcon.icns"), "Contents/Resources/AppIcon.icns");
+    _ = files.addCopyFile(b.path("res/Info.plist"), "Contents/Info.plist");
+    _ = files.addCopyFile(b.path("res/AppIcon.icns"), "Contents/Resources/AppIcon.icns");
     _ = files.addCopyFile(b.path("src/unicode/LICENSE.txt"), "Contents/Resources/Unicode-LICENSE.txt");
     for ([_][]const u8{ "settings/index.html", "settings/page.js", "history/index.html", "history/page.js", "extensions/index.html", "extensions/page.js", "bookmarks/index.html", "bookmarks/page.js", "shared/client.js", "shared/style.css" }) |asset| {
-        _ = files.addCopyFile(b.path(b.fmt("resources/internal/{s}", .{asset})), b.fmt("Contents/Resources/internal/{s}", .{asset}));
+        _ = files.addCopyFile(b.path(b.fmt("res/internal/{s}", .{asset})), b.fmt("Contents/Resources/internal/{s}", .{asset}));
     }
     for ([_][]const u8{ "server/index.html", "server/main.js", "server/server.js", "server/http.js", "server/router.js", "server/chats.js", "server/processes.js", "server/jsonrpc.js", "server/harness/index.js", "server/harness/codex.js", "ui/index.html", "ui/chat.css", "ui/chat.js", "ui/api.js", "ui/markdown.js", "ui/icon.svg" }) |asset| {
-        _ = files.addCopyFile(b.path(b.fmt("resources/agent/{s}", .{asset})), b.fmt("Contents/Resources/agent/{s}", .{asset}));
+        _ = files.addCopyFile(b.path(b.fmt("res/agent/{s}", .{asset})), b.fmt("Contents/Resources/agent/{s}", .{asset}));
     }
     _ = files.add("Contents/PkgInfo", "APPL????");
 
@@ -378,7 +357,7 @@ fn addBundle(b: *std.Build, app: *std.Build.Step.Compile) Bundle {
     sign.setEnvironmentVariable("PROVISIONING_PROFILE", env.get("PROVISIONING_PROFILE") orelse "");
     sign.addArg("sign");
     sign.addDirectoryArg(files.getDirectory());
-    sign.addFileArg(b.path("resources/Origami.entitlements"));
+    sign.addFileArg(b.path("res/Origami.entitlements"));
     sign.addArg(identity);
     const artifact = sign.addOutputDirectoryArg("Origami.app");
     sign.addFileArg(.{ .cwd_relative = "/usr/bin/codesign" });
@@ -407,107 +386,4 @@ fn defaultIdentity(b: *std.Build) []const u8 {
         return fields.next() orelse "-";
     }
     return "-";
-}
-
-fn addReactiveUi(
-    b: *std.Build,
-    target: std.Build.ResolvedTarget,
-    optimize: std.builtin.Optimize,
-    sdk: []const u8,
-    strip: bool,
-) void {
-    const core_tests = b.addTest(.{
-        .name = "rui-tests",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("rui/src/tests.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-    core_tests.root_module.strip = strip;
-    const run_core_tests = b.addRunArtifact(core_tests);
-
-    const test_fixture_lib = b.addLibrary(.{
-        .linkage = .static,
-        .name = "rui_test_fixture",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("rui/src/test_fixture.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    test_fixture_lib.root_module.strip = strip;
-
-    const swift_tests_bin = addSwiftBinary(
-        b,
-        sdk,
-        test_fixture_lib,
-        "rui-swift-tests",
-        "rui/swift/TestsMain.swift",
-    );
-    const run_swift_tests = std.Build.Step.Run.create(b, "run rui-swift-tests");
-    run_swift_tests.addFileArg(swift_tests_bin);
-
-    const test_step = b.step("test-rui", "Run Zig rui unit tests and headless SwiftUI backend integration tests");
-    test_step.dependOn(&run_core_tests.step);
-    test_step.dependOn(&run_swift_tests.step);
-}
-
-fn addSwiftStaticLibrary(
-    b: *std.Build,
-    sdk: []const u8,
-    optimize: std.builtin.Optimize,
-) std.Build.LazyPath {
-    const swiftc = b.addSystemCommand(&.{
-        "xcrun",
-        "swiftc",
-        "-parse-as-library",
-        "-module-name",
-        "RuiSwift",
-        "-swift-version",
-        "6",
-        "-enable-experimental-feature",
-        "Extern",
-        "-sdk",
-        sdk,
-        "-emit-library",
-        "-static",
-    });
-    if (optimize != .debug) swiftc.addArg("-O");
-    swiftc.addFileArg(b.path("rui/swift/ReactiveBridge.swift"));
-    swiftc.addFileArg(b.path("rui/swift/RendererView.swift"));
-    swiftc.addFileArg(b.path("rui/swift/AppHost.swift"));
-    swiftc.addArg("-o");
-    return swiftc.addOutputFileArg("librui_swift.a");
-}
-
-fn addSwiftBinary(
-    b: *std.Build,
-    sdk: []const u8,
-    static_lib: *std.Build.Step.Compile,
-    output_name: []const u8,
-    entry_source: []const u8,
-) std.Build.LazyPath {
-    const swiftc = b.addSystemCommand(&.{
-        "xcrun",
-        "swiftc",
-        "-parse-as-library",
-        "-swift-version",
-        "6",
-        "-enable-experimental-feature",
-        "Extern",
-        "-sdk",
-        sdk,
-        "-framework",
-        "SwiftUI",
-        "-framework",
-        "AppKit",
-    });
-    swiftc.addFileArg(b.path("rui/swift/ReactiveBridge.swift"));
-    swiftc.addFileArg(b.path("rui/swift/RendererView.swift"));
-    swiftc.addFileArg(b.path(entry_source));
-    swiftc.addFileArg(static_lib.getEmittedBin());
-    swiftc.addArg("-o");
-    return swiftc.addOutputFileArg(output_name);
 }

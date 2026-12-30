@@ -102,7 +102,7 @@ fn website(connection: *Connection, request: *const Request, arena: Allocator) !
     if (harness_active and startsWith(u8, path, "/harness/")) return harnessReport(connection, request);
     if (startsWith(u8, path, "/fido/")) return fido(connection, request);
     if (eql(u8, path, "/codex")) return codexWebSocket(connection, request, arena);
-    if (startsWith(u8, path, "/resources/") or startsWith(u8, path, "/test/")) return repositoryFile(connection, path[1..], arena);
+    if (startsWith(u8, path, "/res/") or startsWith(u8, path, "/test/")) return repositoryFile(connection, path[1..], arena);
 
     if (eql(u8, path, "/callback")) {
         const copy: OauthCallback = .{ .path = try gpa.dupe(u8, target), .method = try gpa.dupe(u8, request.method) };
@@ -2186,7 +2186,7 @@ fn tlsReadExactly(fd: c.fd_t, buffer: []u8) TlsError!bool {
 }
 
 // Tests: the installer ----------------------------------------------------------
-// build/package.zig signs Origami.app, then publishes it over the installed
+// lib/package.zig signs Origami.app, then publishes it over the installed
 // copy. These tests install a stand-in, a copy of this program that answers
 // to the name Origami, into a temporary Applications folder; the user's own
 // Origami is never involved.
@@ -2271,8 +2271,8 @@ const Installation = struct {
         try cwd.deleteTree(io, it.signed);
         const files = [_]struct { []const u8, []const u8 }{
             .{ try it.work.path("origami"), "Contents/MacOS/Origami" },
-            .{ "resources/Info.plist", "Contents/Info.plist" },
-            .{ "resources/AppIcon.icns", "Contents/Resources/AppIcon.icns" },
+            .{ "res/Info.plist", "Contents/Info.plist" },
+            .{ "res/AppIcon.icns", "Contents/Resources/AppIcon.icns" },
             .{ "src/unicode/LICENSE.txt", "Contents/Resources/Unicode-LICENSE.txt" },
         };
         for (files) |file| try cwd.copyFile(file[0], cwd, try std.fs.path.join(it.work.alloc(), &.{ unsigned, file[1] }), io, .{ .make_path = true });
@@ -2282,10 +2282,10 @@ const Installation = struct {
             if (replacement) |data| {
                 try cwd.createDirPath(io, std.fs.path.dirname(target).?);
                 try cwd.writeFile(io, .{ .sub_path = target, .data = data });
-            } else try cwd.copyFile(try std.fs.path.join(it.work.alloc(), &.{ "resources/internal", asset }), cwd, target, io, .{ .make_path = true });
+            } else try cwd.copyFile(try std.fs.path.join(it.work.alloc(), &.{ "res/internal", asset }), cwd, target, io, .{ .make_path = true });
         }
         try cwd.writeFile(io, .{ .sub_path = try std.fs.path.join(it.work.alloc(), &.{ unsigned, "Contents/PkgInfo" }), .data = "APPL????" });
-        const signing = try it.packager(&.{ "sign", unsigned, "resources/Origami.entitlements", "-", it.signed, it.codesign }, options.failing_verification);
+        const signing = try it.packager(&.{ "sign", unsigned, "res/Origami.entitlements", "-", it.signed, it.codesign }, options.failing_verification);
         if (signing.code != 0) return signing;
         const before = try bundleHashes(it.work.alloc(), it.signed);
         const publishing = try it.packager(&.{ "publish", it.signed, it.bundle, it.codesign }, options.failing_verification);
@@ -2425,14 +2425,14 @@ test "installer: the app's identity, resources and URL registration" {
     try expectStrings(try requireField(url_types[0], "CFBundleURLSchemes"), &.{ "http", "https" });
 
     const icon = try std.fs.path.join(arena, &.{ it.bundle, "Contents/Resources/AppIcon.icns" });
-    try std.testing.expectEqualSlices(u8, try cwd.readFileAlloc(io, "resources/AppIcon.icns", arena, .limited(16 << 20)), try cwd.readFileAlloc(io, icon, arena, .limited(16 << 20)));
+    try std.testing.expectEqualSlices(u8, try cwd.readFileAlloc(io, "res/AppIcon.icns", arena, .limited(16 << 20)), try cwd.readFileAlloc(io, icon, arena, .limited(16 << 20)));
     try std.testing.expect(pathExists(try std.fs.path.join(arena, &.{ it.bundle, "Contents/Resources/Unicode-LICENSE.txt" })));
     const assets = try std.fs.path.join(arena, &.{ it.bundle, "Contents/Resources/internal" });
     // Exactly the internal assets, each as in the repository.
     const installed_assets = try bundleHashes(arena, assets);
     try std.testing.expectEqual(internal_assets.len, std.mem.count(u8, installed_assets, "\n"));
     for (internal_assets) |asset| {
-        const source = try cwd.readFileAlloc(io, try std.fs.path.join(arena, &.{ "resources/internal", asset }), arena, .limited(16 << 20));
+        const source = try cwd.readFileAlloc(io, try std.fs.path.join(arena, &.{ "res/internal", asset }), arena, .limited(16 << 20));
         var digest: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(source, &digest, .{});
         const got = hashOf(installed_assets, asset) orelse return fail("{s} is missing from the app", .{asset});
@@ -2457,7 +2457,7 @@ test "installer: an update of assets alone is signed and keeps the previous sign
     try copyTree(it.signed, previous);
     const previous_hashes = try bundleHashes(arena, previous);
     const asset = "shared/style.css";
-    const updated = try std.mem.concat(arena, u8, &.{ try cwd.readFileAlloc(io, "resources/internal/" ++ asset, arena, .limited(16 << 20)), "\n/* asset-only fixture update */\n" });
+    const updated = try std.mem.concat(arena, u8, &.{ try cwd.readFileAlloc(io, "res/internal/" ++ asset, arena, .limited(16 << 20)), "\n/* asset-only fixture update */\n" });
     try expectSuccess(try it.install(.{ .asset = .{ .name = asset, .data = updated } }));
     try std.testing.expectEqualStrings(updated, try cwd.readFileAlloc(io, try std.fs.path.join(arena, &.{ it.bundle, "Contents/Resources/internal", asset }), arena, .limited(16 << 20)));
     const seal = "Contents/_CodeSignature/CodeResources";

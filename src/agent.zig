@@ -6,7 +6,7 @@
 //!              loopback  (std.http)             (hidden WebKit     (codex app-server)
 //!                                                page, JavaScript)
 //!
-//! The realm (resources/agent/server) owns the agents, prompts and streaming.
+//! The realm (res/agent/server) owns the agents, prompts and streaming.
 //! Conversations are saved by the agent itself, not here: a chat's address
 //! names its thread there, and reopens it after a restart.
 //! It has no network and no file access: it can only post messages here. This

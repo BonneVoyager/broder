@@ -3,9 +3,9 @@
 // serialized messages the native bridge exchanges with the realm.
 import { test, assert } from '/test/harness.js';
 import { createBridge } from './bridge.js';
-import { createRpc } from '/resources/agent/server/jsonrpc.js';
-import { createApi, events } from '/resources/agent/ui/api.js';
-import { renderMarkdown } from '/resources/agent/ui/markdown.js';
+import { createRpc } from '/res/agent/server/jsonrpc.js';
+import { createApi, events } from '/res/agent/ui/api.js';
+import { renderMarkdown } from '/res/agent/ui/markdown.js';
 
 const randomUUID = () => crypto.randomUUID();
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));

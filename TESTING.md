@@ -1,11 +1,18 @@
 # Testing
 
-The tests need macOS 27 with its SDK and Zig 0.17.0, and nothing else. Run
-them from the repository root:
+Use the [build prerequisites](README.md#origami). From the repository root,
+run the browser and library suites separately or request both in one command.
 
 ```sh
 zig build test -Doptimize=debug --summary all
+zig build test-rui
+zig build test test-rui --summary all
 ```
+
+The browser suite exercises RUI views inside Origami. To focus on those views,
+run `zig build test -Doptimize=debug -Dtest-filter=rui`. The separate
+`test-rui` step runs the [library tests](lib/rui/README.md#testing) without
+building Origami.
 
 The default optimization is `safe`, which keeps runtime safety checks in
 optimized code; `-Doptimize=debug` keeps them and compiles faster.
@@ -132,7 +139,7 @@ Runtime diagnostics for a real profile are under
 `<profile>/Extensions/Logs/runtime.jsonl` and `<extension-id>.jsonl`, also
 reachable with **Show in Finder** on `origami://extensions/`. Compatibility
 results for real extensions are in
-[docs/extensions-compatibility.md](docs/extensions-compatibility.md).
+[doc/extensions-compatibility.md](doc/extensions-compatibility.md).
 
 ## Fixture media
 

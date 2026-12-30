@@ -4,7 +4,7 @@
 // "process" here is a WebSocket to test/fixture.zig's fake Codex, which
 // takes stdin as text messages and answers {"stdout"|"stderr": text} and
 // {"exit": code}.
-import { createServer } from '/resources/agent/server/server.js';
+import { createServer } from '/res/agent/server/server.js';
 
 /** One streamed response: an async queue of body text that ends with the response. */
 function createResponse() {

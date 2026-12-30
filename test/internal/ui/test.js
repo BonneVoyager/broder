@@ -18,16 +18,16 @@ window.frameSetup = frameWindow => setups.get(frameWindow.frameElement)(frameWin
 
 /**
  * The page as Origami serves it from origami://<page>/: its absolute paths
- * point under resources/internal/ here, by rewriting the HTML and, for module
+ * point under res/internal/ here, by rewriting the HTML and, for module
  * imports, by an import map.
  */
 async function source(page) {
-  const setup = '<script type="importmap">{"imports":{"/shared/":"/resources/internal/shared/"}}</script><script>parent.frameSetup(window)</script>';
+  const setup = '<script type="importmap">{"imports":{"/shared/":"/res/internal/shared/"}}</script><script>parent.frameSetup(window)</script>';
   if (!page) return `<!doctype html><head>${setup}</head>`;
-  const html = await (await fetch(`/resources/internal/${page}/index.html`)).text();
+  const html = await (await fetch(`/res/internal/${page}/index.html`)).text();
   return html.replace('<head>', `<head>${setup}`)
-    .replace('src="/page.js"', `src="/resources/internal/${page}/page.js"`)
-    .replaceAll('href="/shared/', 'href="/resources/internal/shared/');
+    .replace('src="/page.js"', `src="/res/internal/${page}/page.js"`)
+    .replaceAll('href="/shared/', 'href="/res/internal/shared/');
 }
 
 /**
@@ -55,7 +55,7 @@ async function environment(page, handler) {
   document.body.append(frame);
   await loaded;
   const context = frame.contentWindow;
-  const client = await context.eval('import("/resources/internal/shared/client.js")');
+  const client = await context.eval('import("/res/internal/shared/client.js")');
   await tick();
   return { document: context.document, context, client, events: context, get: id => context.document.getElementById(id) };
 }

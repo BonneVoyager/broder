@@ -6,7 +6,7 @@ zig build test-ui
 
 The test fixture opens `test/runner.html` in a hidden web view, which runs
 `test.js` with `test/harness.js`. Each test loads a production page from
-`resources/internal` in its own frame, with the native bridge replaced by
+`res/internal` in its own frame, with the native bridge replaced by
 mocked replies. No npm install or browser framework is required. The tests
 cover request limits and cancellation, errors, document nonce propagation,
 settings focus, search and private scope, picker cancellation, literal hostile text,

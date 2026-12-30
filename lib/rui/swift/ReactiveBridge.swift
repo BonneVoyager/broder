@@ -30,7 +30,7 @@ private func rui_set_signal_string(_ rt: OpaquePointer, _ signal: UInt64, _ data
 @_extern(c, "rui_set_signal_bytes")
 private func rui_set_signal_bytes(_ rt: OpaquePointer, _ signal: UInt64, _ data: UnsafePointer<UInt8>?, _ len: Int)
 
-// The enums below mirror rui/src/protocol.zig. `zig build test-rui` fails when they differ.
+// The enums below mirror lib/rui/src/protocol.zig. `zig build test-rui` fails when they differ.
 
 enum ReactiveOp: UInt8, CaseIterable {
     case createSignal = 1

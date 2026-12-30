@@ -2,15 +2,12 @@
 
 > Browser I always wanted, but never had.
 
-A macOS browser written in Zig, using AppKit for native UI, WebKit for web
-content, and SQLite for profile storage and history filtering. Small
-Objective-C bridges handle blocks and native event ownership. The build does
-not use Swift, SwiftUI, a shell bundling script, or image conversion tools.
+Origami is a macOS browser written in Zig. It uses AppKit for windows, WebKit
+for web content, and SQLite for profile data. [RUI](lib/rui/README.md) renders
+the command palette, downloads page, and dialogs with SwiftUI.
 
-Requires **macOS 27 or newer**, Apple's developer tools with the macOS 27 SDK,
-and **Zig 0.17.0**. The tests need nothing else, and the application has no
-JavaScript package-manager dependency. This toolchain names optimization modes
-`debug`, `safe`, `fast`, and `small`.
+Build with macOS 27 or newer, Xcode with the macOS 27 SDK and Swift 6, and
+Zig 0.17.x. Zig builds RUI from the local package in `lib/rui`.
 
 ## Build and install
 
@@ -24,7 +21,6 @@ zig build bundle                       # build cached signed app; do not install
 zig build exe                          # just zig-out/bin/origami
 zig build check                        # semantic checks of the app and tests, without code generation
 zig build run                          # install and open Origami.app
-zig build test --summary all            # hidden native, frontend, package/runtime tests
 ```
 
 All steps default to `safe`: optimized, with bounds checks and assertions kept,
@@ -34,7 +30,6 @@ for a faster development compilation cycle:
 
 ```sh
 zig build run -Doptimize=debug
-zig build test -Doptimize=debug --summary all
 zig build check -Doptimize=debug --watch -fincremental
 ```
 
@@ -76,11 +71,11 @@ Zig caches assembly and signing using their declared inputs. An unchanged
 `zig build bundle` reuses the signed directory in `.zig-cache`. Installation is
 separate because the destination can change outside the build cache; it copies
 and verifies the signed artifact before an atomic exchange. The tiny Zig tool
-in `build/package.zig` performs signing and publication without shell scripts.
-It is a separate executable so Zig can cache its signed directory output; the
-build graph stays entirely in `build.zig`.
+in `lib/package.zig` performs signing and publication without shell scripts.
+The root build handles browser packaging. RUI compiles and links its renderer
+through [its own build script](lib/rui/build.zig).
 
-`resources/AppIcon.icns` is the checked-in final icon. Asset generation happens
+`res/AppIcon.icns` is the checked-in final icon. Asset generation happens
 outside the build; neither `sips` nor `iconutil` runs during compilation or
 packaging. Other build steps/packages can consume the `Origami.app` named path.
 
@@ -109,7 +104,7 @@ Settings exposes dotted-key JSON values through `settings.get()` and one write
 method, `settings.patch({"zoom.default": 1.25, "permissions.camera": "block"})`.
 Patches preserve omitted keys. Zig validates an owned typed patch and commits all
 changes atomically before updating live views. OS actions use a separate command
-enum. See the [settings contract](docs/internal-pages-contract.md) for keys, resets
+enum. See the [settings contract](doc/internal-pages-contract.md) for keys, resets
 and private-session scope rules. Storage remains in the existing profile database.
 
 Each internal page has an isolated, nonpersistent WebKit configuration and a
@@ -161,9 +156,8 @@ approvals off, in an empty directory inside the profile. The server starts only
 once an agent is chosen. Codex itself is one `codex app-server` process shared
 by every chat. It starts when **Ask Agent** is highlighted in the palette
 (including by default) or you open a chat tab, and stops after half an
-hour without use. See [agent search](docs/agent-search.md) for the
-architecture, the bridge protocol, what the port exposes and how to add another
-agent. Set `ORIGAMI_CODEX_PATH` to use a specific `codex` executable.
+hour without use. See [the agent bridge](src/agent.zig) for an overview of how
+the browser communicates with the agent. Set `ORIGAMI_CODEX_PATH` to use a specific `codex` executable.
 
 This is a proof of concept. Answers come from ChatGPT's Instant model (GPT-6
 Sol at low reasoning effort) until you pick another model or effort from the
@@ -227,7 +221,7 @@ hidden run, opened its welcome page and offscreen document, and its sign-in
 window returned to the extension; signing in and capturing a meeting were not
 tested. These results do not promise every feature or website works. `sidePanel`/`sidebarAction` is unavailable in the tested macOS 27.0.1
 WebKit build; Are.na's overlay does not use either API. The
-[compatibility report](docs/extensions-compatibility.md) records the exact package,
+[compatibility report](doc/extensions-compatibility.md) records the exact package,
 measured behavior and unresolved probes. See the
 [modernization plan](MODERNIZATION.md) for architecture and remaining work.
 
@@ -493,15 +487,12 @@ I/O; this does not depend on Zig's `std.Io` networking backend. Native callbacks
 are delivered on the main queue, without blocking it while waiting for I/O.
 
 WebKit validates website origins and RP IDs and constructs native JavaScript
-credentials. The integration uses the former Swift app's runtime-checked
-AuthenticationServices integration. Request interception, routing, cancellation
+credentials. Origami checks AuthenticationServices support at runtime. Request interception, routing, cancellation
 and session teardown live in Zig; Settings reports when the current macOS version
 is unsupported. Local Mac credential-store provisioning and physical security
 keys are not part of this phone flow. Conditional autofill probes do not open
 dialogs or start Bluetooth. Cancellation, navigation, tab changes, and window
 closure release the session; explicit requests expire after two minutes.
-
-Full parity with the former Swift app is **not established** for other features.
 
 ## Private windows
 
@@ -524,25 +515,17 @@ Closing a parent first does not disrupt its children. Private windows are never
 restored after restarting. Files already downloaded remain on disk. EasyList
 installation and its enable/disable setting remain application-wide preferences.
 
-## Testing without desktop interruptions
+## Testing
 
-Tests use real hidden AppKit windows, process-local hit-tested clicks and
-keyboard events, and native bitmap screenshots. They do not move the pointer
-or activate the application. `zig build test` never installs the normal app.
+Run these commands from the repository root. Neither installs the browser.
 
 ```sh
-zig build test -Dsnapshot=/tmp/origami.png --summary all
-zig build test-ui                      # frontend behavior with mocked native replies
-zig build test-services -Doptimize=debug
-zig build test-internal -Doptimize=debug
-zig build test-extensions               # extension package and production runtime checks
-zig build test-agent -Doptimize=debug   # agent server, HTTP bridge and chat tab
-zig build test -Doptimize=debug -Dtest-filter=FIDO --summary all
-zig build test -Doptimize=fast -Dstrip=true --summary all
+zig build test       # Origami, including views hosted by the browser
+zig build test-rui   # RUI runtime and SwiftUI renderer
 ```
 
-See [TESTING.md](TESTING.md) for what runs, the test fixture, limitations and
-the explicit visible mode.
+See [Testing](TESTING.md) for individual suites, snapshots, and visible mode.
+The [RUI guide](lib/rui/README.md) covers standalone builds and tests.
 
 FIDO tests use the preserved independently generated protocol vectors, malformed
 and tampered messages, a local WebSocket fixture, and hidden native WebKit views.
