@@ -285,7 +285,7 @@ test('settings appearance knobs patch live, coalesce drags and apply whole prese
   });
   const patches = () => messages.filter(message => message.method === 'settings.patch').map(message => JSON.parse(JSON.stringify(message.params)));
   assert.equal(env.get('appearance-frost-value').textContent, '100%');
-  assert.equal(env.get('appearance-frame-padding-value').textContent, '4 pt');
+  assert.equal(env.get('appearance-frame-padding-value').textContent, '3 pt');
   assert.equal(env.get('appearance-tint-strength').disabled, true, 'tint knobs wait for a tint');
   assert.equal(env.get('appearance-presets').children[0].getAttribute('aria-pressed'), 'true');
   assert.equal(env.get('appearance-reset').disabled, true);
@@ -308,7 +308,7 @@ test('settings appearance knobs patch live, coalesce drags and apply whole prese
   aurora.click(); await tick();
   const applied = patches().at(-1);
   assert.equal(Object.keys(applied).length, 12, 'a preset sets every knob');
-  assert.equal(applied['appearance.frameCorners'], 'concentric');
+  assert.equal(applied['appearance.frameCorners'], 'window');
   assert.equal(applied['appearance.glass'], 'regular');
   assert.equal(applied['appearance.tint'], '#6d5dfc');
   current = { ...current, values: { ...current.values, ...applied } };
@@ -323,7 +323,7 @@ test('settings appearance knobs patch live, coalesce drags and apply whole prese
   assert.ok(Object.values(patches().at(-1)).every(value => value === null));
 });
 
-test('page corners follow the window by default and remember the custom radius', async () => {
+test('page corners match the window radius by default and remember the custom radius', async () => {
   const current = settingsFixture();
   current.values['appearance.frameRadius'] = 12;
   const env = await environment('settings', message => {
@@ -333,7 +333,7 @@ test('page corners follow the window by default and remember the custom radius',
   });
   const corners = env.get('appearance-frame-corners');
   const row = env.get('appearance-frame-radius-row');
-  assert.equal(corners.value, 'concentric');
+  assert.equal(corners.value, 'window');
   assert.equal(row.hidden, true);
   for (const mode of ['custom', 'window', 'custom', 'concentric']) {
     corners.value = mode;

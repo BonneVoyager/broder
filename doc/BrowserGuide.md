@@ -64,7 +64,7 @@ Motion. A speaker marks tabs playing audio, including background tabs.
 Closing a tab stops its media and scripts.
 
 Both palettes use frosted Liquid Glass on the supported macOS versions. A slim scrollbar has a dedicated gutter beside the results.
-Windows use Regular glass and 4 pt of page padding by default. A single glass
+Windows use Regular glass and 3 pt of page padding by default. A single glass
 surface spans the tab bar or sidebar and all four edges of the page. At full
 frost, Regular glass uses an opaque window backing. Clear glass and lower
 Frost settings let the desktop show around the page frame.
@@ -72,10 +72,10 @@ Frost settings let the desktop show around the page frame.
 removes the window glass and desktop blur. Tabs and palettes keep their own
 glass effects. Reduce Transparency keeps the window background solid.
 
-Under **Settings → Appearance → Page frame → Corners**, **Follow window curve**
-keeps the padding even around the corners by subtracting it from the window's
-radius. This is the default. **Match window radius** uses the same radius as
-the window, and **Custom radius** uses the saved slider value. The page clip,
+Under **Settings → Appearance → Page frame → Corners**, the default
+**Match window radius** gives the page and window the same corner radius.
+**Follow window curve** subtracts the padding from the window radius to keep
+the gap even. **Custom radius** uses the saved slider value. The page clip,
 border and shadow follow the selected shape in both tab layouts.
 
 ### Moving tabs

@@ -590,10 +590,12 @@ test "page corners follow the native window shape, padding and manual override" 
     const deadline = model.now() + 6;
     while (send(web, "alphaValue", f64, .{}) == 0 and model.now() < deadline) pump();
     try std.testing.expectEqual(@as(f64, 1), send(web, "alphaValue", f64, .{}));
-    try expectPageCorners(w, @max(0, outer - 4));
+    try std.testing.expectEqual(@as(f64, 3), app.content_inset);
+    try expectPageCorners(w, outer);
 
     const patch = testSettingsPatch("appearance.frameBorder", str("gradient"));
     j.set(patch, "appearance.frameShadow", j.number(0.4));
+    j.set(patch, "appearance.frameCorners", str("concentric"));
     j.set(patch, "appearance.frameRadius", j.number(12));
     try patchSettings(w, patch);
     for ([_]bool{ false, true }) |vertical| {
@@ -615,7 +617,7 @@ test "page corners follow the native window shape, padding and manual override" 
     send(w.native, "setStyleMask:", void, .{style});
     try expectPageCorners(w, outer);
     try patchSettings(w, testSettingsPatch("appearance.frameCorners", j.nullValue()));
-    try expectPageCorners(w, @max(0, outer - 8));
+    try expectPageCorners(w, outer);
     try std.testing.expect(web == w.web());
 }
 
@@ -6366,7 +6368,7 @@ test "AppKit upgrade restores saved tabs and can open legacy history" {
     try std.testing.expect(origami_test_desktop_isolated());
 }
 
-test "settings page resets to four points of padding and continuous glass around a painted page" {
+test "settings page resets to three points of padding and matching window corners in both tab layouts" {
     const pool = o.pool();
     defer o.release(pool);
     try prepareTestApplication();
@@ -6383,18 +6385,19 @@ test "settings page resets to four points of padding and continuous glass around
         o.release(try testJavaScript(web, "[...document.querySelectorAll('.preset')].find(b => b.textContent === 'Liquid').click();true"));
         try testWaitScript(web, "document.getElementById('appearance-frame-padding').value === '10' && !document.getElementById('appearance-reset').disabled");
         o.release(try testJavaScript(web, "document.getElementById('appearance-reset').click();true"));
-        try testWaitScript(web, "document.getElementById('appearance-frame-padding-value').textContent === '4 pt' && document.getElementById('appearance-reset').disabled");
+        try testWaitScript(web, "document.getElementById('appearance-frame-padding-value').textContent === '3 pt' && document.getElementById('appearance-frame-corners').value === 'window' && document.getElementById('appearance-reset').disabled");
         try std.testing.expectEqual(@as(f64, 1), send(web, "alphaValue", f64, .{}));
         try std.testing.expectEqual(vertical, w.vertical_tabs);
         try std.testing.expect(w.frame_shadow == null and w.tint_view == null and w.grain_view == null);
         try expectRegularGlass(w, reduced);
         const bounds = native_ui.bounds(w.root);
         const page = v(w.content).frame();
-        try std.testing.expectEqual(if (vertical) @as(f64, 4) else content_top, page.origin.y);
-        try std.testing.expectEqual(if (vertical) tab_strip.sidebar_width + 8 else @as(f64, 4), page.origin.x);
-        try std.testing.expectEqual(bounds.size.width - 4, page.origin.x + page.size.width);
-        try std.testing.expectEqual(bounds.size.height - 4, page.origin.y + page.size.height);
-        try expectPageCorners(w, @max(0, w.window_radius - 4));
+        const padding: f64 = 3;
+        try std.testing.expectEqual(if (vertical) padding else content_top, page.origin.y);
+        try std.testing.expectEqual(if (vertical) tab_strip.sidebar_width + 2 * padding else padding, page.origin.x);
+        try std.testing.expectEqual(bounds.size.width - padding, page.origin.x + page.size.width);
+        try std.testing.expectEqual(bounds.size.height - padding, page.origin.y + page.size.height);
+        try expectPageCorners(w, w.window_radius);
         send(w.native, "setContentSize:", void, .{o.Size{ .width = if (vertical) 900 else 1000, .height = 600 }});
         try expectRegularGlass(w, reduced);
     }

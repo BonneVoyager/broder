@@ -144,7 +144,7 @@ const live = new Map();
 const appearanceDefaults = {
   'appearance.glass': 'regular', 'appearance.frost': 1, 'appearance.tint': null, 'appearance.tintSecondary': null,
   'appearance.tintStrength': 0.4, 'appearance.gradientAngle': 135, 'appearance.grain': 0,
-  'appearance.framePadding': 4, 'appearance.frameCorners': 'concentric', 'appearance.frameRadius': 10, 'appearance.frameBorder': 'subtle', 'appearance.frameShadow': 0,
+  'appearance.framePadding': 3, 'appearance.frameCorners': 'window', 'appearance.frameRadius': 10, 'appearance.frameBorder': 'subtle', 'appearance.frameShadow': 0,
 };
 const presets = [
   { name: 'Classic', values: {} },
