@@ -229,8 +229,8 @@ contained the expected signed-out `401`, with no missing `browser.cookies.get`
 error. The manager no longer listed `cookies` as unavailable; its action was
 disabled on the internal page and absent from a private browsing window.
 Authentication and a real account save were **not tested**. The isolated app was
-closed and its app/profile/WebKit data removed after the check. See TESTING.md
-**EXT-12** for repetition. The normal native build installed successfully and its
+closed and its app/profile/WebKit data removed after the check. See the
+[manual testing notes](Testing.md#what-needs-a-visible-session) for isolation guidance. The normal native build installed successfully and its
 signature verified. The aggregate `zig build test -Doptimize=debug --summary all`
 passed **114/114 native tests**, **119 runtime checks**, and all frontend,
 package, installer and UI API checks. The separate cookie-event conformance

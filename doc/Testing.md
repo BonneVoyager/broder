@@ -1,6 +1,6 @@
 # Testing
 
-Use the [build prerequisites](README.md#origami). From the repository root,
+Use the [build prerequisites](Building.md#requirements). From the repository root,
 run the browser and library suites separately or request both in one command.
 
 ```sh
@@ -11,7 +11,7 @@ zig build test test-rui --summary all
 
 The browser suite exercises RUI views inside Origami. To focus on those views,
 run `zig build test -Doptimize=debug -Dtest-filter=rui`. The separate
-`test-rui` step runs the [library tests](lib/rui/README.md#testing) without
+`test-rui` step runs the [library tests](../lib/rui/README.md#testing) without
 building Origami.
 
 The default optimization is `safe`, which keeps runtime safety checks in
@@ -138,8 +138,8 @@ which macOS asks permission for the first time.
 Runtime diagnostics for a real profile are under
 `<profile>/Extensions/Logs/runtime.jsonl` and `<extension-id>.jsonl`, also
 reachable with **Show in Finder** on `origami://extensions/`. Compatibility
-results for real extensions are in
-[doc/extensions-compatibility.md](doc/extensions-compatibility.md).
+results for real extensions are in the
+[extension compatibility report](ExtensionsCompatibility.md).
 
 ## Fixture media
 
@@ -149,6 +149,13 @@ tone. To recreate it:
 ```sh
 ffmpeg -f lavfi -i 'testsrc2=size=160x90:rate=10' -f lavfi -i 'sine=frequency=440:sample_rate=44100' -t 2 -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 32k -movflags +faststart test/fixtures/playback.mp4
 ```
+
+## Phone passkeys
+
+FIDO tests use the preserved independently generated protocol vectors, malformed
+and tampered messages, a local WebSocket fixture, and hidden native WebKit views.
+They do not scan Bluetooth or authenticate a real account. A real phone scan is
+still required to verify hardware interoperability.
 
 ## What needs a visible session
 

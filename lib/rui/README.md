@@ -53,7 +53,7 @@ The rules that cover everything:
 
 Run `zig build test` in this directory to run the Zig unit tests and headless
 SwiftUI integration tests. From the Origami root, use `zig build test-rui`.
-The [browser tests](../../TESTING.md) cover views mounted in Origami.
+The [browser tests](../../doc/Testing.md) cover views mounted in Origami.
 
 ## Adding to the protocol
 
