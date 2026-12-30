@@ -11,14 +11,13 @@ as a local Zig package and builds it automatically.
 - Xcode with the macOS 27 SDK and Swift 6
 - Zig 0.17.x
 
-## Build and run
+## Build and install
 
 Run these commands from the repository root.
 
 | Command | Result |
 | --- | --- |
-| `zig build` or `zig build install` | Sign and install `~/Applications/Origami.app` |
-| `zig build run` | Install and open Origami |
+| `zig build install` or `zig build` | Build, sign, and install `~/Applications/Origami.app` without launching it |
 | `zig build bundle` | Build and sign the app in the Zig cache without installing it |
 | `zig build exe` | Write the executable to `zig-out/bin/origami` |
 | `zig build check` | Check the app and tests without generating binaries |
@@ -29,7 +28,7 @@ development builds. To check changes continuously without opening a window,
 run the second command below.
 
 ```sh
-zig build run -Doptimize=debug
+zig build install -Doptimize=debug
 zig build check -Doptimize=debug --watch -fincremental
 ```
 
@@ -42,7 +41,7 @@ Signing uses the `kbdcmd-dev` identity when available and falls back to ad hoc
 signing. To install an ad hoc build at a different location, run
 
 ```sh
-zig build -Dbundle-dir=/tmp/Origami.app -Dsign-identity=-
+zig build install -Dbundle-dir=/tmp/Origami.app -Dsign-identity=-
 ```
 
 The command-line options override `ORIGAMI_BUNDLE_DIRECTORY` and

@@ -6,13 +6,12 @@ pub fn build(b: *std.Build) void {
     const strip = b.option(bool, "strip", "Omit debug information (faster optimized builds; reduced crash diagnostics)") orelse false;
     const sdk = std.mem.trim(u8, b.run(&.{ "xcrun", "--sdk", "macosx", "--show-sdk-path" }), "\r\n ");
 
-    const rui = b.dependency("rui", .{
+    const rui_module = b.dependency("rui", .{
         .target = target,
         .optimize = optimize,
         .strip = strip,
         .sdk = sdk,
-    });
-    const rui_module = rui.module("rui");
+    }).module("rui");
 
     const app = b.addExecutable(.{ .name = "origami", .root_module = nativeModule(b, target, optimize, sdk, rui_module, "src/main.zig") });
     app.root_module.strip = strip;
@@ -22,10 +21,6 @@ pub fn build(b: *std.Build) void {
     const executable = b.addInstallArtifact(app, .{});
     b.step("exe", "Build just the executable in zig-out/bin").dependOn(&executable.step);
 
-    const run = b.addSystemCommand(&.{ "open", bundle.destination });
-    run.setCwd(b.path("."));
-    run.step.dependOn(&bundle.install.step);
-    b.step("run", "Install and open Origami.app").dependOn(&run.step);
     // Everything the tests need besides Origami itself is one program, test/fixture.zig.
     const fixture = b.addExecutable(.{
         .name = "origami-test-fixture",
@@ -136,7 +131,6 @@ pub fn build(b: *std.Build) void {
         if (comptime std.mem.eql(u8, lane[0], "test-agent")) lane_step.dependOn(&agent_checks.step);
     }
     addUpdateTlds(b);
-    b.step("test-rui", "Run the RUI library tests").dependOn(&rui.builder.top_level_steps.get("test").?.step);
     // Without requesting an emitted binary, this checks semantics without LLVM code generation.
     const check = b.addExecutable(.{ .name = "origami-check", .root_module = app.root_module });
     const check_step = b.step("check", "Check the application and its tests without generating a binary");
@@ -324,11 +318,9 @@ fn addUpdateTlds(b: *std.Build) void {
 }
 
 const Bundle = struct {
-    artifact: std.Build.LazyPath,
     sign: *std.Build.Step.Run,
     install: *std.Build.Step.Run,
     packager: *std.Build.Step.Compile,
-    destination: []const u8,
 };
 
 fn addBundle(b: *std.Build, app: *std.Build.Step.Compile) Bundle {
@@ -371,7 +363,7 @@ fn addBundle(b: *std.Build, app: *std.Build.Step.Compile) Bundle {
     install.addFileArg(.{ .cwd_relative = "/usr/bin/codesign" });
     // The destination is outside the build cache and can be changed independently.
     install.has_side_effects = true;
-    return .{ .artifact = artifact, .sign = sign, .install = install, .packager = packager, .destination = destination };
+    return .{ .sign = sign, .install = install, .packager = packager };
 }
 
 fn defaultIdentity(b: *std.Build) []const u8 {

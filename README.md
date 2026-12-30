@@ -11,18 +11,17 @@ without closing any pages.
 You need macOS 27 or newer, Xcode with the macOS 27 SDK and Swift 6, and Zig 0.17.x.
 
 ```sh
-zig build run
+zig build install
 ```
 
-This installs `~/Applications/Origami.app` and opens it. Press **⌘K** and
-choose **Switch to Vertical Tabs**, or press **⌘L** to search or open a URL.
+Open `~/Applications/Origami.app`. Press **⌘K** and choose **Switch to Vertical Tabs**,
+or press **⌘L** to search or open a URL.
 
 ## Development
 
 ```sh
-zig build check      # Check the browser and tests without building binaries
-zig build test       # Run the browser suite
-zig build test-rui   # Run the UI library suite
+zig build check   # Check the browser and tests without building binaries
+zig build test    # Run the browser suite
 ```
 
 ## Documentation

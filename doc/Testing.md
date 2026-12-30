@@ -1,25 +1,22 @@
 # Testing
 
-Use the [build prerequisites](Building.md#requirements). From the repository root,
-run the browser and library suites separately or request both in one command.
+Use the [build prerequisites](Building.md#requirements). Run the browser suite
+from the repository root.
 
 ```sh
 zig build test -Doptimize=debug --summary all
-zig build test-rui
-zig build test test-rui --summary all
 ```
 
 The browser suite exercises RUI views inside Origami. To focus on those views,
-run `zig build test -Doptimize=debug -Dtest-filter=rui`. The separate
-`test-rui` step runs the [library tests](../lib/rui/README.md#testing) without
-building Origami.
+run `zig build test -Doptimize=debug -Dtest-filter=rui`. Run the separate
+[RUI library tests](../lib/rui/README.md#testing) from `lib/rui`.
 
 The default optimization is `safe`, which keeps runtime safety checks in
 optimized code; `-Doptimize=debug` keeps them and compiles faster.
 
 ## What runs
 
-`zig build test` runs five things:
+The browser suite has five parts.
 
 | Part | Source | Focused step |
 | --- | --- | --- |

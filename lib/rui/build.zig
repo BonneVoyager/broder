@@ -101,9 +101,10 @@ fn addTests(
     const run_swift_tests = std.Build.Step.Run.create(b, "run rui-swift-tests");
     run_swift_tests.addFileArg(swift_tests_bin);
 
-    const test_step = b.step("test", "Run Zig rui unit tests and headless SwiftUI backend integration tests");
+    const test_step = b.step("test", "Run RUI unit tests and headless SwiftUI integration tests");
     test_step.dependOn(&run_core_tests.step);
     test_step.dependOn(&run_swift_tests.step);
+    b.step("test-rui", "Alias for test").dependOn(test_step);
 }
 
 fn swiftCompiler(b: *std.Build, sdk: []const u8, target: std.Target) *std.Build.Step.Run {
