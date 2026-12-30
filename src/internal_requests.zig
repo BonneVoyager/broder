@@ -33,17 +33,17 @@ const blockerChanged = app.blockerChanged;
 const defaultBrowserChanged = app.defaultBrowserChanged;
 const openProfile = app.openProfile;
 
-extern "c" fn broder_extensions_request(Id, Id, Id, Id, ExtensionReply) void;
-extern "c" fn broder_is_default_browser() bool;
-extern "c" fn broder_default_browser_pending() bool;
-extern "c" fn broder_set_default_browser(*const fn (Id) callconv(.c) void) void;
+extern "c" fn origami_extensions_request(Id, Id, Id, Id, ExtensionReply) void;
+extern "c" fn origami_is_default_browser() bool;
+extern "c" fn origami_default_browser_pending() bool;
+extern "c" fn origami_set_default_browser(*const fn (Id) callconv(.c) void) void;
 pub fn settingsSnapshot(w: *Window) !Id {
     var agents: [agent.Provider.all.len]settings_service.AgentStatus = undefined;
     for (agent.Provider.all, &agents) |provider, *entry| entry.* = .{ .provider = provider, .available = provider.available() };
     return settings_service.snapshot(w.store.db, .{
         .private = w.mode == .private,
-        .is_default = broder_is_default_browser(),
-        .default_pending = broder_default_browser_pending(),
+        .is_default = origami_is_default_browser(),
+        .default_pending = origami_default_browser_pending(),
         .default_error = app.default_browser_error,
         .passkeys_available = passkeys.available(),
         .adblock_installed = if (app.blocker) |*b| try b.db.setting("adblock.identifier") != null else false,
@@ -133,7 +133,7 @@ fn dispatchInternal(web: Id, method: []const u8, params: Id, token: Id) !void {
         }
         if (app.extension_manager == null) return error.NotAvailable;
         _ = o.retain(token);
-        broder_extensions_request(app.extension_manager, str(method), params, token, extensionReply);
+        origami_extensions_request(app.extension_manager, str(method), params, token, extensionReply);
         return;
     }
     if (page == .history) {
@@ -203,7 +203,7 @@ fn dispatchInternal(web: Id, method: []const u8, params: Id, token: Id) !void {
             .@"browser.setDefault" => {
                 o.release(app.default_browser_error);
                 app.default_browser_error = null;
-                broder_set_default_browser(defaultBrowserChanged);
+                origami_set_default_browser(defaultBrowserChanged);
                 notifyInternal(.settings, null);
             },
             .@"system.openPrivacy" => {

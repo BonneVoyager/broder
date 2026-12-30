@@ -17,7 +17,7 @@ WITH previous_tab AS (
     CASE WHEN id IN (SELECT id FROM previous_tab) THEN 2
       WHEN window_id=?1 THEN 0 ELSE 1 END AS category, position, 0 AS recency
   FROM tabs
-  WHERE broder_matches(?2,title,url) AND id IS NOT ?3
+  WHERE origami_matches(?2,title,url) AND id IS NOT ?3
   ORDER BY category, position LIMIT ?5
 ), bookmark_labels AS (
   SELECT b.id, b.url, b.created_at,
@@ -32,7 +32,7 @@ WITH previous_tab AS (
     -0.5 AS category, 0 AS position,
     COALESCE((SELECT max(visited_at) FROM visits WHERE visits.url=bookmark_labels.url), created_at) AS recency
   FROM bookmark_labels
-  WHERE broder_matches(?2,title,url) AND NOT EXISTS (SELECT 1 FROM tabs WHERE tabs.url=bookmark_labels.url)
+  WHERE origami_matches(?2,title,url) AND NOT EXISTS (SELECT 1 FROM tabs WHERE tabs.url=bookmark_labels.url)
   ORDER BY recency DESC LIMIT ?5
 ), budget AS MATERIALIZED (
   SELECT max(0, ?5 - (SELECT count(*) FROM tab_matches) - (SELECT count(*) FROM bookmark_matches)) AS n
@@ -43,7 +43,7 @@ WITH previous_tab AS (
     'clock' AS symbol, 'history' AS action, v.url, NULL AS tab_id, NULL AS window_id,
     3 AS category, 0 AS position, v.visited_at AS recency
   FROM recent_visits AS v
-  WHERE broder_matches(?2,v.title,v.url)
+  WHERE origami_matches(?2,v.title,v.url)
     AND v.id=(SELECT newest.id FROM visits AS newest WHERE newest.url=v.url
       ORDER BY newest.visited_at DESC, newest.id DESC LIMIT 1)
     AND NOT EXISTS (SELECT 1 FROM tabs WHERE tabs.url=v.url)
@@ -60,7 +60,7 @@ WITH previous_tab AS (
     3 AS category, 0 AS position, v.visited_at AS recency
   FROM visits AS v NOT INDEXED
   WHERE (SELECT count(*) FROM recent_matches) < (SELECT n FROM budget)
-    AND broder_matches(?2,v.title,v.url)
+    AND origami_matches(?2,v.title,v.url)
     AND v.id=(SELECT newest.id FROM visits AS newest WHERE newest.url=v.url
       ORDER BY newest.visited_at DESC, newest.id DESC LIMIT 1)
     AND NOT EXISTS (SELECT 1 FROM tabs WHERE tabs.url=v.url)
@@ -87,7 +87,7 @@ WITH previous_tab AS (
   SELECT 'command-' || id, title, shortcut, symbol, id, NULL, NULL, NULL,
     CASE WHEN ?2 = '' THEN 4 ELSE -1 END, position, 0
   FROM command_labels
-  WHERE broder_matches(?2,title,NULL)
+  WHERE origami_matches(?2,title,NULL)
 )
 SELECT result_id, title, subtitle, symbol, action, url, tab_id, window_id
 FROM results ORDER BY category, recency DESC, position LIMIT ?5

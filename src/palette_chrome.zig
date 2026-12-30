@@ -6,7 +6,7 @@ const n = @import("ui_native.zig");
 extern "c" var NSFontAttributeName: o.Id;
 
 fn node(parent: ui.View, decorative: bool) ui.View {
-    const value = n.view(if (decorative) "BroderDecoration" else "BroderView", .{});
+    const value = n.view(if (decorative) "OrigamiDecoration" else "OrigamiView", .{});
     n.add(ui.native.id(parent), value);
     o.release(value);
     return ui.native.view(value);

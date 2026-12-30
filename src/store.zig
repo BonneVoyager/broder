@@ -440,7 +440,7 @@ pub fn recordVisitEvent(db: Database, session: []const u8, visit: i64, timestamp
 }
 
 pub fn history(db: Database, query: []const u8, limit: i64, offset: i64) !sql.Query {
-    return db.query("SELECT id,url,title,visited_at FROM visits WHERE broder_matches(?,title,url) ORDER BY visited_at DESC,id DESC LIMIT ? OFFSET ?", &.{ t(query), .{ .integer = @max(1, limit) }, .{ .integer = @max(0, offset) } });
+    return db.query("SELECT id,url,title,visited_at FROM visits WHERE origami_matches(?,title,url) ORDER BY visited_at DESC,id DESC LIMIT ? OFFSET ?", &.{ t(query), .{ .integer = @max(1, limit) }, .{ .integer = @max(0, offset) } });
 }
 pub fn clampZoom(value: f64) f64 {
     return if (std.math.isFinite(value)) @round(@min(3, @max(0.5, value)) * 100) / 100 else 1;

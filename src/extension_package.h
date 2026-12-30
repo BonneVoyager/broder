@@ -24,7 +24,7 @@ NSProgress *BRPrepareChromeWebStorePackage(
 /// credentials, fragments, extra path components or an unexpected URL port.
 NSString * _Nullable BRChromeWebStoreID(NSString *source);
 
-#if BRODER_EXTENSION_PACKAGE_TESTING
+#if ORIGAMI_EXTENSION_PACKAGE_TESTING
 /// Synchronous original-fixture entry point. Production always additionally
 /// requires Google's CRX3 publisher proof; fixtures use generated developer keys.
 NSDictionary * _Nullable BRPrepareExtensionPackageFixture(

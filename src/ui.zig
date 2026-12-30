@@ -13,10 +13,10 @@ pub const TextColor = enum { primary, secondary, error_text };
 pub const FontWeight = enum { regular, medium };
 pub const Command = enum(usize) { cancel = 1, submit, up, down, complete, delete_backward };
 
-extern "c" fn broder_ui_scope_create() Id;
-extern "c" fn broder_ui_scope_cancel(Id) void;
-extern "c" fn broder_ui_scope_release(Id) void;
-extern "c" fn broder_ui_bind(Id, c_uint, Id, *anyopaque, *const fn (*anyopaque, Id, usize) callconv(.c) bool, *const fn (*anyopaque) callconv(.c) void) void;
+extern "c" fn origami_ui_scope_create() Id;
+extern "c" fn origami_ui_scope_cancel(Id) void;
+extern "c" fn origami_ui_scope_release(Id) void;
+extern "c" fn origami_ui_bind(Id, c_uint, Id, *anyopaque, *const fn (*anyopaque, Id, usize) callconv(.c) bool, *const fn (*anyopaque) callconv(.c) void) void;
 
 pub const View = struct {
     handle: Id,
@@ -313,17 +313,17 @@ pub const Scope = struct {
     handle: Id,
     pub fn init() Scope {
         register();
-        return .{ .handle = broder_ui_scope_create() };
+        return .{ .handle = origami_ui_scope_create() };
     }
     pub fn cancel(self: *Scope) void {
-        if (self.handle != null) broder_ui_scope_cancel(self.handle);
+        if (self.handle != null) origami_ui_scope_cancel(self.handle);
     }
     pub fn deinit(self: *Scope) void {
-        if (self.handle != null) broder_ui_scope_release(self.handle);
+        if (self.handle != null) origami_ui_scope_release(self.handle);
         self.handle = null;
     }
     pub fn button(self: *Scope, parent: View, options: anytype) Button {
-        return self.buttonClass(parent, "BroderButton", options);
+        return self.buttonClass(parent, "OrigamiButton", options);
     }
     fn buttonClass(self: *Scope, parent: View, class: [:0]const u8, options: anytype) Button {
         const p = properties(Button.Properties, options, &.{"on_click"});
@@ -395,7 +395,7 @@ fn Handler(comptime Control: type, comptime Context: type, comptime event: Event
             const handle = scope.handle orelse @panic("UI callback scope has been destroyed");
             const owned = allocator.create(@This()) catch @panic("Cannot allocate UI callback");
             owned.* = self;
-            broder_ui_bind(value, slot, handle, owned, invoke, destroy);
+            origami_ui_bind(value, slot, handle, owned, invoke, destroy);
         }
     };
 }
@@ -432,22 +432,22 @@ pub fn register() void {
             return null;
         }
     };
-    inline for (.{ .{ "NSButton", "BroderButton" }, .{ "NSView", "BroderView" } }) |entry| {
+    inline for (.{ .{ "NSButton", "OrigamiButton" }, .{ "NSView", "OrigamiView" } }) |entry| {
         if (o.objc_getClass(entry[1]) == null) {
             const cls = o.objc_allocateClassPair(o.cls(entry[0]), entry[1], 0);
             o.method(cls, "isFlipped", &Impl.flipped, "B@:");
             o.objc_registerClassPair(cls);
         }
     }
-    if (o.objc_getClass("BroderDecoration") == null) {
-        const cls = o.objc_allocateClassPair(o.cls("NSView"), "BroderDecoration", 0);
+    if (o.objc_getClass("OrigamiDecoration") == null) {
+        const cls = o.objc_allocateClassPair(o.cls("NSView"), "OrigamiDecoration", 0);
         o.method(cls, "isFlipped", &Impl.flipped, "B@:");
         o.method(cls, "hitTest:", &Impl.noHit, "@@:{CGPoint=dd}");
         o.objc_registerClassPair(cls);
     }
     if (o.objc_getClass("NSGlassEffectView")) |glass| {
-        if (o.objc_getClass("BroderGlassBackdrop") == null) {
-            const cls = o.objc_allocateClassPair(glass, "BroderGlassBackdrop", 0);
+        if (o.objc_getClass("OrigamiGlassBackdrop") == null) {
+            const cls = o.objc_allocateClassPair(glass, "OrigamiGlassBackdrop", 0);
             o.method(cls, "hitTest:", &Impl.noHit, "@@:{CGPoint=dd}");
             o.objc_registerClassPair(cls);
         }

@@ -4,16 +4,16 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 
-static NSString *const BRCutMove = @"broder.cut";
+static NSString *const BRCutMove = @"origami.cut";
 
 // Holds the window's background layers (desktop blur, glass, tint, grain) so
 // one mask shapes them all without touching the page above them. A window
 // with a cut is clear, so this view paints the window color instead.
-@interface BroderWindowBackground : NSView
+@interface OrigamiWindowBackground : NSView
 @property(strong, nonatomic) NSColor *fill;
 @end
 
-@implementation BroderWindowBackground
+@implementation OrigamiWindowBackground
 - (BOOL)isFlipped { return YES; }
 - (NSView *)hitTest:(NSPoint)point { return nil; }
 - (BOOL)wantsUpdateLayer { return YES; }
@@ -26,15 +26,15 @@ static NSString *const BRCutMove = @"broder.cut";
 }
 @end
 
-NSView *broder_window_background(NSView *root) {
-    BroderWindowBackground *view = [[BroderWindowBackground alloc] initWithFrame:root.bounds];
+NSView *origami_window_background(NSView *root) {
+    OrigamiWindowBackground *view = [[OrigamiWindowBackground alloc] initWithFrame:root.bounds];
     view.wantsLayer = YES;
     [root addSubview:view positioned:NSWindowBelow relativeTo:nil];
     return view;
 }
 
-void broder_window_background_fill(NSView *view, NSColor *color) {
-    BroderWindowBackground *background = (BroderWindowBackground *)view;
+void origami_window_background_fill(NSView *view, NSColor *color) {
+    OrigamiWindowBackground *background = (OrigamiWindowBackground *)view;
     if (background.fill != color && ![background.fill isEqual:color]) background.fill = color;
 }
 
@@ -56,7 +56,7 @@ static CGPathRef cutOutline(CGSize size, CGRect cut, CGFloat outer, CGFloat inne
 
 /// Masks a flipped view to its bounds without `cut`; an empty cut shows all
 /// of it again. The window server follows the new shape with the shadow.
-void broder_sidebar_cut_shape(NSView *view, CGRect cut, double outer, double inner, bool animate) {
+void origami_sidebar_cut_shape(NSView *view, CGRect cut, double outer, double inner, bool animate) {
     if (!view) return;
     view.wantsLayer = YES;
     CAShapeLayer *mask = [view.layer.mask isKindOfClass:CAShapeLayer.class] ? (CAShapeLayer *)view.layer.mask : nil;
@@ -96,10 +96,10 @@ void broder_sidebar_cut_shape(NSView *view, CGRect cut, double outer, double inn
 // the pointer is over it, the window ignores the mouse so clicks reach
 // whatever shows there. An ignoring window hears nothing about the pointer,
 // so a timer watches for it leaving.
-@interface BroderSidebarCut : NSView
+@interface OrigamiSidebarCut : NSView
 @end
 
-@implementation BroderSidebarCut {
+@implementation OrigamiSidebarCut {
     NSTrackingArea *_area;
     NSTimer *_timer;
     __weak NSWindow *_passing;
@@ -139,9 +139,9 @@ void broder_sidebar_cut_shape(NSView *view, CGRect cut, double outer, double inn
 
 - (void)mouseEntered:(NSEvent *)event {
     if (_timer) return;
-    __weak BroderSidebarCut *weak = self;
+    __weak OrigamiSidebarCut *weak = self;
     _timer = [NSTimer timerWithTimeInterval:1.0 / 30 repeats:YES block:^(NSTimer *timer) {
-        BroderSidebarCut *view = weak;
+        OrigamiSidebarCut *view = weak;
         if (view) [view watch]; else [timer invalidate];
     }];
     [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
@@ -164,8 +164,8 @@ void broder_sidebar_cut_shape(NSView *view, CGRect cut, double outer, double inn
 }
 @end
 
-NSView *broder_sidebar_cut(NSView *root) {
-    BroderSidebarCut *view = [[BroderSidebarCut alloc] initWithFrame:NSZeroRect];
+NSView *origami_sidebar_cut(NSView *root) {
+    OrigamiSidebarCut *view = [[OrigamiSidebarCut alloc] initWithFrame:NSZeroRect];
     view.hidden = YES;
     [root addSubview:view];
     return view;

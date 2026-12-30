@@ -52,45 +52,45 @@ pub var download_manager: ?downloads.Manager = null;
 pub var extension_manager: Id = null;
 pub var website_data: Id = null;
 pub const ExtensionReply = *const fn (Id, Id, Id, Id) callconv(.c) void;
-pub extern "c" fn broder_extensions_create(Id, Id, *const fn () callconv(.c) void, *const fn (c_int, Id, Id, Id) callconv(.c) Id) Id;
-extern "c" fn broder_extensions_destroy(Id) void;
-pub extern "c" fn broder_extensions_controller(Id) Id;
-extern "c" fn broder_extensions_sync(Id, Id) void;
-extern "c" fn broder_extensions_toolbar(Id, Id) Id;
-extern "c" fn broder_extensions_toolbar_width(Id, Id) f64;
-extern "c" fn broder_extensions_sidebar(Id, Id) Id;
-extern "c" fn broder_extensions_sidebar_width(Id, Id) f64;
-extern "c" fn broder_extensions_capture_state(Id, Id) c_int;
-extern "c" fn broder_extensions_capture_note(Id, Id) Id;
-extern "c" fn broder_extensions_capture_menu(Id, Id, Id) void;
-extern "c" fn broder_tab_drag_bind(Id, Id, Id, Id, Id) void;
-extern "c" fn broder_tab_drag_indicator(Id, f64, bool) void;
-extern "c" fn broder_permission(Id, isize) void;
-extern "c" fn broder_web_zoom_event(Id, Id) void;
-pub extern "c" fn broder_web_zoom_cancel(Id) void;
-extern "c" fn broder_web_dismiss_transient_ui(Id) void;
-pub extern "c" fn broder_web_zoom_discard(Id) void;
-extern "c" fn broder_web_zoom_reset(Id) void;
-pub extern "c" fn broder_web_zoom_is_pinching(Id) bool;
+pub extern "c" fn origami_extensions_create(Id, Id, *const fn () callconv(.c) void, *const fn (c_int, Id, Id, Id) callconv(.c) Id) Id;
+extern "c" fn origami_extensions_destroy(Id) void;
+pub extern "c" fn origami_extensions_controller(Id) Id;
+extern "c" fn origami_extensions_sync(Id, Id) void;
+extern "c" fn origami_extensions_toolbar(Id, Id) Id;
+extern "c" fn origami_extensions_toolbar_width(Id, Id) f64;
+extern "c" fn origami_extensions_sidebar(Id, Id) Id;
+extern "c" fn origami_extensions_sidebar_width(Id, Id) f64;
+extern "c" fn origami_extensions_capture_state(Id, Id) c_int;
+extern "c" fn origami_extensions_capture_note(Id, Id) Id;
+extern "c" fn origami_extensions_capture_menu(Id, Id, Id) void;
+extern "c" fn origami_tab_drag_bind(Id, Id, Id, Id, Id) void;
+extern "c" fn origami_tab_drag_indicator(Id, f64, bool) void;
+extern "c" fn origami_permission(Id, isize) void;
+extern "c" fn origami_web_zoom_event(Id, Id) void;
+pub extern "c" fn origami_web_zoom_cancel(Id) void;
+extern "c" fn origami_web_dismiss_transient_ui(Id) void;
+pub extern "c" fn origami_web_zoom_discard(Id) void;
+extern "c" fn origami_web_zoom_reset(Id) void;
+pub extern "c" fn origami_web_zoom_is_pinching(Id) bool;
 const Id = o.Id;
 const send = o.send;
 const str = o.string;
 const alloc = std.heap.c_allocator;
 pub extern "c" fn getenv([*:0]const u8) ?[*:0]const u8;
-extern "c" fn broder_find(Id, Id, bool, ?*anyopaque, *const fn (?*anyopaque, bool) callconv(.c) void) void;
-pub extern "c" fn broder_evaluate(Id, Id, ?*anyopaque, *const fn (?*anyopaque, Id, Id) callconv(.c) void) void;
-extern "c" fn broder_block_copy(Id) Id;
-extern "c" fn broder_block_release(Id) void;
-extern "c" fn broder_alert_done(Id) void;
-extern "c" fn broder_confirm_done(Id, bool) void;
-extern "c" fn broder_prompt_done(Id, Id) void;
-extern "c" fn broder_open_panel_done(Id, Id) void;
-extern "c" fn broder_open_panel_create(Id, Id, ?*anyopaque, *const fn (?*anyopaque, Id) callconv(.c) void) Id;
-extern "c" fn broder_open_panel_begin(Id, Id) void;
-extern "c" fn broder_open_panel_cancel(Id) void;
-extern "c" fn broder_document_open(Id, *const fn (Id, Id) callconv(.c) void) void;
-extern "c" fn broder_document_save(Id, Id) void;
-extern "c" fn broder_document_print(Id, Id) void;
+extern "c" fn origami_find(Id, Id, bool, ?*anyopaque, *const fn (?*anyopaque, bool) callconv(.c) void) void;
+pub extern "c" fn origami_evaluate(Id, Id, ?*anyopaque, *const fn (?*anyopaque, Id, Id) callconv(.c) void) void;
+extern "c" fn origami_block_copy(Id) Id;
+extern "c" fn origami_block_release(Id) void;
+extern "c" fn origami_alert_done(Id) void;
+extern "c" fn origami_confirm_done(Id, bool) void;
+extern "c" fn origami_prompt_done(Id, Id) void;
+extern "c" fn origami_open_panel_done(Id, Id) void;
+extern "c" fn origami_open_panel_create(Id, Id, ?*anyopaque, *const fn (?*anyopaque, Id) callconv(.c) void) Id;
+extern "c" fn origami_open_panel_begin(Id, Id) void;
+extern "c" fn origami_open_panel_cancel(Id) void;
+extern "c" fn origami_document_open(Id, *const fn (Id, Id) callconv(.c) void) void;
+extern "c" fn origami_document_save(Id, Id) void;
+extern "c" fn origami_document_print(Id, Id) void;
 extern "c" fn NSStringFromRect(o.Rect) Id;
 pub extern "c" fn NSRectFromString(Id) o.Rect;
 extern "c" var NSRunLoopCommonModes: Id;
@@ -106,8 +106,8 @@ var activity_session: Id = null;
 var activity_observer: Id = null;
 var activity_suspended: u8 = 0;
 var activity_needs_input = false;
-extern "c" fn broder_activity_start(*const fn (c_uint) callconv(.c) void) Id;
-extern "c" fn broder_activity_stop(Id) void;
+extern "c" fn origami_activity_start(*const fn (c_uint) callconv(.c) void) Id;
+extern "c" fn origami_activity_stop(Id) void;
 pub var terminating = false;
 pub var ready = false;
 pub var pending_urls: std.ArrayList(Id) = .empty;
@@ -120,11 +120,11 @@ pub const control: usize = 1 << 18;
 pub var look: chrome_look.Look = .{};
 pub var content_inset: f64 = (chrome_look.Look{}).frame_padding;
 pub const content_top: f64 = 41;
-extern "c" fn broder_appearance_window_color() Id;
-extern "c" fn broder_appearance_tint(Id, f64, f64, f64, f64, f64, f64, f64, f64) void;
-extern "c" fn broder_appearance_grain(Id, f64) void;
-extern "c" fn broder_appearance_fill(Id) void;
-extern "c" fn broder_appearance_frame(Id, Id, c_long, f64, bool, f64, f64, f64, f64, f64, f64, f64) void;
+extern "c" fn origami_appearance_window_color() Id;
+extern "c" fn origami_appearance_tint(Id, f64, f64, f64, f64, f64, f64, f64, f64) void;
+extern "c" fn origami_appearance_grain(Id, f64) void;
+extern "c" fn origami_appearance_fill(Id) void;
+extern "c" fn origami_appearance_frame(Id, Id, c_long, f64, bool, f64, f64, f64, f64, f64, f64, f64) void;
 fn channels(color: chrome_look.Color) [3]f64 {
     return .{ @as(f64, @floatFromInt(color.r)) / 255, @as(f64, @floatFromInt(color.g)) / 255, @as(f64, @floatFromInt(color.b)) / 255 };
 }
@@ -144,11 +144,11 @@ pub var sidebar_cut: bool = false;
 pub var sidebar_width: f64 = tab_strip.sidebar_width;
 pub const sidebar_min: f64 = 140;
 pub const sidebar_max: f64 = 600;
-extern "c" fn broder_sidebar_resizer(Id) Id;
-extern "c" fn broder_window_background(Id) Id;
-extern "c" fn broder_window_background_fill(Id, Id) void;
-extern "c" fn broder_sidebar_cut(Id) Id;
-extern "c" fn broder_sidebar_cut_shape(Id, o.Rect, f64, f64, bool) void;
+extern "c" fn origami_sidebar_resizer(Id) Id;
+extern "c" fn origami_window_background(Id) Id;
+extern "c" fn origami_window_background_fill(Id, Id) void;
+extern "c" fn origami_sidebar_cut(Id) Id;
+extern "c" fn origami_sidebar_cut_shape(Id, o.Rect, f64, f64, bool) void;
 /// Space kept below the New Tab row before the sidebar is cut away.
 const sidebar_cut_margin: f64 = 8;
 /// A cut shorter than this would be a notch rather than a view of the desktop.
@@ -156,7 +156,7 @@ const sidebar_cut_min: f64 = 80;
 /// The sidebar's edge was dragged to `x` in the window's root view, or
 /// double-clicked (`x` is NaN) to restore the default width. Every window
 /// follows; the width is saved once the drag ends.
-export fn broder_sidebar_resize(native: Id, x: f64, finished: bool) void {
+export fn origami_sidebar_resize(native: Id, x: f64, finished: bool) void {
     const w = forNative(native) orelse return;
     const wanted = if (std.math.isNan(x)) tab_strip.sidebar_width else x - content_inset;
     sidebar_width = std.math.clamp(wanted, sidebar_min, sidebar_max);
@@ -256,7 +256,7 @@ pub const Tab = struct {
         agent.left(o.text(self.url), "");
         self.clearBlockedPopup();
         self.clearPendingAppLink();
-        broder_web_zoom_discard(self.web);
+        origami_web_zoom_discard(self.web);
         self.stopObserving();
         if (self.cell) |*cell| cell.remove();
         o.release(self.favicon);
@@ -286,7 +286,7 @@ pub const Tab = struct {
         alloc.destroy(self);
     }
     pub fn stopObserving(self: *Tab) void {
-        observations.broder_observation_stop(self.observation);
+        observations.origami_observation_stop(self.observation);
         self.observation = null;
     }
     fn observeNewPage(self: *Tab) void {
@@ -302,7 +302,7 @@ pub const Tab = struct {
     }
     pub fn observe(self: *Tab) void {
         self.stopObserving();
-        self.observation = observations.broder_observe_web(self.web, null, navigation.webChanged);
+        self.observation = observations.origami_observe_web(self.web, null, navigation.webChanged);
     }
 };
 const Result = struct {
@@ -489,7 +489,7 @@ pub const Window = struct {
         std.debug.assert(!self.closed);
         web_host.configure(config, if (self.session) |session| session.website_data else website_data, if (blocker) |*b| b else null, highRefreshRate());
         // Explicitly clear inherited controllers in private popup configurations.
-        send(config, "setWebExtensionController:", void, .{if (self.mode == .regular and extension_manager != null) broder_extensions_controller(extension_manager) else @as(Id, null)});
+        send(config, "setWebExtensionController:", void, .{if (self.mode == .regular and extension_manager != null) origami_extensions_controller(extension_manager) else @as(Id, null)});
     }
     pub fn createWebView(self: *Window, tab: *Tab, config: Id) void {
         std.debug.assert(tab.web == null and tab.kind == .web);
@@ -509,7 +509,7 @@ pub const Window = struct {
             if (wanted != muted) send(tab.web, "_setPageMuted:", void, .{wanted});
         }
         const contents = if (self.popup) (if (self.popup_header) |*header| header else return) else (if (tab.cell) |*cell| &cell.contents else return);
-        contents.setCapture(if (state & 1 != 0) .recorded else if (state & 2 != 0) .silenced else .none, if (state != 0) broder_extensions_capture_note(extension_manager, tab.id) else null);
+        contents.setCapture(if (state & 1 != 0) .recorded else if (state & 2 != 0) .silenced else .none, if (state != 0) origami_extensions_capture_note(extension_manager, tab.id) else null);
         if (!self.popup) if (tab.cell) |*cell| cell.layoutClose();
     }
     pub fn ensureWebView(self: *Window, tab: *Tab) void {
@@ -581,7 +581,7 @@ pub const Window = struct {
                 if (pageForKind(tab.kind)) |page| {
                     o.release(tab.url);
                     tab.url = o.retain(str(internal_pages.url(page)));
-                    tab.web = internal_bridge.create(native_ui.bounds(self.content), "BroderWebView", page, internal_requests.internalDispatch);
+                    tab.web = internal_bridge.create(native_ui.bounds(self.content), "OrigamiWebView", page, internal_requests.internalDispatch);
                     if (tab.web == null) return error.InternalPageUnavailable;
                     tab.observeNewPage();
                 } else if (tab.kind == .web and o.text(tab.url).len > 0) try load(self, tab, a.url(o.text(tab.url)));
@@ -768,8 +768,8 @@ pub const Window = struct {
             if (tab.web == null) continue;
             if (current != tab) {
                 passkeys.cancel(tab.web);
-                broder_web_zoom_cancel(tab.web);
-                if (!send(tab.web, "isHidden", bool, .{})) broder_web_dismiss_transient_ui(tab.web);
+                origami_web_zoom_cancel(tab.web);
+                if (!send(tab.web, "isHidden", bool, .{})) origami_web_dismiss_transient_ui(tab.web);
             }
             // WebKit temporarily replaces this view with a placeholder and owns
             // its parent/frame throughout entry, presentation and exit.
@@ -844,7 +844,7 @@ pub const Window = struct {
         self.updateTrailControls();
         const animate = self.rendered_tab_count != 0 and (self.rendered_tab_count != self.tabs.items.len or self.rendered_row_count != row);
         if (self.new_tab_button == null) {
-            const button = ui.native.button(&self.ui_scope, v(self.strip_tabs), "BroderUIHoverButton", .{ .accessibility_label = "New Tab", .on_click = ui.onClick(WindowAction{ .window = self, .action = Action.new_tab }, commandClicked) });
+            const button = ui.native.button(&self.ui_scope, v(self.strip_tabs), "OrigamiUIHoverButton", .{ .accessibility_label = "New Tab", .on_click = ui.onClick(WindowAction{ .window = self, .action = Action.new_tab }, commandClicked) });
             const icon = ui.image(button.view(), .{ .symbol = "plus", .point_size = 16, .frame = o.rect(6, 7, 16, 16) });
             send(ui.native.id(icon), "setImageScaling:", void, .{@as(usize, 3)}); // Fit the favicon-sized slot, including upscaling.
             send(ui.native.id(button), "setWantsLayer:", void, .{true});
@@ -871,7 +871,7 @@ pub const Window = struct {
         if (tab.cell) |*cell| {
             cell.update(index, o.text(tab.title), tab == current, tab.favicon, tab.kind.symbol());
             const preview_content = if (tab.web != null) tab.web else if (tab == current) self.content else null;
-            broder_tab_drag_bind(ui.native.id(cell.button), self.strip_doc, tab.id, preview_content, tab.title);
+            origami_tab_drag_bind(ui.native.id(cell.button), self.strip_doc, tab.id, preview_content, tab.title);
             if (self.mode == .private) {
                 cell.setStyle(.classic);
                 if (cell.glass != null) {
@@ -881,8 +881,8 @@ pub const Window = struct {
         }
     }
     pub fn updateWindowTitle(self: *Window) void {
-        const title = if (self.selected()) |tab| menus.tabMenuTitle(tab) else str("Broder");
-        const suffix = if (self.mode == .private) " — Broder — Private Browsing" else " — Broder";
+        const title = if (self.selected()) |tab| menus.tabMenuTitle(tab) else str("Origami");
+        const suffix = if (self.mode == .private) " — Origami — Private Browsing" else " — Origami";
         send(self.native, "setTitle:", void, .{send(title, "stringByAppendingString:", Id, .{str(suffix)})});
     }
     pub fn updateTabMetadata(self: *Window, tab: *Tab) void {
@@ -951,10 +951,10 @@ pub const Window = struct {
         if (changed) self.paintWindow();
         const shape = cut orelse o.Rect{};
         const moving = animate and tab_motion.enabled();
-        broder_sidebar_cut_shape(self.background, shape, self.window_radius, self.window_radius, moving);
+        origami_sidebar_cut_shape(self.background, shape, self.window_radius, self.window_radius, moving);
         if (self.scrim != null) {
             native_ui.frame(self.scrim, native_ui.bounds(self.root));
-            broder_sidebar_cut_shape(self.scrim, shape, self.window_radius, self.window_radius, moving);
+            origami_sidebar_cut_shape(self.scrim, shape, self.window_radius, self.window_radius, moving);
         }
         // The palette and dialogs can lie across the cut and keep their clicks.
         const passes = cut != null and self.overlay == null;
@@ -965,19 +965,19 @@ pub const Window = struct {
     /// with a cut is clear and its background view paints the color instead.
     fn paintWindow(self: *Window) void {
         const clear = native_ui.color("clearColor");
-        const color = if (!self.solid) clear else if (self.mode == .private) privateColor(0.20) else broder_appearance_window_color();
+        const color = if (!self.solid) clear else if (self.mode == .private) privateColor(0.20) else origami_appearance_window_color();
         const whole = self.cut == null;
         send(self.native, "setBackgroundColor:", void, .{if (whole) color else clear});
         send(self.native, "setOpaque:", void, .{self.solid and whole});
-        broder_window_background_fill(self.background, if (whole) clear else color);
+        origami_window_background_fill(self.background, if (whole) clear else color);
     }
     /// Covers the window beneath the palette or a dialog. The dimming is a
     /// child, so it takes the window's shape without clipping the panel.
     fn dim(self: *Window) Id {
-        const overlay = native_ui.view("BroderOverlay", native_ui.bounds(self.root));
+        const overlay = native_ui.view("OrigamiOverlay", native_ui.bounds(self.root));
         native_ui.add(self.root, overlay);
         o.release(overlay);
-        const scrim = native_ui.view("BroderDecoration", native_ui.bounds(overlay));
+        const scrim = native_ui.view("OrigamiDecoration", native_ui.bounds(overlay));
         native_ui.background(scrim, native_ui.alpha(native_ui.color("blackColor"), 0.2), 0);
         native_ui.add(overlay, scrim);
         o.release(scrim);
@@ -1002,7 +1002,7 @@ pub const Window = struct {
     }
     fn addTabBarMenuItems(self: *Window, menu: Id) void {
         const extensions_item = menus.menuItem(menu, "Extensions", "tabBarExtensions:", "", 0, 0);
-        send(extensions_item, "setIdentifier:", void, .{str("BroderExtensionMenu")});
+        send(extensions_item, "setIdentifier:", void, .{str("OrigamiExtensionMenu")});
         send(extensions_item, "setRepresentedObject:", void, .{self.store.window});
         const toggle = menus.menuItem(menu, "Vertical Tabs", "toggleVerticalTabs:", "", 0, 0);
         send(toggle, "setRepresentedObject:", void, .{self.store.window});
@@ -1057,7 +1057,7 @@ pub const Window = struct {
         // Private windows share only their session's in-memory preference.
         for (windows.items) |other| {
             if (other.closed or other.store.db.handle != self.store.db.handle) continue;
-            broder_tab_drag_exit(other.strip_doc);
+            origami_tab_drag_exit(other.strip_doc);
             other.vertical_tabs = vertical;
             send(other.strip_doc, "setVertical:", void, .{vertical});
             other.configureTabScroller();
@@ -1091,7 +1091,7 @@ pub const Window = struct {
     }
     fn renderEmpty(self: *Window) void {
         // The native palette is the page. Empty tabs allocate no WebKit view.
-        const page = native_ui.view("BroderView", native_ui.bounds(self.content));
+        const page = native_ui.view("OrigamiView", native_ui.bounds(self.content));
         native_ui.add(self.content, page);
         o.release(page);
         self.native_page = page;
@@ -1123,7 +1123,7 @@ pub const Window = struct {
         if (self.grain_view) |view| native_ui.frame(view, bounds);
         if (self.tint_view) |view| {
             native_ui.frame(view, bounds);
-            broder_appearance_fill(view);
+            origami_appearance_fill(view);
         }
         var strip_right = size.width - 12;
         if (self.private_badge != null) {
@@ -1137,7 +1137,7 @@ pub const Window = struct {
         }
         if (!self.popup and self.extension_toolbar != null and extension_manager != null) {
             const available = if (vertical) content_inset + tabs_width - 82 else strip_right - 200;
-            const width = @min(@max(0, available), broder_extensions_toolbar_width(extension_manager, self.native));
+            const width = @min(@max(0, available), origami_extensions_toolbar_width(extension_manager, self.native));
             native_ui.frame(self.extension_toolbar, o.rect(if (vertical) 82 else strip_right - width, 0, width, 40));
             if (!vertical) strip_right -= width;
         }
@@ -1163,8 +1163,8 @@ pub const Window = struct {
             page_frame.size.height = @max(0, size.height - content_inset * 2);
         }
         if (!self.popup and self.mode == .regular and extension_manager != null) {
-            if (broder_extensions_sidebar(extension_manager, self.native)) |sidebar| {
-                const width = @min(broder_extensions_sidebar_width(extension_manager, self.native), @max(0, page_frame.size.width - 240));
+            if (origami_extensions_sidebar(extension_manager, self.native)) |sidebar| {
+                const width = @min(origami_extensions_sidebar_width(extension_manager, self.native), @max(0, page_frame.size.width - 240));
                 if (send(sidebar, "superview", Id, .{}) != self.root) native_ui.add(self.root, sidebar);
                 native_ui.frame(sidebar, o.rect(page_frame.origin.x + page_frame.size.width - width, page_frame.origin.y, width, page_frame.size.height));
                 page_frame.size.width = @max(0, page_frame.size.width - width - content_inset);
@@ -1224,7 +1224,7 @@ pub const Window = struct {
         const first = if (look.tint) |c| channels(c) else [3]f64{ 1, 1, 1 };
         const second = if (look.tint_secondary) |c| channels(c) else first;
         const tinted = look.tint != null and self.mode == .regular;
-        broder_appearance_frame(self.content, self.frame_shadow, @backingInt(look.frame_border), look.frame_shadow, visible, first[0], first[1], first[2], second[0], second[1], second[2], if (tinted) 1 else 0);
+        origami_appearance_frame(self.content, self.frame_shadow, @backingInt(look.frame_border), look.frame_shadow, visible, first[0], first[1], first[2], second[0], second[1], second[2], if (tinted) 1 else 0);
     }
     /// Adds or removes a background layer, below a sibling or above them all.
     fn decoration(self: *Window, slot: *Id, enabled: bool, below: Id) void {
@@ -1232,7 +1232,7 @@ pub const Window = struct {
             native_ui.remove(slot.*);
             slot.* = null;
         } else if (slot.* == null) {
-            slot.* = native_ui.view("BroderDecoration", native_ui.bounds(self.root));
+            slot.* = native_ui.view("OrigamiDecoration", native_ui.bounds(self.root));
             if (below != null) native_ui.addBelow(self.background, slot.*, below) else native_ui.add(self.background, slot.*);
             o.release(slot.*);
         }
@@ -1276,13 +1276,13 @@ pub const Window = struct {
         const reduced = send(workspace, "accessibilityDisplayShouldReduceTransparency", bool, .{});
         self.applyWindowGlass(if (reduced) .none else look.glass);
         self.decoration(&self.grain_view, look.grain > 0 and !reduced, self.frame_shadow);
-        if (self.grain_view != null) broder_appearance_grain(self.grain_view, look.grain);
+        if (self.grain_view != null) origami_appearance_grain(self.grain_view, look.grain);
         // Private windows keep their own purple tint.
         self.decoration(&self.tint_view, self.mode == .regular and look.tint != null and look.tint_strength > 0, self.grain_view orelse self.frame_shadow);
         if (self.tint_view != null) {
             const first = channels(look.tint.?);
             const second = if (look.tint_secondary) |c| channels(c) else first;
-            broder_appearance_tint(self.tint_view, first[0], first[1], first[2], second[0], second[1], second[2], look.tint_strength, look.gradient_angle);
+            origami_appearance_tint(self.tint_view, first[0], first[1], first[2], second[0], second[1], second[2], look.tint_strength, look.gradient_angle);
         }
         // The shadow shares the mask: spilling into the cut, it would give the
         // window a second, ragged outline there.
@@ -1291,11 +1291,11 @@ pub const Window = struct {
     fn configurePresentation(self: *Window) void {
         send(self.strip, "setHidden:", void, .{self.popup});
         send(self.extension_toolbar, "setHidden:", void, .{self.popup});
-        send(self.native, "setTabbingMode:", void, .{@as(isize, 2)}); // Disallowed: Broder owns tabs.
+        send(self.native, "setTabbingMode:", void, .{@as(isize, 2)}); // Disallowed: Origami owns tabs.
         const minimum = if (self.popup) o.Size{ .width = 250, .height = 206 } else o.Size{ .width = 680, .height = 480 };
         send(self.native, "setMinSize:", void, .{minimum});
         if (self.popup and self.popup_header == null) {
-            const header = native_ui.view("BroderView", o.rect(82, 5, 234, 30));
+            const header = native_ui.view("OrigamiView", o.rect(82, 5, 234, 30));
             native_ui.add(self.root, header);
             o.release(header);
             send(header, "setWantsLayer:", void, .{true});
@@ -1370,8 +1370,8 @@ pub const Window = struct {
     pub fn presentPalette(self: *Window, edit: bool) !void {
         if (self.popup or self.dialog != null) return;
         self.ensurePanelSpace();
-        broder_web_zoom_cancel(self.web());
-        broder_web_dismiss_transient_ui(self.web());
+        origami_web_zoom_cancel(self.web());
+        origami_web_dismiss_transient_ui(self.web());
         self.cancelFilePanel();
         if (self.palette_embedded and self.input != null and self.showingStartPage()) {
             _ = send(self.native, "makeFirstResponder:", bool, .{self.input});
@@ -1385,7 +1385,7 @@ pub const Window = struct {
         const frame = self.paletteFrame();
         const w = frame.size.width;
         const h = frame.size.height;
-        const surface = native_ui.view("BroderView", frame);
+        const surface = native_ui.view("OrigamiView", frame);
         native_ui.add(parent, surface);
         o.release(surface);
         self.surface = surface;
@@ -1424,7 +1424,7 @@ pub const Window = struct {
             send(glass, "setCornerRadius:", void, .{@as(f64, 26)});
             if (self.mode == .private) send(glass, "setTintColor:", void, .{privateColor(0.10)});
             send(glass, "setAutoresizingMask:", void, .{@as(usize, 18)});
-            const contents = native_ui.view("BroderView", b);
+            const contents = native_ui.view("OrigamiView", b);
             send(contents, "setAutoresizingMask:", void, .{@as(usize, 18)});
             send(glass, "setContentView:", void, .{contents});
             native_ui.add(surface, glass);
@@ -1448,7 +1448,7 @@ pub const Window = struct {
         const dark = native_ui.isDark(surface);
         const workspace = send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{});
         const reduced = send(workspace, "accessibilityDisplayShouldReduceTransparency", bool, .{});
-        const tint = native_ui.view("BroderView", b);
+        const tint = native_ui.view("OrigamiView", b);
         native_ui.background(tint, if (self.mode == .private) privateColor(0.18) else if (reduced) native_ui.color("windowBackgroundColor") else if (dark) native_ui.alpha(native_ui.color("blackColor"), 0.50) else native_ui.alpha(native_ui.color("whiteColor"), 0.70), 26);
         send(tint, "setAutoresizingMask:", void, .{@as(usize, 18)});
         native_ui.add(surface, tint);
@@ -1641,7 +1641,7 @@ pub const Window = struct {
         if (self.web() == null) return;
         self.dismissPalette();
         if (self.find_panel == null) {
-            const panel = native_ui.view("BroderView", o.rect(native_ui.bounds(self.root).size.width - 404, v(self.content).frame().origin.y + 12, 380, 44));
+            const panel = native_ui.view("OrigamiView", o.rect(native_ui.bounds(self.root).size.width - 404, v(self.content).frame().origin.y + 12, 380, 44));
             native_ui.background(panel, native_ui.color("windowBackgroundColor"), 10);
             native_ui.border(panel, 0.12);
             _ = ui.image(v(panel), .{ .symbol = "magnifyingglass", .frame = o.rect(12, 14, 16, 16) });
@@ -1664,7 +1664,7 @@ pub const Window = struct {
         const query = str(ui.native.textField(self.find_input).text());
         if (o.text(query).len == 0) return;
         const view = self.web() orelse return;
-        broder_find(view, query, backwards, view, findDone);
+        origami_find(view, query, backwards, view, findDone);
     }
     pub fn clearNativePage(self: *Window) void {
         if (self.downloads_page) |page| {
@@ -1684,7 +1684,7 @@ pub const Window = struct {
     }
     fn renderNative(self: *Window, kind: model.Kind) !void {
         self.clearNativePage();
-        const page = native_ui.view("BroderView", native_ui.bounds(self.content));
+        const page = native_ui.view("OrigamiView", native_ui.bounds(self.content));
         native_ui.background(page, self.contentBackground(self.selected()), 0);
         native_ui.add(self.content, page);
         o.release(page);
@@ -1714,7 +1714,7 @@ pub const Window = struct {
         const size = native_ui.bounds(self.root).size;
         const overlay = self.dim();
         const w = @min(520, size.width - 48);
-        const panel = native_ui.view("BroderView", o.rect((size.width - w) / 2, @min(84, size.height * 0.1), w, height));
+        const panel = native_ui.view("OrigamiView", o.rect((size.width - w) / 2, @min(84, size.height * 0.1), w, height));
         self.styleSurface(panel);
         native_ui.add(overlay, panel);
         o.release(panel);
@@ -1723,7 +1723,7 @@ pub const Window = struct {
     }
     fn showDialog(self: *Window, tab: *Tab, message: Id, default_text: Id, block: Id, origin: Id, kind: @FieldType(Dialog, "kind")) void {
         const h: f64 = if (kind == .prompt) 300 else 250;
-        const surface = self.presentDialog(.{ .tab = tab, .block = broder_block_copy(block), .kind = kind, .origin = o.retain(origin) }, h);
+        const surface = self.presentDialog(.{ .tab = tab, .block = origami_block_copy(block), .kind = kind, .origin = o.retain(origin) }, h);
         const panel = surface.panel;
         const w = surface.width;
         if (kind == .alert or kind == .confirm or kind == .permission) {
@@ -1875,31 +1875,31 @@ pub const Window = struct {
         self.clearDialogUi();
         self.dismissPalette();
         switch (d.kind) {
-            .alert => broder_alert_done(d.block),
-            .confirm => broder_confirm_done(d.block, accepted),
-            .prompt => broder_prompt_done(d.block, text),
+            .alert => origami_alert_done(d.block),
+            .confirm => origami_confirm_done(d.block, accepted),
+            .prompt => origami_prompt_done(d.block, text),
             .permission => {
-                broder_permission(d.block, if (accepted) 1 else 2);
+                origami_permission(d.block, if (accepted) 1 else 2);
             },
             .app_link, .notice, .bookmark => {},
         }
         if (d.app_link) |link| link.deinit();
         if (d.bookmark) |editor| editor.deinit();
         o.release(d.origin);
-        broder_block_release(d.block);
+        origami_block_release(d.block);
     }
     pub fn cancelFilePanel(self: *Window) void {
-        if (self.file_panel) |panel| broder_open_panel_cancel(panel.session);
+        if (self.file_panel) |panel| origami_open_panel_cancel(panel.session);
     }
 };
 pub fn stopExtensions() void {
     const manager = extension_manager;
     extension_manager = null;
-    if (manager != null) broder_extensions_destroy(manager);
+    if (manager != null) origami_extensions_destroy(manager);
     syncCaptures();
 }
 fn captureState(tab: *Tab) c_int {
-    return if (extension_manager != null) broder_extensions_capture_state(extension_manager, tab.id) else 0;
+    return if (extension_manager != null) origami_extensions_capture_state(extension_manager, tab.id) else 0;
 }
 fn syncCaptures() void {
     gpu_process.recording = false;
@@ -1930,7 +1930,7 @@ pub fn extensionVisible(tab: *Tab) bool {
 }
 pub fn syncExtensions() void {
     if (extension_manager == null) return;
-    broder_extensions_sync(extension_manager, extensionSnapshot());
+    origami_extensions_sync(extension_manager, extensionSnapshot());
 }
 /// The regular windows and their tabs, as the extension runtime is told of them.
 pub fn extensionSnapshot() Id {
@@ -2070,7 +2070,7 @@ pub fn searchDefault() settings_service.SearchDefault {
     return settings_service.searchDefault(database orelse return .engine);
 }
 /// The agent server costs a web process and a listening port, so it runs only
-/// once an agent is chosen to answer searches, and then until Broder quits.
+/// once an agent is chosen to answer searches, and then until Origami quits.
 /// The agent's own process comes and goes with use.
 pub fn startAgent() void {
     const db = database orelse return;
@@ -2087,7 +2087,7 @@ pub fn value(x: Id) sql.Value {
     return if (x == null) .null else .{ .text = o.text(x) };
 }
 pub fn report(err: anyerror) void {
-    std.debug.print("Broder: {s}\n", .{@errorName(err)});
+    std.debug.print("Origami: {s}\n", .{@errorName(err)});
     if (database) |db| std.debug.print("SQLite: {s}\n", .{db.message()});
 }
 pub fn active() ?*Window {
@@ -2165,7 +2165,7 @@ pub fn makeWindow(existing: Id, url: Id) !*Window {
     return makeWindowWithInitial(existing, url, true);
 }
 pub fn hiddenTests() bool {
-    return builtin.is_test and getenv("BRODER_VISIBLE_TESTS") == null;
+    return builtin.is_test and getenv("ORIGAMI_VISIBLE_TESTS") == null;
 }
 pub fn presentWindow(native: Id) void {
     const runloop = send(o.cls("NSRunLoop"), "currentRunLoop", Id, .{});
@@ -2237,14 +2237,14 @@ pub fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: W
     const db = if (session) |shared| shared.db else database orelse return error.NoDatabase;
     const w = try alloc.create(Window);
     errdefer if (!registered) alloc.destroy(w);
-    const native = send(send(o.cls("BroderWindow"), "alloc", Id, .{}), "initWithContentRect:styleMask:backing:defer:", Id, .{ o.rect(0, 0, 1180, 800), @as(usize, 1 | 2 | 4 | 8 | 32768), @as(usize, 2), false });
+    const native = send(send(o.cls("OrigamiWindow"), "alloc", Id, .{}), "initWithContentRect:styleMask:backing:defer:", Id, .{ o.rect(0, 0, 1180, 800), @as(usize, 1 | 2 | 4 | 8 | 32768), @as(usize, 2), false });
     errdefer if (!registered) {
         send(native, "setDelegate:", void, .{@as(Id, null)});
         send(native, "close", void, .{});
         o.release(native);
     };
     send(native, "setReleasedWhenClosed:", void, .{false});
-    send(native, "setTitle:", void, .{str(if (is_private) "Broder — Private Browsing" else "Broder")});
+    send(native, "setTitle:", void, .{str(if (is_private) "Origami — Private Browsing" else "Origami")});
     if (is_private) {
         send(native, "setAppearance:", void, .{send(o.cls("NSAppearance"), "appearanceNamed:", Id, .{str("NSAppearanceNameDarkAqua")})});
         send(native, "setRestorable:", void, .{false});
@@ -2255,16 +2255,16 @@ pub fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: W
     send(native, "setTitlebarSeparatorStyle:", void, .{@as(isize, 1)}); // None: tabs float on the window material.
     send(native, "setMinSize:", void, .{o.Size{ .width = 680, .height = 480 }});
     send(native, "setDelegate:", void, .{delegate});
-    const root = native_ui.view("BroderRoot", o.rect(0, 0, 1180, 800));
+    const root = native_ui.view("OrigamiRoot", o.rect(0, 0, 1180, 800));
     send(native, "setContentView:", void, .{root});
     o.release(root);
-    const strip = native_ui.view("BroderView", o.rect(82, 0, 1086, 40));
+    const strip = native_ui.view("OrigamiView", o.rect(82, 0, 1086, 40));
     send(strip, "setClipsToBounds:", void, .{true});
     send(strip, "setWantsLayer:", void, .{true});
     send(send(strip, "layer", Id, .{}), "setMasksToBounds:", void, .{true});
     native_ui.add(root, strip);
     o.release(strip);
-    const doc = native_ui.view("BroderTabStrip", native_ui.bounds(strip));
+    const doc = native_ui.view("OrigamiTabStrip", native_ui.bounds(strip));
     const strip_scroll = native_ui.scroll(strip, native_ui.bounds(strip), doc, false);
     send(strip_scroll, "setBorderType:", void, .{@as(usize, 0)});
     send(strip_scroll, "setScrollerStyle:", void, .{@as(usize, 1)}); // Overlay: tab widths stay stable.
@@ -2273,10 +2273,10 @@ pub fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: W
     send(strip_scroll, "setVerticalScrollElasticity:", void, .{@as(isize, 1)});
     o.release(doc);
     send(send(doc, "layer", Id, .{}), "setMasksToBounds:", void, .{true});
-    const tabs = native_ui.view("BroderView", native_ui.bounds(doc));
+    const tabs = native_ui.view("OrigamiView", native_ui.bounds(doc));
     native_ui.add(doc, tabs);
     o.release(tabs);
-    const content = native_ui.view("BroderView", contentFrame(native_ui.bounds(root).size));
+    const content = native_ui.view("OrigamiView", contentFrame(native_ui.bounds(root).size));
     send(content, "setWantsLayer:", void, .{true});
     const content_layer = send(content, "layer", Id, .{});
     send(content_layer, "setCornerCurve:", void, .{str("continuous")});
@@ -2285,7 +2285,7 @@ pub fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: W
     native_ui.add(root, content);
     o.release(content);
     w.* = .{ .mode = mode, .session = session, .ui_scope = ui.Scope.init(), .native = native, .root = root, .strip = strip, .strip_scroll = strip_scroll, .strip_doc = doc, .strip_tabs = tabs, .content = content, .store = try model.Store.init(db, existing) };
-    w.background = broder_window_background(root);
+    w.background = origami_window_background(root);
     errdefer if (!registered) {
         w.ui_scope.deinit();
         if (existing == null) db.execute("DELETE FROM windows WHERE id=?", &.{value(w.store.window)}) catch {};
@@ -2304,12 +2304,12 @@ pub fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: W
     // Both empty space and the New Tab button inherit the bar's menu.
     for ([_]Id{ strip, doc, tabs, strip_scroll }) |view| send(view, "setMenu:", void, .{strip_menu});
     o.release(strip_menu);
-    w.sidebar_resizer = broder_sidebar_resizer(root);
-    w.cut_tracker = broder_sidebar_cut(root);
+    w.sidebar_resizer = origami_sidebar_resizer(root);
+    w.cut_tracker = origami_sidebar_cut(root);
     if (is_private) {
         w.private_badge = ui.native.id(ui.label(v(root), .{ .text = "Private", .font_size = 12, .alignment = .center }));
     } else if (extension_manager != null) {
-        w.extension_toolbar = broder_extensions_toolbar(extension_manager, native);
+        w.extension_toolbar = origami_extensions_toolbar(extension_manager, native);
         native_ui.add(root, w.extension_toolbar);
         o.release(w.extension_toolbar); // root view owns its lifetime
     }
@@ -2448,7 +2448,7 @@ pub fn perform(w: *Window, action: Action) !void {
                     return;
                 }
                 if (action == .zoom_reset) {
-                    broder_web_zoom_reset(tab.web);
+                    origami_web_zoom_reset(tab.web);
                 }
                 const level = send(tab.web, "pageZoom", f64, .{});
                 const next = model.clampZoom(if (action == .zoom_reset) 1 else level + @as(f64, if (action == .zoom_in) 0.1 else -0.1));
@@ -2492,11 +2492,11 @@ pub fn perform(w: *Window, action: Action) !void {
             };
         },
         .profile => try openProfile(),
-        .open_file => broder_document_open(w.native, documentFilesChosen),
+        .open_file => origami_document_open(w.native, documentFilesChosen),
         .save_page, .print_page => {
             const tab = w.selected() orelse return;
             if (tab.kind != .web or w.showingStartPage()) return;
-            if (action == .save_page) broder_document_save(tab.web, w.native) else broder_document_print(tab.web, w.native);
+            if (action == .save_page) origami_document_save(tab.web, w.native) else origami_document_print(tab.web, w.native);
         },
         .fullscreen => send(w.native, "toggleFullScreen:", void, .{@as(Id, null)}),
         .minimize => send(w.native, "performMiniaturize:", void, .{@as(Id, null)}),
@@ -2565,8 +2565,8 @@ fn windowEvent(self: Id, _: o.Sel, event: Id) callconv(.c) void {
 // WebKit asks the window for first responder whenever a page focuses an
 // element, including autofocus in a hidden background tab and pages that
 // finish loading beneath the command palette. Those requests must not take
-// keyboard focus from Broder's palette or dialogs. The page keeps its DOM focus
-// and WebKit restores it once Broder focuses the visible web view again.
+// keyboard focus from Origami's palette or dialogs. The page keeps its DOM focus
+// and WebKit restores it once Origami focuses the visible web view again.
 fn windowMakeFirstResponder(self: Id, _: o.Sel, responder: Id) callconv(.c) bool {
     if (forNative(self)) |w| if (w.blocksWebResponder(responder)) return false;
     return o.superBool(self, "NSWindow", "makeFirstResponder:", responder);
@@ -2709,8 +2709,8 @@ fn webZoomEvent(w: *Window, event: Id) bool {
     const tab = w.selected() orelse return false;
     // Finish a pinch on its original view even if the cursor leaves its bounds.
     if (send(event, "type", usize, .{}) == 30) {
-        for (w.tabs.items) |candidate| if (broder_web_zoom_is_pinching(candidate.web)) {
-            broder_web_zoom_event(candidate.web, event);
+        for (w.tabs.items) |candidate| if (origami_web_zoom_is_pinching(candidate.web)) {
+            origami_web_zoom_event(candidate.web, event);
             return true;
         };
     }
@@ -2724,7 +2724,7 @@ fn webZoomEvent(w: *Window, event: Id) bool {
     const hit = send(root, "hitTest:", Id, .{root_point});
     if (!send(hit, "isDescendantOf:", bool, .{web})) return false;
 
-    broder_web_zoom_event(web, event);
+    origami_web_zoom_event(web, event);
     return true;
 }
 fn webDragActions(_: Id, _: o.Sel, web: Id, _: Id) callconv(.c) usize {
@@ -2743,7 +2743,7 @@ fn rootCornerConfiguration(_: Id, _: o.Sel) callconv(.c) Id {
     return send(o.cls("NSViewCornerConfiguration"), "configurationWithUniformRadius:", Id, .{radius});
 }
 fn rootCornersChanged(self: Id, _: o.Sel) callconv(.c) void {
-    o.superVoidNoArgs(self, "BroderView", "viewDidChangeEffectiveCornerRadii");
+    o.superVoidNoArgs(self, "OrigamiView", "viewDidChangeEffectiveCornerRadii");
     for (windows.items) |w| if (!w.closed and w.root == self) {
         if (w.updateWindowRadius()) w.layout();
         return;
@@ -2760,7 +2760,7 @@ fn windowForStrip(strip: Id) ?*Window {
     return null;
 }
 /// The pointer moved over the tab strip, or left it.
-pub export fn broder_tab_strip_pointer(strip: Id, point: o.Point, inside: bool) void {
+pub export fn origami_tab_strip_pointer(strip: Id, point: o.Point, inside: bool) void {
     const w = windowForStrip(strip) orelse return;
     w.strip_pointer = if (inside) send(w.strip_tabs, "convertPoint:fromView:", o.Point, .{ point, strip }) else null;
     w.updateTrailControls();
@@ -2772,18 +2772,18 @@ pub fn tabForDrag(id: Id) ?struct { window: *Window, index: usize } {
     }
     return null;
 }
-pub export fn broder_tab_drag_accept(strip: Id, source_strip: Id, id: Id) bool {
+pub export fn origami_tab_drag_accept(strip: Id, source_strip: Id, id: Id) bool {
     const target = windowForStrip(strip) orelse return false;
     const source = windowForStrip(source_strip) orelse return false;
     const found = tabForDrag(id) orelse return false;
     return found.window == source and source.store.db.handle == target.store.db.handle and source.mode == target.mode;
 }
-export fn broder_tab_drag_cell(strip: Id, id: Id) Id {
+export fn origami_tab_drag_cell(strip: Id, id: Id) Id {
     const w = windowForStrip(strip) orelse return null;
     for (w.tabs.items) |tab| if (eq(tab.id, id)) return if (tab.cell) |cell| ui.native.id(cell.root) else null;
     return null;
 }
-export fn broder_tab_drag_source_moved(strip: Id, id: Id, x: f64, y: f64) void {
+export fn origami_tab_drag_source_moved(strip: Id, id: Id, x: f64, y: f64) void {
     const w = windowForStrip(strip) orelse return;
     // Its last tab, with the trail it carries, is leaving the window.
     if (w.tab_drag_window_hidden or w.tabs.items.len != 1 + w.trailLength(0) or !eq(w.tabs.items[0].id, id)) return;
@@ -2795,14 +2795,14 @@ export fn broder_tab_drag_source_moved(strip: Id, id: Id, x: f64, y: f64) void {
     w.tab_drag_window_hidden = true;
     if (!hiddenTests()) send(w.native, "orderOut:", void, .{@as(Id, null)});
 }
-pub export fn broder_tab_drag_source_end(strip: Id) void {
+pub export fn origami_tab_drag_source_end(strip: Id) void {
     endTrailDrag();
     const w = windowForStrip(strip) orelse return;
     if (!w.tab_drag_window_hidden) return;
     w.tab_drag_window_hidden = false;
     presentWindow(w.native);
 }
-export fn broder_tab_drag_detach(strip: Id, id: Id, x: f64, y: f64) Id {
+export fn origami_tab_drag_detach(strip: Id, id: Id, x: f64, y: f64) Id {
     const w = windowForStrip(strip) orelse return null;
     const found = tabForDrag(id) orelse return null;
     if (found.window != w) return null;
@@ -2820,7 +2820,7 @@ export fn broder_tab_drag_detach(strip: Id, id: Id, x: f64, y: f64) Id {
     };
     return other.strip_doc;
 }
-pub export fn broder_tab_drag_begin(strip: Id, id: Id) void {
+pub export fn origami_tab_drag_begin(strip: Id, id: Id) void {
     const w = windowForStrip(strip) orelse return;
     w.tab_drag_external = false;
     // A dragged tab carries its trail, folded into it until the drag ends.
@@ -2840,7 +2840,7 @@ fn endTrailDrag() void {
         if (!w.closed) w.refreshTrails() catch |err| report(err);
     };
 }
-pub export fn broder_tab_drag_hover(strip: Id, source: Id, pointer_x: f64) void {
+pub export fn origami_tab_drag_hover(strip: Id, source: Id, pointer_x: f64) void {
     const w = windowForStrip(strip) orelse return;
     w.tab_drag_active = true;
     const geometry = w.tabLayout();
@@ -2867,9 +2867,9 @@ pub export fn broder_tab_drag_hover(strip: Id, source: Id, pointer_x: f64) void 
     const layout = w.tabLayout();
     const marker = if (w.tab_drop_slot >= layout.count) layout.buttonX() - 2.5 else layout.x(w.tab_drop_slot) - layout.gap / 2;
     const extent = if (w.vertical_tabs) native_ui.bounds(strip).size.height else native_ui.bounds(strip).size.width;
-    broder_tab_drag_indicator(strip, std.math.clamp(marker, 1.5, @max(1.5, extent - 1.5)), source == null);
+    origami_tab_drag_indicator(strip, std.math.clamp(marker, 1.5, @max(1.5, extent - 1.5)), source == null);
 }
-pub export fn broder_tab_drag_exit(strip: Id) void {
+pub export fn origami_tab_drag_exit(strip: Id) void {
     const w = windowForStrip(strip) orelse return;
     if (!w.tab_drag_active) return;
     w.tab_drag_active = false;
@@ -2887,7 +2887,7 @@ fn commitTabDrop(w: *Window, id: Id, files: Id) !void {
         const source = tabForDrag(id) orelse return error.TabNotFound;
         if (source.window != w) {
             if (source.window.store.db.handle != w.store.db.handle or source.window.mode != w.mode) return error.IncompatibleWindow;
-            broder_tab_drag_exit(w.strip_doc);
+            origami_tab_drag_exit(w.strip_doc);
             try moveTabTo(source.window, source.index, w, target.slot, false, target.parent);
             return;
         }
@@ -2905,7 +2905,7 @@ fn commitTabDrop(w: *Window, id: Id, files: Id) !void {
     };
     try w.sync();
 }
-pub export fn broder_tab_drag_drop(strip: Id, id: Id, files: Id) bool {
+pub export fn origami_tab_drag_drop(strip: Id, id: Id, files: Id) bool {
     const w = windowForStrip(strip) orelse return false;
     commitTabDrop(w, id, files) catch |err| {
         report(err);
@@ -2968,7 +2968,7 @@ pub fn captureMarkClicked(w: *Window, sender: ui.Button) void {
         if (ui.native.id(button) != ui.native.id(sender)) continue;
         const menu = o.new("NSMenu");
         defer o.release(menu);
-        broder_extensions_capture_menu(extension_manager, tab.id, menu);
+        origami_extensions_capture_menu(extension_manager, tab.id, menu);
         if (send(menu, "numberOfItems", usize, .{}) == 0) return;
         _ = send(menu, "popUpMenuPositioningItem:atLocation:inView:", bool, .{ @as(Id, null), o.Point{ .x = 0, .y = 30 }, ui.native.id(sender) });
         return;
@@ -3221,9 +3221,9 @@ fn saveWebData(_: Id, _: o.Sel, web: Id, data: Id, filename: Id, _: Id, source: 
     perform(found.window, .downloads) catch |e| report(e);
     presentWindow(found.window.native);
 }
-extern "c" fn broder_destination(Id, Id) void;
+extern "c" fn origami_destination(Id, Id) void;
 fn downloadDestination(_: Id, _: o.Sel, download: Id, _: Id, name: Id, handler: Id) callconv(.c) void {
-    if (managerForDownload(download)) |manager| manager.destination(download, name, handler) else broder_destination(handler, null);
+    if (managerForDownload(download)) |manager| manager.destination(download, name, handler) else origami_destination(handler, null);
 }
 pub fn downloadFinished(_: Id, _: o.Sel, download: Id) callconv(.c) void {
     if (managerForDownload(download)) |manager| manager.finish(download) catch |e| report(e);
@@ -3333,7 +3333,7 @@ fn mediaRequest(_: Id, _: o.Sel, web: Id, origin: Id, _: Id, kind: usize, handle
         1 => &.{.microphone},
         2 => &.{ .camera, .microphone },
         else => {
-            broder_permission(handler, 2);
+            origami_permission(handler, 2);
             return;
         },
     };
@@ -3348,34 +3348,34 @@ fn permissionValue(decision: policies.Decision) isize {
 }
 fn queryPermission(_: Id, _: o.Sel, web: Id, name: Id, origin: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
-        broder_permission(handler, 2);
+        origami_permission(handler, 2);
         return;
     };
-    // Leave notifications and permission types Broder does not manage to WebKit.
+    // Leave notifications and permission types Origami does not manage to WebKit.
     const kind = policies.permissionKind(o.text(name)) orelse {
-        broder_permission(handler, 0);
+        origami_permission(handler, 0);
         return;
     };
     const decision = policies.queryDecision(found.window.store.db, &.{kind}, policies.originURL(origin)) catch .block;
-    broder_permission(handler, permissionValue(decision));
+    origami_permission(handler, permissionValue(decision));
 }
 fn requestPermission(web: Id, origin: Id, kinds: []const policies.Kind, message: []const u8, handler: Id) void {
     const found = forWeb(web) orelse {
-        broder_permission(handler, 2);
+        origami_permission(handler, 2);
         return;
     };
     const url = policies.originURL(origin);
     const decision = policies.requestDecision(found.window.store.db, kinds, url) catch {
-        broder_permission(handler, 2);
+        origami_permission(handler, 2);
         return;
     };
     notifyInternal(.settings, found.window.store.db);
     if (decision != .ask) {
-        broder_permission(handler, permissionValue(decision));
+        origami_permission(handler, permissionValue(decision));
         return;
     }
     if (found.window.selected() != found.tab) {
-        broder_permission(handler, 2);
+        origami_permission(handler, 2);
         return;
     }
     found.window.showDialog(found.tab, str(message), null, handler, a.origin(url), .permission);
@@ -3443,33 +3443,33 @@ fn appOpened(context: ?*anyopaque, failure: Id) callconv(.c) void {
 }
 fn alert(_: Id, _: o.Sel, web: Id, message: Id, _: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
-        broder_alert_done(handler);
+        origami_alert_done(handler);
         return;
     };
     found.window.showDialog(found.tab, message, null, handler, null, .alert);
 }
 fn confirm(_: Id, _: o.Sel, web: Id, message: Id, _: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
-        broder_confirm_done(handler, false);
+        origami_confirm_done(handler, false);
         return;
     };
     found.window.showDialog(found.tab, message, null, handler, null, .confirm);
 }
 fn prompt(_: Id, _: o.Sel, web: Id, message: Id, default_text: Id, _: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
-        broder_prompt_done(handler, null);
+        origami_prompt_done(handler, null);
         return;
     };
     found.window.showDialog(found.tab, message, default_text, handler, null, .prompt);
 }
 fn openPanel(_: Id, _: o.Sel, web: Id, parameters: Id, _: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
-        broder_open_panel_done(handler, null);
+        origami_open_panel_done(handler, null);
         return;
     };
     const w = found.window;
     if (w.selected() != found.tab or w.overlay != null) {
-        broder_open_panel_done(handler, null);
+        origami_open_panel_done(handler, null);
         return;
     }
     w.cancelFilePanel();
@@ -3481,9 +3481,9 @@ fn openPanel(_: Id, _: o.Sel, web: Id, parameters: Id, _: Id, handler: Id) callc
     send(panel, "setCanCreateDirectories:", void, .{false});
     send(panel, "setTreatsFilePackagesAsDirectories:", void, .{directories});
     file_types.configure(panel, parameters, directories);
-    const session = broder_open_panel_create(panel, handler, w, filePanelFinished);
+    const session = origami_open_panel_create(panel, handler, w, filePanelFinished);
     w.file_panel = .{ .tab = found.tab, .session = session };
-    broder_open_panel_begin(session, w.native);
+    origami_open_panel_begin(session, w.native);
 }
 fn filePanelFinished(context: ?*anyopaque, session: Id) callconv(.c) void {
     const w: *Window = @ptrCast(@alignCast(context.?));
@@ -3563,10 +3563,10 @@ pub fn startActivity() void {
     if (activity_tracker != null) return;
     activity_session = o.retain(model.uuid());
     activity_tracker = .{ .session = o.text(activity_session), .last_input = activityClock() };
-    activity_observer = broder_activity_start(activityChanged);
+    activity_observer = origami_activity_start(activityChanged);
 }
 pub fn stopActivity() void {
-    broder_activity_stop(activity_observer);
+    origami_activity_stop(activity_observer);
     activity_observer = null;
     activity_tracker = null;
     activity_suspended = 0;
@@ -3686,7 +3686,7 @@ pub fn deliverURLs() !void {
     presentWindow(w.native);
 }
 fn profileDirectory() Id {
-    return if (getenv("BRODER_PROFILE_DIRECTORY")) |path| str(std.mem.span(path)) else send(str("~/Library/Application Support/Broder"), "stringByExpandingTildeInPath", Id, .{});
+    return if (getenv("ORIGAMI_PROFILE_DIRECTORY")) |path| str(std.mem.span(path)) else send(str("~/Library/Application Support/Origami"), "stringByExpandingTildeInPath", Id, .{});
 }
 fn started(_: Id, _: o.Sel, _: Id) callconv(.c) void {
     start() catch |e| {
@@ -3700,17 +3700,17 @@ fn started(_: Id, _: o.Sel, _: Id) callconv(.c) void {
 }
 pub fn startupAlert(err: anyerror) Id {
     const reason = switch (err) {
-        error.NewerProfileVersion => "This profile was last used by a newer version of Broder. Update Broder to open it.",
+        error.NewerProfileVersion => "This profile was last used by a newer version of Origami. Update Origami to open it.",
         error.ProfileDirectory => "The profile folder could not be created. Check that its location exists and that you can write to it.",
         error.SQLiteOpen, error.SQLite, error.InvalidProfileReferences => "The profile database could not be opened or upgraded.",
-        else => "An unexpected problem stopped Broder from starting.",
+        else => "An unexpected problem stopped Origami from starting.",
     };
     const sqlite = if (database) |db| (if (err == error.SQLite) db.message() else "") else "";
     var buf: [4096]u8 = undefined;
     const detail = std.fmt.bufPrint(&buf, "{s}{s}{s}{s}\n\nProfile folder: {s}\n\nError: {s}", .{ reason, if (sqlite.len > 0) " SQLite reported: “" else "", sqlite, if (sqlite.len > 0) "”." else "", o.text(profileDirectory()), @errorName(err) }) catch reason;
     const panel = o.new("NSAlert");
     send(panel, "setAlertStyle:", void, .{@as(usize, 2)}); // Critical
-    send(panel, "setMessageText:", void, .{str("Broder could not start")});
+    send(panel, "setMessageText:", void, .{str("Origami could not start")});
     send(panel, "setInformativeText:", void, .{str(detail)});
     _ = send(panel, "addButtonWithTitle:", Id, .{str("Quit")});
     return panel;
@@ -3731,7 +3731,7 @@ fn start() !void {
     const permissions = send(o.cls("NSNumber"), "numberWithUnsignedLongLong:", Id, .{@as(u64, 0o700)});
     const attributes = send(o.cls("NSDictionary"), "dictionaryWithObject:forKey:", Id, .{ permissions, str("NSFilePosixPermissions") });
     if (!send(manager, "createDirectoryAtPath:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, attributes, &error_ })) return error.ProfileDirectory;
-    const path = send(directory, "stringByAppendingPathComponent:", Id, .{str("Broder.sqlite")});
+    const path = send(directory, "stringByAppendingPathComponent:", Id, .{str("Origami.sqlite")});
     const z = std.mem.span(send(path, "UTF8String", [*:0]const u8, .{}));
     database = try sql.Database.open(z);
     loadLook();
@@ -3739,7 +3739,7 @@ fn start() !void {
     send(send(workspace, "notificationCenter", Id, .{}), "addObserver:selector:name:object:", void, .{ delegate, o.sel("displayOptionsChanged:"), NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, @as(Id, null) });
     startAgent();
     const profile_url = send(o.cls("NSURL"), "fileURLWithPath:isDirectory:", Id, .{ directory, true });
-    extension_manager = broder_extensions_create(profile_url, send(o.cls("WKWebsiteDataStore"), "defaultDataStore", Id, .{}), extensionsChanged, extensionNavigate);
+    extension_manager = origami_extensions_create(profile_url, send(o.cls("WKWebsiteDataStore"), "defaultDataStore", Id, .{}), extensionsChanged, extensionNavigate);
     if (extension_manager == null) return error.ExtensionRuntimeUnavailable;
     startActivity();
     menus.installMenu();
@@ -3770,16 +3770,16 @@ pub fn register() void {
     ui.register();
     @import("tab_drag.zig").register();
     @import("tab_hover.zig").register();
-    const view = o.cls("BroderView");
-    const root = o.objc_allocateClassPair(view, "BroderRoot", 0);
+    const view = o.cls("OrigamiView");
+    const root = o.objc_allocateClassPair(view, "OrigamiRoot", 0);
     o.method(root, "cornerConfiguration", &rootCornerConfiguration, "@@:");
     o.method(root, "viewDidChangeEffectiveCornerRadii", &rootCornersChanged, "v@:");
     o.method(root, "resizeSubviewsWithOldSize:", &rootResize, "v@:{CGSize=dd}");
     o.objc_registerClassPair(root);
-    const overlay = o.objc_allocateClassPair(view, "BroderOverlay", 0);
+    const overlay = o.objc_allocateClassPair(view, "OrigamiOverlay", 0);
     o.method(overlay, "mouseDown:", &overlayDown, "v@:@");
     o.objc_registerClassPair(overlay);
-    const window = o.objc_allocateClassPair(o.cls("NSWindow"), "BroderWindow", 0);
+    const window = o.objc_allocateClassPair(o.cls("NSWindow"), "OrigamiWindow", 0);
     o.method(window, "sendEvent:", &windowEvent, "v@:@");
     o.method(window, "performKeyEquivalent:", &keyEquivalent, "B@:@");
     o.method(window, "keyDown:", &windowKeyDown, "v@:@");
@@ -3788,9 +3788,9 @@ pub fn register() void {
     o.method(window, "goForward:", &windowForward, "v@:@");
     o.method(window, "swipeWithEvent:", &swipe, "v@:@");
     o.objc_registerClassPair(window);
-    const web = o.objc_allocateClassPair(o.cls("WKWebView"), "BroderWebView", 0);
+    const web = o.objc_allocateClassPair(o.cls("WKWebView"), "OrigamiWebView", 0);
     o.objc_registerClassPair(web);
-    const d = o.objc_allocateClassPair(o.cls("NSObject"), "BroderDelegate", 0);
+    const d = o.objc_allocateClassPair(o.cls("NSObject"), "OrigamiDelegate", 0);
     o.method(d, "displayOptionsChanged:", &displayOptionsChanged, "v@:@");
     o.method(d, "windowDidBecomeKey:", &activated, "v@:@");
     o.method(d, "windowDidResignKey:", &extensionFocusChanged, "v@:@");
@@ -3860,7 +3860,7 @@ pub fn register() void {
 pub fn run() void {
     register();
     application = send(o.cls("NSApplication"), "sharedApplication", Id, .{});
-    delegate = o.new("BroderDelegate");
+    delegate = o.new("OrigamiDelegate");
     defer o.release(delegate);
     send(application, "setDelegate:", void, .{delegate});
     _ = send(application, "setActivationPolicy:", bool, .{@as(isize, 0)});

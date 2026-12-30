@@ -13,8 +13,8 @@ const builtin = @import("builtin");
 const o = @import("objc.zig");
 const model = @import("store.zig");
 
-extern "c" fn broder_gpu_connection_count(o.Id, ?*anyopaque, *const fn (?*anyopaque, isize) callconv(.c) void) void;
-extern "c" fn broder_after(f64, ?*anyopaque, *const fn (?*anyopaque) callconv(.c) void) void;
+extern "c" fn origami_gpu_connection_count(o.Id, ?*anyopaque, *const fn (?*anyopaque, isize) callconv(.c) void) void;
+extern "c" fn origami_after(f64, ?*anyopaque, *const fn (?*anyopaque) callconv(.c) void) void;
 extern "c" fn kill(c_int, c_int) c_int;
 extern "c" fn NSLog(format: o.Id, ...) void;
 
@@ -78,7 +78,7 @@ pub fn scheduleCheck(collect: Collect) void {
 fn schedule(delay: f64) void {
     if (!enabled or pending) return;
     pending = true;
-    broder_after(delay, null, fire);
+    origami_after(delay, null, fire);
 }
 
 /// Counts the web processes WebKit runs for this app, in every process pool:
@@ -121,7 +121,7 @@ fn fire(_: ?*anyopaque) callconv(.c) void {
     const probe = for (views.items) |web| {
         if (web != null) break web;
     } else return; // Nothing to ask; the next close checks again.
-    broder_gpu_connection_count(probe, o.retain(probe), counted);
+    origami_gpu_connection_count(probe, o.retain(probe), counted);
 }
 
 fn counted(probe: o.Id, connections: isize) callconv(.c) void {
@@ -136,7 +136,7 @@ fn counted(probe: o.Id, connections: isize) callconv(.c) void {
     switch (decide(policy, count, live, recording or busy(views.items), model.now() - last_recycle)) {
         .keep => {},
         .wait => schedule(policy.recheck),
-        .recycle => if (recycle(probe)) NSLog(o.string("Broder recycled the WebKit GPU process: %ld connections, %ld live web processes"), @as(c_long, @intCast(count)), @as(c_long, @intCast(live))),
+        .recycle => if (recycle(probe)) NSLog(o.string("Origami recycled the WebKit GPU process: %ld connections, %ld live web processes"), @as(c_long, @intCast(count)), @as(c_long, @intCast(live))),
     }
 }
 

@@ -1,4 +1,4 @@
-//! Broder's native Notice and Website Message/Confirm/Permission dialogs built on `rui`.
+//! Origami's native Notice and Website Message/Confirm/Permission dialogs built on `rui`.
 const std = @import("std");
 const rui = @import("rui");
 const rui_host = @import("rui_host.zig");

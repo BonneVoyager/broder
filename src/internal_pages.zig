@@ -3,10 +3,10 @@ const std = @import("std");
 pub const Page = enum { settings, history, extensions, bookmarks };
 pub fn url(page: Page) [:0]const u8 {
     return switch (page) {
-        .settings => "broder://settings/",
-        .history => "broder://history/",
-        .extensions => "broder://extensions/",
-        .bookmarks => "broder://bookmarks/",
+        .settings => "origami://settings/",
+        .history => "origami://history/",
+        .extensions => "origami://extensions/",
+        .bookmarks => "origami://bookmarks/",
     };
 }
 pub fn classify(value: []const u8) ?Page {
@@ -16,9 +16,9 @@ pub fn classify(value: []const u8) ?Page {
     return null;
 }
 test "internal routes require exact canonical documents" {
-    try std.testing.expectEqual(Page.settings, classify("broder://settings/").?);
-    try std.testing.expectEqual(Page.history, classify("broder://history/").?);
-    try std.testing.expectEqual(Page.extensions, classify("broder://extensions/").?);
-    try std.testing.expectEqual(Page.bookmarks, classify("broder://bookmarks/").?);
-    for ([_][]const u8{ "broder://extensions/?id=x", "broder://extensions/evil", "broder://settings", "broder://SETTINGS/", "broder://settings.evil/", "broder://settings/?x", "broder://settings/#x", "broder://settings/%2e%2e/", "broder://user@settings/", "broder://settings:80/", "https://settings/" }) |value| try std.testing.expect(classify(value) == null);
+    try std.testing.expectEqual(Page.settings, classify("origami://settings/").?);
+    try std.testing.expectEqual(Page.history, classify("origami://history/").?);
+    try std.testing.expectEqual(Page.extensions, classify("origami://extensions/").?);
+    try std.testing.expectEqual(Page.bookmarks, classify("origami://bookmarks/").?);
+    for ([_][]const u8{ "origami://extensions/?id=x", "origami://extensions/evil", "origami://settings", "origami://SETTINGS/", "origami://settings.evil/", "origami://settings/?x", "origami://settings/#x", "origami://settings/%2e%2e/", "origami://user@settings/", "origami://settings:80/", "https://settings/" }) |value| try std.testing.expect(classify(value) == null);
 }

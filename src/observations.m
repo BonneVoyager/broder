@@ -2,7 +2,7 @@
 
 // Tokens own their registrations and observed object. Queued delivery owns the
 // token, never the Zig context; invalidation revokes that context before teardown.
-@interface BroderObservation : NSObject
+@interface OrigamiObservation : NSObject
 @property(nonatomic, strong) NSObject *object;
 @property(nonatomic, copy) NSArray<NSString *> *keys;
 @property(nonatomic) void *context;
@@ -12,7 +12,7 @@
 - (void)invalidate;
 @end
 
-@implementation BroderObservation
+@implementation OrigamiObservation
 - (void)enqueue:(unsigned)flags {
     @synchronized (self) {
         if (!_callback) return;
@@ -21,7 +21,7 @@
         if (scheduled) return;
     }
     // NSProgress may notify on a worker thread. Always defer WebKit notifications
-    // too: fullscreen hierarchy changes must finish before Broder touches views.
+    // too: fullscreen hierarchy changes must finish before Origami touches views.
     dispatch_async(dispatch_get_main_queue(), ^{
         unsigned changes;
         @synchronized (self) {
@@ -57,7 +57,7 @@
 static void *observe(NSObject *object, NSArray<NSString *> *keys, void *context,
                      void (*callback)(void *, void *, unsigned)) {
     NSCAssert(NSThread.isMainThread, @"Observation setup must run on the main thread");
-    BroderObservation *token = [BroderObservation new];
+    OrigamiObservation *token = [OrigamiObservation new];
     token.object = object;
     token.keys = keys;
     token.context = context;
@@ -68,7 +68,7 @@ static void *observe(NSObject *object, NSArray<NSString *> *keys, void *context,
     return (__bridge_retained void *)token;
 }
 
-void *broder_observe_web(void *web, void *context, void (*callback)(void *, void *, unsigned)) {
+void *origami_observe_web(void *web, void *context, void (*callback)(void *, void *, unsigned)) {
     WKWebView *view = (__bridge WKWebView *)web;
     NSArray *keys = @[@"URL", @"title", @"loading", @"fullscreenState"];
     // WebKit's native audible state includes subframes and Web Audio. Its KVO
@@ -77,12 +77,12 @@ void *broder_observe_web(void *web, void *context, void (*callback)(void *, void
         keys = [keys arrayByAddingObject:@"_isPlayingAudio"];
     return observe(view, keys, context, callback);
 }
-void *broder_observe_progress(void *progress, void *context, void (*callback)(void *, void *, unsigned)) {
+void *origami_observe_progress(void *progress, void *context, void (*callback)(void *, void *, unsigned)) {
     return observe((__bridge NSProgress *)progress,
                    @[@"completedUnitCount", @"totalUnitCount", @"fractionCompleted"], context, callback);
 }
-void broder_observation_stop(void *value) {
+void origami_observation_stop(void *value) {
     if (!value) return;
-    BroderObservation *token = (__bridge_transfer BroderObservation *)value;
+    OrigamiObservation *token = (__bridge_transfer OrigamiObservation *)value;
     [token invalidate];
 }

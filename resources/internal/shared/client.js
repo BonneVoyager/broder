@@ -11,12 +11,12 @@ export class BridgeError extends Error {
 }
 
 export function request(method, params = {}, { signal, timeout = 15000 } = {}) {
-  const bridge = globalThis.webkit?.messageHandlers?.broder;
-  if (!bridge?.postMessage) return Promise.reject(new BridgeError('unavailable', 'This page must be opened inside Broder. The browser connection is unavailable.'));
+  const bridge = globalThis.webkit?.messageHandlers?.origami;
+  if (!bridge?.postMessage) return Promise.reject(new BridgeError('unavailable', 'This page must be opened inside Origami. The browser connection is unavailable.'));
   if (signal?.aborted) return Promise.reject(new BridgeError('cancelled', 'Request cancelled.'));
   if (pending.size >= 32) return Promise.reject(new BridgeError('busy', 'Too many requests. Please try again.'));
   const id = `${Date.now().toString(36)}-${++sequence}`;
-  const message = { version: 1, document: globalThis.__broderDocument, id, method, params };
+  const message = { version: 1, document: globalThis.__origamiDocument, id, method, params };
   try {
     if (new TextEncoder().encode(JSON.stringify(message)).length > 65536) {
       return Promise.reject(new BridgeError('too_large', 'This request is too large.'));
@@ -38,11 +38,11 @@ export function request(method, params = {}, { signal, timeout = 15000 } = {}) {
     const abort = () => finish(new BridgeError('cancelled', 'Request cancelled.'));
     pending.set(id, abort);
     signal?.addEventListener('abort', abort, { once: true });
-    timer = setTimeout(() => finish(new BridgeError('timeout', 'Broder did not respond. Please try again.')), timeout);
+    timer = setTimeout(() => finish(new BridgeError('timeout', 'Origami did not respond. Please try again.')), timeout);
     try {
       Promise.resolve(bridge.postMessage(message)).then(reply => {
         if (!reply || reply.id !== id || (!Object.hasOwn(reply, 'result') && !reply.error)) {
-          finish(new BridgeError('invalid_reply', 'Broder returned an invalid response.'));
+          finish(new BridgeError('invalid_reply', 'Origami returned an invalid response.'));
         } else if (reply.error) {
           finish(new BridgeError(String(reply.error.code || 'failed'), String(reply.error.message || 'The request failed.')));
         } else finish(null, reply.result);
@@ -66,7 +66,7 @@ export function subscribe(kind, listener) {
   return () => listeners.delete(entry);
 }
 
-globalThis.__broderChanged = event => {
+globalThis.__origamiChanged = event => {
   if (!event || !['settings', 'history', 'extensions', 'bookmarks'].includes(event.kind)) return;
   for (const entry of listeners) if (entry.kind === event.kind) entry.listener();
 };

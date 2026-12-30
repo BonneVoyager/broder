@@ -5,26 +5,26 @@
 
 // Counts real renderer activity without retaining the WebView. The controller
 // owns the probe; the test retains it separately to inspect activity after close.
-@interface BroderPlaybackProbe : NSObject <WKScriptMessageHandler>
+@interface OrigamiPlaybackProbe : NSObject <WKScriptMessageHandler>
 @property NSUInteger ticks;
 @end
-@implementation BroderPlaybackProbe
+@implementation OrigamiPlaybackProbe
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     self.ticks++;
 }
 @end
-void *broder_test_playback_probe(void *value) {
-    BroderPlaybackProbe *probe = [BroderPlaybackProbe new];
+void *origami_test_playback_probe(void *value) {
+    OrigamiPlaybackProbe *probe = [OrigamiPlaybackProbe new];
     WKWebView *web = (__bridge WKWebView *)value;
     [web.configuration.userContentController addScriptMessageHandler:probe name:@"playbackProbe"];
     return (__bridge_retained void *)probe;
 }
-NSUInteger broder_test_playback_ticks(void *value) {
-    return [(__bridge BroderPlaybackProbe *)value ticks];
+NSUInteger origami_test_playback_ticks(void *value) {
+    return [(__bridge OrigamiPlaybackProbe *)value ticks];
 }
 
 // Sample actual mask pixels, independently of the configured path/gradient stops.
-double broder_test_layer_point_alpha(void *value, double x, double y) {
+double origami_test_layer_point_alpha(void *value, double x, double y) {
     CALayer *layer = (__bridge CALayer *)value;
     unsigned char pixel[4] = {0};
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
@@ -41,7 +41,7 @@ double broder_test_layer_point_alpha(void *value, double x, double y) {
 // Render the production glyph at sampled pop scales. Detect the solid fixture's
 // pixels rather than trusting the layer's frame: an off-center image/mask fails.
 // Sampling offscreen model layers keeps the test independent of display timing.
-bool broder_test_favicon_pixels(void *viewValue, void *iconValue, double scale) {
+bool origami_test_favicon_pixels(void *viewValue, void *iconValue, double scale) {
     NSView *view = (__bridge NSView *)viewValue;
     CALayer *icon = (__bridge CALayer *)iconValue;
     const size_t resolution = 4, side = 24 * resolution;
@@ -132,9 +132,9 @@ static void testWindowFront(NSWindow *window, SEL command, id sender) {
     windowPresentationAttempts += 1;
     if (!hiddenTests) originalWindowFront(window, command, sender);
 }
-void *broder_test_presented_window(void) { return (__bridge void *)presentedWindow; }
-NSUInteger broder_test_window_presentation_count(void) { return windowPresentationAttempts; }
-void broder_test_prepare(void *windowClass, bool hidden) {
+void *origami_test_presented_window(void) { return (__bridge void *)presentedWindow; }
+NSUInteger origami_test_window_presentation_count(void) { return windowPresentationAttempts; }
+void origami_test_prepare(void *windowClass, bool hidden) {
     hiddenTests = hidden;
     presentedWindow = nil;
     windowPresentationAttempts = 0;
@@ -168,8 +168,8 @@ void broder_test_prepare(void *windowClass, bool hidden) {
     inspectorGuardInstalled = orderGuard && frontGuard;
 }
 
-bool broder_test_inspector_guard_ready(void) { return !hiddenTests || inspectorGuardInstalled; }
-bool broder_test_inspector_presentation_attempted(void) { return !hiddenTests || inspectorPresentationAttempts > 0; }
+bool origami_test_inspector_guard_ready(void) { return !hiddenTests || inspectorGuardInstalled; }
+bool origami_test_inspector_presentation_attempted(void) { return !hiddenTests || inspectorPresentationAttempts > 0; }
 
 // Retain empty WKProcessPool shells across tests in the shard process: closed
 // WKWebViews still terminate their WebContent processes via _close, while
@@ -189,12 +189,12 @@ __attribute__((constructor)) static void installTestProcessPoolRetention(void) {
     if (init) originalWebViewInit = (void *)method_setImplementation(init, (IMP)testWebViewInit);
 }
 
-@interface WKWebView (BroderTestPresentation)
+@interface WKWebView (OrigamiTestPresentation)
 - (void)_doAfterNextPresentationUpdate:(void (^)(void))completion;
 @end
 
 // Waits for two presentation updates, so the web process has seen what came before.
-void broder_web_wait_presentation(void *value, bool *done) {
+void origami_web_wait_presentation(void *value, bool *done) {
     WKWebView *web = (__bridge WKWebView *)value;
     if (!web) { *done = true; return; }
     [web _doAfterNextPresentationUpdate:^{
@@ -204,7 +204,7 @@ void broder_web_wait_presentation(void *value, bool *done) {
     }];
 }
 
-bool broder_test_desktop_isolated(void) {
+bool origami_test_desktop_isolated(void) {
     if (!hiddenTests) return true;
     if (!presentationGuardInstalled || unexpectedWindowOrders || NSApp.active || NSApp.activationPolicy != NSApplicationActivationPolicyProhibited) return false;
     for (NSWindow *window in NSApp.windows) {
@@ -230,7 +230,7 @@ static NSArray<NSURL *> *selectedUploadURLs(NSOpenPanel *panel, SEL selector) {
     if (panel == uploadPanel) return uploadURLs;
     return ((NSArray *(*)(id, SEL))originalUploadURLs)(panel, selector);
 }
-void broder_test_open_panel_install(bool enabled) {
+void origami_test_open_panel_install(bool enabled) {
     Class cls = NSOpenPanel.class;
     SEL begin = @selector(beginSheetModalForWindow:completionHandler:);
     SEL urls = @selector(URLs);
@@ -247,9 +247,9 @@ void broder_test_open_panel_install(bool enabled) {
         class_replaceMethod(cls, urls, originalUploadURLs, "@@:");
     }
 }
-void *broder_test_open_panel(void) { return (__bridge void *)uploadPanel; }
-void *broder_test_open_panel_parent(void) { return (__bridge void *)uploadParent; }
-void broder_test_open_panel_complete(void *urls, bool accepted) {
+void *origami_test_open_panel(void) { return (__bridge void *)uploadPanel; }
+void *origami_test_open_panel_parent(void) { return (__bridge void *)uploadParent; }
+void origami_test_open_panel_complete(void *urls, bool accepted) {
     NSCAssert(uploadCompletion, @"No pending test picker");
     uploadURLs = (__bridge NSArray *)urls;
     void (^completion)(NSModalResponse) = uploadCompletion;
@@ -262,27 +262,27 @@ void broder_test_open_panel_complete(void *urls, bool accepted) {
 
 // Exercise the registered WebKit delegate selector and its actual block ABI
 // without asking NSMenu to enter a desktop popup/tracking loop.
-@interface BroderTestHitResult : NSObject
+@interface OrigamiTestHitResult : NSObject
 @property(nonatomic, strong) NSURL *absoluteLinkURL;
 @property(nonatomic, strong) NSURL *absoluteImageURL;
 @property(nonatomic, strong) NSURL *absoluteMediaURL;
 @property(nonatomic) NSInteger elementType;
 @property(nonatomic) BOOL isContentEditable;
 @end
-@implementation BroderTestHitResult @end
-@interface BroderTestContextElement : NSObject
-@property(nonatomic, strong) BroderTestHitResult *hitTestResult;
+@implementation OrigamiTestHitResult @end
+@interface OrigamiTestContextElement : NSObject
+@property(nonatomic, strong) OrigamiTestHitResult *hitTestResult;
 @end
-@implementation BroderTestContextElement @end
-@protocol BroderTestContextDelegate
+@implementation OrigamiTestContextElement @end
+@protocol OrigamiTestContextDelegate
 - (void)_webView:(WKWebView *)web getContextMenuFromProposedMenu:(NSMenu *)proposed
     forElement:(id)element userInfo:(id)info completionHandler:(void (^)(NSMenu *))completion;
 @end
-void *broder_test_context_media_menu(void *webValue, void *proposed, void *url,
+void *origami_test_context_media_menu(void *webValue, void *proposed, void *url,
     void *image, void *media, NSInteger elementType, bool editable) {
     WKWebView *web = (__bridge WKWebView *)webValue;
-    BroderTestContextElement *element = [BroderTestContextElement new];
-    element.hitTestResult = [BroderTestHitResult new];
+    OrigamiTestContextElement *element = [OrigamiTestContextElement new];
+    element.hitTestResult = [OrigamiTestHitResult new];
     element.hitTestResult.absoluteLinkURL = (__bridge NSURL *)url;
     element.hitTestResult.absoluteImageURL = (__bridge NSURL *)image;
     element.hitTestResult.absoluteMediaURL = (__bridge NSURL *)media;
@@ -290,17 +290,17 @@ void *broder_test_context_media_menu(void *webValue, void *proposed, void *url,
     element.hitTestResult.isContentEditable = editable;
     __block NSMenu *result;
     __block NSUInteger calls = 0;
-    [(id<BroderTestContextDelegate>)web.UIDelegate _webView:web
+    [(id<OrigamiTestContextDelegate>)web.UIDelegate _webView:web
         getContextMenuFromProposedMenu:(__bridge NSMenu *)proposed forElement:element userInfo:nil
         completionHandler:^(NSMenu *menu) { result = menu; calls += 1; }];
     return calls == 1 ? (__bridge_retained void *)result : NULL;
 }
-void *broder_test_context_menu(void *webValue, void *proposed, void *url, bool editable) {
-    return broder_test_context_media_menu(webValue, proposed, url, NULL, NULL, 0, editable);
+void *origami_test_context_menu(void *webValue, void *proposed, void *url, bool editable) {
+    return origami_test_context_media_menu(webValue, proposed, url, NULL, NULL, 0, editable);
 }
 
 // Exercise the native tracking mode without displaying a menu or posting input.
-bool broder_test_menu_action_while_tracking(void *menuValue, NSUInteger index) {
+bool origami_test_menu_action_while_tracking(void *menuValue, NSUInteger index) {
     NSMenu *menu = (__bridge NSMenu *)menuValue;
     __block BOOL dispatched = NO;
     [NSRunLoop.currentRunLoop performInModes:@[NSEventTrackingRunLoopMode] block:^{
@@ -313,15 +313,15 @@ bool broder_test_menu_action_while_tracking(void *menuValue, NSUInteger index) {
     return dispatched;
 }
 
-@protocol BroderTestContextDownloadDelegate <WKNavigationDelegate>
+@protocol OrigamiTestContextDownloadDelegate <WKNavigationDelegate>
 - (void)_webView:(WKWebView *)web contextMenuDidCreateDownload:(WKDownload *)download;
 @end
-bool broder_test_context_download(void *webValue, void *urlValue) {
+bool origami_test_context_download(void *webValue, void *urlValue) {
     WKWebView *web = (__bridge WKWebView *)webValue;
     if (![web.navigationDelegate respondsToSelector:@selector(_webView:contextMenuDidCreateDownload:)]) return false;
     NSURLRequest *request = [NSURLRequest requestWithURL:(__bridge NSURL *)urlValue];
     [web startDownloadUsingRequest:request completionHandler:^(WKDownload *download) {
-        id<BroderTestContextDownloadDelegate> delegate = (id)web.navigationDelegate;
+        id<OrigamiTestContextDownloadDelegate> delegate = (id)web.navigationDelegate;
         if ([delegate respondsToSelector:@selector(_webView:contextMenuDidCreateDownload:)])
             [delegate _webView:web contextMenuDidCreateDownload:download];
         else [download cancel:^(NSData *data) {}];
@@ -334,7 +334,7 @@ bool broder_test_context_download(void *webValue, void *urlValue) {
 static NSPasteboard *copyPasteboard;
 static IMP originalGeneralPasteboard;
 static NSPasteboard *testGeneralPasteboard(id cls, SEL selector) { return copyPasteboard; }
-void broder_test_clipboard_install(bool enabled) {
+void origami_test_clipboard_install(bool enabled) {
     Method method = class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard));
     if (enabled) {
         copyPasteboard = [NSPasteboard pasteboardWithUniqueName];
@@ -346,7 +346,7 @@ void broder_test_clipboard_install(bool enabled) {
     }
 }
 
-@interface BroderTestNavigationAction : NSObject
+@interface OrigamiTestNavigationAction : NSObject
 @property(nonatomic, strong) NSURLRequest *request;
 @property(nonatomic) NSEventModifierFlags modifierFlags;
 @property(nonatomic) WKNavigationType navigationType;
@@ -354,11 +354,11 @@ void broder_test_clipboard_install(bool enabled) {
 @property(nonatomic, strong) id sourceFrame;
 @property(nonatomic) BOOL shouldPerformDownload;
 @end
-@implementation BroderTestNavigationAction @end
-@interface BroderTestFrame : NSObject
+@implementation OrigamiTestNavigationAction @end
+@interface OrigamiTestFrame : NSObject
 @property(nonatomic) BOOL isMainFrame;
 @end
-@implementation BroderTestFrame @end
+@implementation OrigamiTestFrame @end
 
 // Capture app handoffs without launching apps or touching the user's URL
 // registrations. Only the fixture scheme and mailto: have installed handlers.
@@ -378,7 +378,7 @@ static NSArray<NSURL *> *testFixtureApps(NSURL *url) {
     NSURL *textEdit = [NSURL fileURLWithPath:@"/System/Applications/TextEdit.app"];
     NSURL *preview = [NSURL fileURLWithPath:@"/System/Applications/Preview.app"];
     if ([url.scheme isEqual:@"mailto"]) return @[textEdit];
-    if (![url.scheme isEqual:@"broder-oauth-test"]) return @[];
+    if (![url.scheme isEqual:@"origami-oauth-test"]) return @[];
     if (externalInstalled == 1) return @[textEdit];
     if (externalInstalled == 2) return @[];
     if (externalInstalled == 3) return @[preview];
@@ -404,7 +404,7 @@ static void testWorkspaceSetDefault(id workspace, SEL selector, NSURL *applicati
     [externalDefaults addObject:[NSString stringWithFormat:@"%@ %@", scheme, application.lastPathComponent]];
     if (handler) handler(nil);
 }
-void broder_test_external_urls_install(BOOL enabled) {
+void origami_test_external_urls_install(BOOL enabled) {
     Method open = class_getInstanceMethod(NSWorkspace.class, @selector(openURLs:withApplicationAtURL:configuration:completionHandler:));
     Method application = class_getInstanceMethod(NSWorkspace.class, @selector(URLForApplicationToOpenURL:));
     Method applications = class_getInstanceMethod(NSWorkspace.class, @selector(URLsForApplicationsToOpenURL:));
@@ -430,21 +430,21 @@ void broder_test_external_urls_install(BOOL enabled) {
         externalDefaults = nil;
     }
 }
-NSUInteger broder_test_external_url_count(void) { return externalURLs.count; }
-void *broder_test_external_url(void) { return (__bridge void *)externalURLs.lastObject; }
-void *broder_test_external_app(void) { return (__bridge void *)externalApps.lastObject.lastPathComponent; }
-void *broder_test_external_default(void) { return (__bridge void *)externalDefaults.lastObject; }
-NSUInteger broder_test_external_lookup_count(void) { return externalLookups; }
-void broder_test_external_installed(NSInteger installed) { externalInstalled = installed; }
-void broder_test_external_open_fails(BOOL fails) { externalOpenFails = fails; }
+NSUInteger origami_test_external_url_count(void) { return externalURLs.count; }
+void *origami_test_external_url(void) { return (__bridge void *)externalURLs.lastObject; }
+void *origami_test_external_app(void) { return (__bridge void *)externalApps.lastObject.lastPathComponent; }
+void *origami_test_external_default(void) { return (__bridge void *)externalDefaults.lastObject; }
+NSUInteger origami_test_external_lookup_count(void) { return externalLookups; }
+void origami_test_external_installed(NSInteger installed) { externalInstalled = installed; }
+void origami_test_external_open_fails(BOOL fails) { externalOpenFails = fails; }
 
-NSInteger broder_test_navigation_policy(void *webValue, void *url, BOOL mainFrame, BOOL download) {
+NSInteger origami_test_navigation_policy(void *webValue, void *url, BOOL mainFrame, BOOL download) {
     WKWebView *web = (__bridge WKWebView *)webValue;
-    BroderTestNavigationAction *action = [BroderTestNavigationAction new];
+    OrigamiTestNavigationAction *action = [OrigamiTestNavigationAction new];
     action.request = [NSURLRequest requestWithURL:(__bridge NSURL *)url];
     action.navigationType = WKNavigationTypeOther;
     action.shouldPerformDownload = download;
-    BroderTestFrame *frame = [BroderTestFrame new]; frame.isMainFrame = mainFrame; action.targetFrame = frame;
+    OrigamiTestFrame *frame = [OrigamiTestFrame new]; frame.isMainFrame = mainFrame; action.targetFrame = frame;
     __block NSInteger result = -1;
     __block NSUInteger calls = 0;
     [web.navigationDelegate webView:web decidePolicyForNavigationAction:(id)action decisionHandler:^(WKNavigationActionPolicy policy) { result = policy; calls++; }];
@@ -452,28 +452,28 @@ NSInteger broder_test_navigation_policy(void *webValue, void *url, BOOL mainFram
 }
 // Starts the sign-in an extension asks for through identity.launchWebAuthFlow,
 // without installing one: the flow only needs the extension's identifier.
-@interface NSObject (BroderTestSignIn)
+@interface NSObject (OrigamiTestSignIn)
 - (void)launchAuthFlow:(NSDictionary *)parameters entry:(id)entry reply:(void (^)(id, NSError *))reply;
 @end
-static NSString *BroderTestSignInResult;
-bool broder_test_extension_sign_in(void *manager, void *url) {
-    BroderTestSignInResult = nil;
+static NSString *OrigamiTestSignInResult;
+bool origami_test_extension_sign_in(void *manager, void *url) {
+    OrigamiTestSignInResult = nil;
     id entry = [NSClassFromString(@"BREEntry") new];
     [entry setValue:@"abcdefghijklmnopabcdefghijklmnop" forKey:@"identifier"];
     [(__bridge id)manager launchAuthFlow:@{@"url": ((__bridge NSURL *)url).absoluteString, @"interactive": @YES} entry:entry reply:^(id reply, NSError *error) {
-        BroderTestSignInResult = error ? [@"error: " stringByAppendingString:error.localizedDescription] : reply[@"url"];
+        OrigamiTestSignInResult = error ? [@"error: " stringByAppendingString:error.localizedDescription] : reply[@"url"];
     }];
     return [[(__bridge id)manager valueForKey:@"authFlows"] count] == 1;
 }
-void *broder_test_extension_sign_in_result(void) { return (__bridge void *)BroderTestSignInResult; }
+void *origami_test_extension_sign_in_result(void) { return (__bridge void *)OrigamiTestSignInResult; }
 // Leaves in the runtime what an extension's capture of a tab leaves there,
 // without an extension: a tab recorded with or without its sound. Nothing
 // listens to that sound, which the native tests do not ask for.
-@interface NSObject (BroderTestCapture)
+@interface NSObject (OrigamiTestCapture)
 - (void)tendCaptureSound;
 - (void)publish;
 @end
-void broder_test_extension_capture(void *pointer, void *tab, bool audio) {
+void origami_test_extension_capture(void *pointer, void *tab, bool audio) {
     id manager = (__bridge id)pointer;
     NSString *identifier = @"abcdefghijklmnopabcdefghijklmnop";
     [manager setValue:nil forKey:@"captureSoundClass"];
@@ -489,12 +489,12 @@ void broder_test_extension_capture(void *pointer, void *tab, bool audio) {
     [manager publish];
     [manager tendCaptureSound];
 }
-NSInteger broder_test_frame_policy(void *webValue, void *url, BOOL mainFrame) {
-    return broder_test_navigation_policy(webValue, url, mainFrame, NO);
+NSInteger origami_test_frame_policy(void *webValue, void *url, BOOL mainFrame) {
+    return origami_test_navigation_policy(webValue, url, mainFrame, NO);
 }
-bool broder_test_link_policy(void *webValue, void *url, NSUInteger modifiers) {
+bool origami_test_link_policy(void *webValue, void *url, NSUInteger modifiers) {
     WKWebView *web = (__bridge WKWebView *)webValue;
-    BroderTestNavigationAction *action = [BroderTestNavigationAction new];
+    OrigamiTestNavigationAction *action = [OrigamiTestNavigationAction new];
     action.request = [NSURLRequest requestWithURL:(__bridge NSURL *)url];
     action.modifierFlags = modifiers;
     action.navigationType = WKNavigationTypeLinkActivated;
@@ -508,7 +508,7 @@ bool broder_test_link_policy(void *webValue, void *url, NSUInteger modifiers) {
 // Coordinates are local to reference, never screen coordinates. Verify the real
 // hit-test target before delivering a down/up pair to the native responder.
 // Queue mouse-up first because NSButton's mouseDown runs a nested tracking loop.
-bool broder_test_click(void *referenceValue, double x, double y, void *expectedValue, NSUInteger modifiers) {
+bool origami_test_click(void *referenceValue, double x, double y, void *expectedValue, NSUInteger modifiers) {
     NSView *reference = (__bridge NSView *)referenceValue;
     __attribute__((objc_precise_lifetime)) NSView *expected = (__bridge NSView *)expectedValue;
     NSWindow *window = reference.window;
@@ -562,13 +562,13 @@ bool broder_test_click(void *referenceValue, double x, double y, void *expectedV
         return false;
     }
     if (remaining) [hit mouseUp:remaining];
-    return broder_test_desktop_isolated();
+    return origami_test_desktop_isolated();
 }
 
 // Measure layout directly: firstRectForCharacterRange: is an IME API which can
 // return NSZeroRect for an insertion point in an unordered test window. Do not
 // call scrollRangeToVisible: here; the keyboard handling must do the scrolling.
-NSRect broder_test_caret_rect(void *fieldValue) {
+NSRect origami_test_caret_rect(void *fieldValue) {
     NSTextField *field = (__bridge NSTextField *)fieldValue;
     NSTextView *editor = (NSTextView *)field.currentEditor;
     if (!editor || !editor.string.length || editor.selectedRange.length) return NSZeroRect;
@@ -599,7 +599,7 @@ NSRect broder_test_caret_rect(void *fieldValue) {
 }
 
 // Saves what the web view renders, which a window snapshot cannot see.
-bool broder_test_web_png(void *webValue, void *path) {
+bool origami_test_web_png(void *webValue, void *path) {
     __block BOOL done = NO;
     __block BOOL saved = NO;
     [(__bridge WKWebView *)webValue takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image, NSError *error) {
@@ -614,7 +614,7 @@ bool broder_test_web_png(void *webValue, void *path) {
 }
 
 // Measure the rendered marker, independently of WebKit's viewport geometry APIs.
-double broder_test_web_anchor_distance(void *webValue, double x, double y) {
+double origami_test_web_anchor_distance(void *webValue, double x, double y) {
     WKWebView *web = (__bridge WKWebView *)webValue;
     __block BOOL done = NO;
     __block double distance = INFINITY;
@@ -645,16 +645,16 @@ double broder_test_web_anchor_distance(void *webValue, double x, double y) {
 }
 
 // Native test events stay inside the test process; no system input is posted.
-@interface NSEvent (BroderTestGestureBacking)
+@interface NSEvent (OrigamiTestGestureBacking)
 - (instancetype)_initWithCGEvent:(CGEventRef)event eventRef:(void *)eventRef;
 @end
-@interface BroderTestMagnifyEvent : NSEvent
+@interface OrigamiTestMagnifyEvent : NSEvent
 @property NSPoint testLocation;
 @property CGFloat testMagnification;
 @property NSEventPhase testPhase;
 @property(weak) NSWindow *testWindow;
 @end
-@implementation BroderTestMagnifyEvent
+@implementation OrigamiTestMagnifyEvent
 - (NSEventType)type { return NSEventTypeMagnify; }
 - (NSPoint)locationInWindow { return self.testLocation; }
 - (CGFloat)magnification { return self.testMagnification; }
@@ -662,20 +662,20 @@ double broder_test_web_anchor_distance(void *webValue, double x, double y) {
 - (NSWindow *)window { return self.testWindow; }
 - (NSInteger)windowNumber { return self.testWindow.windowNumber; }
 @end
-@interface BroderTestWheelEvent : NSEvent
+@interface OrigamiTestWheelEvent : NSEvent
 @property NSPoint testLocation;
 @property(weak) NSWindow *testWindow;
 @end
-@implementation BroderTestWheelEvent
+@implementation OrigamiTestWheelEvent
 - (NSPoint)locationInWindow { return self.testLocation; }
 - (NSWindow *)window { return self.testWindow; }
 - (NSInteger)windowNumber { return self.testWindow.windowNumber; }
 @end
-void broder_test_magnify(void *referenceValue, double x, double y, double delta, NSUInteger phase) {
+void origami_test_magnify(void *referenceValue, double x, double y, double delta, NSUInteger phase) {
     NSView *reference = (__bridge NSView *)referenceValue;
     CGEventRef cg = CGEventCreate(NULL);
     CGEventSetType(cg, kCGEventMouseMoved);
-    BroderTestMagnifyEvent *event = [[BroderTestMagnifyEvent alloc] _initWithCGEvent:cg eventRef:NULL];
+    OrigamiTestMagnifyEvent *event = [[OrigamiTestMagnifyEvent alloc] _initWithCGEvent:cg eventRef:NULL];
     CFRelease(cg);
     event.testLocation = [reference convertPoint:NSMakePoint(x, y) toView:nil];
     event.testMagnification = delta;
@@ -685,7 +685,7 @@ void broder_test_magnify(void *referenceValue, double x, double y, double delta,
 }
 
 // Hidden windows have no WindowServer hit-test dispatch. Replace only the
-// NSWindow superclass boundary while sending a local wheel; BroderWindow's
+// NSWindow superclass boundary while sending a local wheel; OrigamiWindow's
 // production interception runs first, then untouched input reaches its actual
 // hit responder. This never selects or calls a zoom fallback.
 static IMP localScrollOriginal;
@@ -698,7 +698,7 @@ static void localScrollSend(NSWindow *window, SEL selector, NSEvent *event) {
     }
     ((void (*)(id, SEL, id))localScrollOriginal)(window, selector, event);
 }
-void broder_test_send_scroll(void *windowValue, void *eventValue) {
+void origami_test_send_scroll(void *windowValue, void *eventValue) {
     NSWindow *window = (__bridge NSWindow *)windowValue;
     NSEvent *event = (__bridge NSEvent *)eventValue;
     if (!hiddenTests) { [window sendEvent:event]; return; }
@@ -708,7 +708,7 @@ void broder_test_send_scroll(void *windowValue, void *eventValue) {
     @finally { method_setImplementation(method, localScrollOriginal); }
 }
 
-void *broder_test_scroll_event(void *referenceValue, double x, double y, double delta,
+void *origami_test_scroll_event(void *referenceValue, double x, double y, double delta,
     bool precise, NSUInteger modifiers) {
     NSView *reference = (__bridge NSView *)referenceValue;
     NSPoint local = [reference convertPoint:NSMakePoint(x, y) toView:nil];
@@ -721,7 +721,7 @@ void *broder_test_scroll_event(void *referenceValue, double x, double y, double 
     CGEventSetFlags(cg, (CGEventFlags)modifiers);
     CGEventSetDoubleValueField(cg, kCGScrollWheelEventFixedPtDeltaAxis1, delta);
     if (precise) CGEventSetDoubleValueField(cg, kCGScrollWheelEventPointDeltaAxis1, delta);
-    BroderTestWheelEvent *event = [[BroderTestWheelEvent alloc] _initWithCGEvent:cg eventRef:NULL];
+    OrigamiTestWheelEvent *event = [[OrigamiTestWheelEvent alloc] _initWithCGEvent:cg eventRef:NULL];
     CFRelease(cg);
     event.testLocation = local;
     event.testWindow = reference.window;
@@ -730,44 +730,44 @@ void *broder_test_scroll_event(void *referenceValue, double x, double y, double 
 
 // Unordered NSWindows have no WindowServer window number. Keep the real
 // recipient on the event so WebKit's asynchronous NSApp resend can route it.
-@interface BroderTestKeyEvent : NSEvent
+@interface OrigamiTestKeyEvent : NSEvent
 @property(weak) NSWindow *testWindow;
 @property(copy) NSString *testCharacters;
 @end
-@implementation BroderTestKeyEvent
+@implementation OrigamiTestKeyEvent
 - (NSWindow *)window { return self.testWindow; }
 - (NSInteger)windowNumber { return self.testWindow.windowNumber; }
 - (NSString *)characters { return self.testCharacters; }
 - (NSString *)charactersIgnoringModifiers { return self.testCharacters; }
 @end
 
-void *broder_test_key_event(void *window, const char *characters, NSUInteger modifiers, unsigned short code) {
+void *origami_test_key_event(void *window, const char *characters, NSUInteger modifiers, unsigned short code) {
     NSString *text = [NSString stringWithUTF8String:characters];
     NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
         modifierFlags:modifiers timestamp:0 windowNumber:((__bridge NSWindow *)window).windowNumber
         context:nil characters:text charactersIgnoringModifiers:text isARepeat:NO keyCode:code];
-    BroderTestKeyEvent *local = [[BroderTestKeyEvent alloc] _initWithCGEvent:event.CGEvent eventRef:NULL];
+    OrigamiTestKeyEvent *local = [[OrigamiTestKeyEvent alloc] _initWithCGEvent:event.CGEvent eventRef:NULL];
     local.testWindow = (__bridge NSWindow *)window;
     local.testCharacters = text;
     return (__bridge_retained void *)local;
 }
 
-void *broder_test_trackpad_event(void *referenceValue, double x, double y, double delta,
+void *origami_test_trackpad_event(void *referenceValue, double x, double y, double delta,
     NSUInteger modifiers, int64_t phase, int64_t momentum) {
-    BroderTestWheelEvent *source = (__bridge_transfer BroderTestWheelEvent *)broder_test_scroll_event(referenceValue, x, y, delta, true, modifiers);
+    OrigamiTestWheelEvent *source = (__bridge_transfer OrigamiTestWheelEvent *)origami_test_scroll_event(referenceValue, x, y, delta, true, modifiers);
     CGEventRef cg = CGEventCreateCopy(source.CGEvent);
     CGEventSetIntegerValueField(cg, kCGScrollWheelEventScrollPhase, phase);
     CGEventSetIntegerValueField(cg, kCGScrollWheelEventMomentumPhase, momentum);
-    BroderTestWheelEvent *event = [[BroderTestWheelEvent alloc] _initWithCGEvent:cg eventRef:NULL];
+    OrigamiTestWheelEvent *event = [[OrigamiTestWheelEvent alloc] _initWithCGEvent:cg eventRef:NULL];
     CFRelease(cg);
     event.testLocation = source.testLocation;
     event.testWindow = source.testWindow;
     return (__bridge_retained void *)event;
 }
 
-bool broder_test_key(void *windowValue, const char *characters, NSUInteger modifiers, unsigned short code) {
+bool origami_test_key(void *windowValue, const char *characters, NSUInteger modifiers, unsigned short code) {
     NSWindow *window = (__bridge NSWindow *)windowValue;
-    NSEvent *event = (__bridge_transfer NSEvent *)broder_test_key_event(windowValue, characters, modifiers, code);
+    NSEvent *event = (__bridge_transfer NSEvent *)origami_test_key_event(windowValue, characters, modifiers, code);
     // Dequeuing establishes NSApp.currentEvent, just as the normal event loop
     // does. Native text delegates must see this event's modifiers, not an old click.
     [NSApp postEvent:event atStart:YES];
@@ -778,13 +778,13 @@ bool broder_test_key(void *windowValue, const char *characters, NSUInteger modif
         if (!window.firstResponder) return false;
         [window.firstResponder keyDown:event];
     }
-    return broder_test_desktop_isolated();
+    return origami_test_desktop_isolated();
 }
 
-@interface WKWebView (BroderTestPendingKeys)
+@interface WKWebView (OrigamiTestPendingKeys)
 - (void)_doAfterProcessingAllPendingKeyEvents:(void (^)(void))completion;
 @end
-bool broder_test_wait_keys(void *value) {
+bool origami_test_wait_keys(void *value) {
     WKWebView *web = (__bridge WKWebView *)value;
     __block BOOL done = NO;
     [web _doAfterProcessingAllPendingKeyEvents:^{ done = YES; }];
@@ -795,7 +795,7 @@ bool broder_test_wait_keys(void *value) {
 }
 
 // Observe the superclass fallback without letting AppKit sound its alert.
-// The production BroderWindow method and WebKit's input path stay intact.
+// The production OrigamiWindow method and WebKit's input path stay intact.
 static IMP originalWindowKeyDown;
 static NSWindow *keyFallbackWindow;
 static NSUInteger keyFallbackCount;
@@ -803,36 +803,36 @@ static void testWindowKeyDown(NSWindow *window, SEL selector, NSEvent *event) {
     if (window == keyFallbackWindow) { keyFallbackCount += 1; return; }
     ((void (*)(id, SEL, id))originalWindowKeyDown)(window, selector, event);
 }
-void broder_test_key_fallback_install(void *value) {
+void origami_test_key_fallback_install(void *value) {
     keyFallbackWindow = (__bridge NSWindow *)value;
     keyFallbackCount = 0;
     Method method = class_getInstanceMethod(NSWindow.class, @selector(keyDown:));
     originalWindowKeyDown = method_getImplementation(method);
     class_replaceMethod(NSWindow.class, @selector(keyDown:), (IMP)testWindowKeyDown, method_getTypeEncoding(method));
 }
-NSUInteger broder_test_key_fallback_count(void) { return keyFallbackCount; }
-void broder_test_key_fallback_remove(void) {
+NSUInteger origami_test_key_fallback_count(void) { return keyFallbackCount; }
+void origami_test_key_fallback_remove(void) {
     class_replaceMethod(NSWindow.class, @selector(keyDown:), originalWindowKeyDown, "v@:@");
     keyFallbackWindow = nil;
 }
-bool broder_test_key_up(void *windowValue, const char *characters, NSUInteger modifiers, unsigned short code) {
+bool origami_test_key_up(void *windowValue, const char *characters, NSUInteger modifiers, unsigned short code) {
     NSWindow *window = (__bridge NSWindow *)windowValue;
-    NSEvent *down = (__bridge_transfer NSEvent *)broder_test_key_event(windowValue, characters, modifiers, code);
+    NSEvent *down = (__bridge_transfer NSEvent *)origami_test_key_event(windowValue, characters, modifiers, code);
     NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyUp location:down.locationInWindow
         modifierFlags:down.modifierFlags timestamp:0 windowNumber:window.windowNumber
         context:nil characters:down.characters charactersIgnoringModifiers:down.charactersIgnoringModifiers
         isARepeat:NO keyCode:code];
     [window.firstResponder keyUp:event];
-    return broder_test_desktop_isolated();
+    return origami_test_desktop_isolated();
 }
 
 // Exercise the production ephemeral session without network/DNS dependencies.
 #import <stdatomic.h>
 static NSData *iconFixture;
 static atomic_int iconRequests;
-@interface BroderIconProtocol : NSURLProtocol @end
-@implementation BroderIconProtocol
-+ (BOOL)canInitWithRequest:(NSURLRequest *)request { return iconFixture && [request.URL.host isEqualToString:@"broder.test"]; }
+@interface OrigamiIconProtocol : NSURLProtocol @end
+@implementation OrigamiIconProtocol
++ (BOOL)canInitWithRequest:(NSURLRequest *)request { return iconFixture && [request.URL.host isEqualToString:@"origami.test"]; }
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request { return request; }
 - (void)startLoading {
     atomic_fetch_add(&iconRequests, 1);
@@ -844,25 +844,25 @@ static atomic_int iconRequests;
 }
 - (void)stopLoading {}
 @end
-void broder_test_icons_start(void *data) {
+void origami_test_icons_start(void *data) {
     iconFixture = (__bridge NSData *)data;
     atomic_store(&iconRequests,0);
-    [NSURLProtocol registerClass:BroderIconProtocol.class];
+    [NSURLProtocol registerClass:OrigamiIconProtocol.class];
 }
-void broder_test_icons_stop(void) { [NSURLProtocol unregisterClass:BroderIconProtocol.class]; iconFixture = nil; }
-int broder_test_icon_requests(void) { return atomic_load(&iconRequests); }
+void origami_test_icons_stop(void) { [NSURLProtocol unregisterClass:OrigamiIconProtocol.class]; iconFixture = nil; }
+int origami_test_icon_requests(void) { return atomic_load(&iconRequests); }
 
-extern void *broder_icon_fetch_protocol(void *, void *, void (*)(void *, void *), void *);
-void *broder_test_icon_fetch(void *url, void *context, void (*done)(void *, void *)) {
-    return broder_icon_fetch_protocol(url,context,done,(__bridge void *)BroderIconProtocol.class);
+extern void *origami_icon_fetch_protocol(void *, void *, void (*)(void *, void *), void *);
+void *origami_test_icon_fetch(void *url, void *context, void (*done)(void *, void *)) {
+    return origami_icon_fetch_protocol(url,context,done,(__bridge void *)OrigamiIconProtocol.class);
 }
 
 // Real WebKit cookie stores, with bounded main-run-loop pumping for completion.
-bool broder_test_cookie_set(void *storeValue, const char *value) {
+bool origami_test_cookie_set(void *storeValue, const char *value) {
     WKHTTPCookieStore *store = [(__bridge WKWebsiteDataStore *)storeValue httpCookieStore];
     NSHTTPCookie *cookie = [NSHTTPCookie cookieWithProperties:@{
-        NSHTTPCookieName: @"broder_private_fixture", NSHTTPCookieValue: @(value),
-        NSHTTPCookieDomain: @"private.broder.test", NSHTTPCookiePath: @"/"
+        NSHTTPCookieName: @"origami_private_fixture", NSHTTPCookieValue: @(value),
+        NSHTTPCookieDomain: @"private.origami.test", NSHTTPCookiePath: @"/"
     }];
     __block BOOL done = NO;
     [store setCookie:cookie completionHandler:^{ done = YES; }];
@@ -871,11 +871,11 @@ bool broder_test_cookie_set(void *storeValue, const char *value) {
         [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
     return done;
 }
-int broder_test_cookie_has(void *storeValue, const char *value) {
+int origami_test_cookie_has(void *storeValue, const char *value) {
     __block BOOL done = NO, found = NO;
     [[(__bridge WKWebsiteDataStore *)storeValue httpCookieStore] getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
         for (NSHTTPCookie *cookie in cookies)
-            if ([cookie.name isEqualToString:@"broder_private_fixture"] && [cookie.value isEqualToString:@(value)]) found = YES;
+            if ([cookie.name isEqualToString:@"origami_private_fixture"] && [cookie.value isEqualToString:@(value)]) found = YES;
         done = YES;
     }];
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:8];
@@ -883,7 +883,7 @@ int broder_test_cookie_has(void *storeValue, const char *value) {
         [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
     return done ? (found ? 1 : 0) : -1;
 }
-void broder_test_remove_data_store(void *identifierValue) {
+void origami_test_remove_data_store(void *identifierValue) {
     __block BOOL done = NO;
     [WKWebsiteDataStore removeDataStoreForIdentifier:(__bridge NSUUID *)identifierValue completionHandler:^(NSError *error) { (void)error; done = YES; }];
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:8];
@@ -891,21 +891,21 @@ void broder_test_remove_data_store(void *identifierValue) {
         [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
 }
 // Implements only the WKDownload messages used by the routing test.
-@interface BroderPrivateDownloadFixture : NSObject
+@interface OrigamiPrivateDownloadFixture : NSObject
 @property(nonatomic, strong) NSURLRequest *originalRequest;
 @property(nonatomic, weak) id delegate;
 @property(nonatomic, strong) NSProgress *progress;
 @end
-@implementation BroderPrivateDownloadFixture
+@implementation OrigamiPrivateDownloadFixture
 - (void)cancel:(void (^)(NSData *))completion { completion(nil); }
 @end
-void *broder_test_private_download(void) {
-    BroderPrivateDownloadFixture *download = [BroderPrivateDownloadFixture new];
+void *origami_test_private_download(void) {
+    OrigamiPrivateDownloadFixture *download = [OrigamiPrivateDownloadFixture new];
     download.progress = [NSProgress progressWithTotalUnitCount:100];
-    download.originalRequest = [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://private.broder.test/secret-download"]];
+    download.originalRequest = [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://private.origami.test/secret-download"]];
     return (__bridge_retained void *)download;
 }
-void broder_test_progress_background(void *value, int64_t received, int64_t total) {
+void origami_test_progress_background(void *value, int64_t received, int64_t total) {
     NSProgress *progress = (__bridge NSProgress *)value;
     dispatch_sync(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
         progress.totalUnitCount = total;
@@ -913,51 +913,51 @@ void broder_test_progress_background(void *value, int64_t received, int64_t tota
     });
 }
 
-@interface BroderResumeWebFixture : NSObject
-@property(nonatomic, strong) BroderPrivateDownloadFixture *download;
+@interface OrigamiResumeWebFixture : NSObject
+@property(nonatomic, strong) OrigamiPrivateDownloadFixture *download;
 @property(nonatomic, copy) NSData *resumeData;
 @end
-@implementation BroderResumeWebFixture
+@implementation OrigamiResumeWebFixture
 - (void)resumeDownloadFromResumeData:(NSData *)data completionHandler:(void (^)(WKDownload *))completion {
     self.resumeData = data;
     completion((WKDownload *)self.download);
 }
 @end
-void *broder_test_resume_web(void *download) {
-    BroderResumeWebFixture *web = [BroderResumeWebFixture new];
-    web.download = (__bridge BroderPrivateDownloadFixture *)download;
+void *origami_test_resume_web(void *download) {
+    OrigamiResumeWebFixture *web = [OrigamiResumeWebFixture new];
+    web.download = (__bridge OrigamiPrivateDownloadFixture *)download;
     return (__bridge_retained void *)web;
 }
 
 // A navigation response WebKit no longer has, as the navigation delegate sees
 // it, for a request no page can be made to lose: WebKit loses only GET ones.
-@interface BroderLostResponseFixture : NSObject
+@interface OrigamiLostResponseFixture : NSObject
 @property(strong) NSURLRequest *request;
 @end
-@implementation BroderLostResponseFixture
+@implementation OrigamiLostResponseFixture
 - (NSURLResponse *)response { return nil; }
 - (BOOL)isForMainFrame { return YES; }
 - (BOOL)canShowMIMEType { return NO; }
 - (NSURLRequest *)_request { return self.request; }
 @end
-void *broder_test_lost_response(const char *method) {
-    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://form.broder.test/submit"]];
+void *origami_test_lost_response(const char *method) {
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://form.origami.test/submit"]];
     request.HTTPMethod = @(method);
-    BroderLostResponseFixture *response = [BroderLostResponseFixture new];
+    OrigamiLostResponseFixture *response = [OrigamiLostResponseFixture new];
     response.request = request;
     return (__bridge_retained void *)response;
 }
-void *broder_test_response_policy(long *policy) {
+void *origami_test_response_policy(long *policy) {
     return (__bridge_retained void *)[^(WKNavigationResponsePolicy decided) { *policy = decided; } copy];
 }
 
 // This proxy trusts only the ephemeral loopback TLS fixture. It forwards every
 // navigation callback to the real browser delegate without changing system trust.
-@interface BroderTestTLSDelegate : NSObject <WKNavigationDelegate>
+@interface OrigamiTestTLSDelegate : NSObject <WKNavigationDelegate>
 @property(strong) id<WKNavigationDelegate> next;
 @property NSInteger port;
 @end
-@implementation BroderTestTLSDelegate
+@implementation OrigamiTestTLSDelegate
 - (BOOL)respondsToSelector:(SEL)selector {
     return [super respondsToSelector:selector] || [self.next respondsToSelector:selector];
 }
@@ -972,24 +972,24 @@ void *broder_test_response_policy(long *policy) {
     }
 }
 @end
-void *broder_test_tls_delegate(void *value, int port) {
+void *origami_test_tls_delegate(void *value, int port) {
     WKWebView *web = (__bridge WKWebView *)value;
-    BroderTestTLSDelegate *delegate = [BroderTestTLSDelegate new];
+    OrigamiTestTLSDelegate *delegate = [OrigamiTestTLSDelegate new];
     delegate.next = web.navigationDelegate;
     delegate.port = port;
     web.navigationDelegate = delegate;
     return (__bridge_retained void *)delegate;
 }
 
-extern const char *broder_test_fixture(void);
+extern const char *origami_test_fixture(void);
 
-static const void *BroderServerInputKey = &BroderServerInputKey;
+static const void *OrigamiServerInputKey = &OrigamiServerInputKey;
 static void *startBrowserServer(int *port, BOOL tls) {
     NSTask *task = [NSTask new];
-    task.executableURL = [NSURL fileURLWithPath:@(broder_test_fixture())];
+    task.executableURL = [NSURL fileURLWithPath:@(origami_test_fixture())];
     task.arguments = tls ? @[@"serve", @"--tls"] : @[@"serve"];
     NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
-    env[@"BRODER_WATCH_STDIN"] = @"1";
+    env[@"ORIGAMI_WATCH_STDIN"] = @"1";
     task.environment = env;
     NSPipe *input = [NSPipe pipe], *output = [NSPipe pipe];
     task.standardInput = input;
@@ -998,7 +998,7 @@ static void *startBrowserServer(int *port, BOOL tls) {
     NSError *error = nil;
     if (![task launchAndReturnError:&error]) return NULL;
     [input.fileHandleForReading closeFile];
-    objc_setAssociatedObject(task, BroderServerInputKey, input.fileHandleForWriting, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(task, OrigamiServerInputKey, input.fileHandleForWriting, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSMutableData *line = [NSMutableData data];
     while (line.length < 16) {
         NSData *byte = [output.fileHandleForReading readDataOfLength:1];
@@ -1010,11 +1010,11 @@ static void *startBrowserServer(int *port, BOOL tls) {
     if (*port <= 0) { [input.fileHandleForWriting closeFile]; if (task.running) [task terminate]; [task waitUntilExit]; return NULL; }
     return (__bridge_retained void *)task;
 }
-void *broder_test_private_server_start(int *port) { return startBrowserServer(port, NO); }
-void *broder_test_https_server_start(int *port) { return startBrowserServer(port, YES); }
-void broder_test_private_server_stop(void *value) {
+void *origami_test_private_server_start(int *port) { return startBrowserServer(port, NO); }
+void *origami_test_https_server_start(int *port) { return startBrowserServer(port, YES); }
+void origami_test_private_server_stop(void *value) {
     NSTask *task = (__bridge_transfer NSTask *)value;
-    NSFileHandle *writer = objc_getAssociatedObject(task, BroderServerInputKey);
+    NSFileHandle *writer = objc_getAssociatedObject(task, OrigamiServerInputKey);
     [writer closeFile];
     if (task.running) [task terminate];
     [task waitUntilExit];
@@ -1022,7 +1022,7 @@ void broder_test_private_server_stop(void *value) {
 
 // Drag destinations are exercised with real NSPasteboard/NSDraggingItem objects.
 // Only the window-server session is replaced, keeping tests desktop-isolated.
-@interface BroderTestDrag : NSObject
+@interface OrigamiTestDrag : NSObject
 @property(strong) NSPasteboard *draggingPasteboard;
 @property(strong) id draggingSource;
 @property NSPoint draggingLocation;
@@ -1034,7 +1034,7 @@ void broder_test_private_server_stop(void *value) {
 @property BOOL animatesToDestination;
 @property(strong) NSMutableArray<NSDraggingItem *> *items;
 @end
-@implementation BroderTestDrag
+@implementation OrigamiTestDrag
 - (void)enumerateDraggingItemsWithOptions:(NSDraggingItemEnumerationOptions)options forView:(NSView *)view
     classes:(NSArray<Class> *)classes searchOptions:(NSDictionary *)search usingBlock:(void (^)(NSDraggingItem *, NSInteger, BOOL *))block {
     BOOL stop = NO;
@@ -1042,21 +1042,21 @@ void broder_test_private_server_stop(void *value) {
 }
 @end
 
-@interface NSView (BroderTestDragHit)
+@interface NSView (OrigamiTestDragHit)
 - (NSView *)_hitTest:(NSPoint *)point dragTypes:(NSSet<NSPasteboardType> *)types;
 @end
-void *broder_test_drag_target(void *value) {
-    BroderTestDrag *drag = (__bridge BroderTestDrag *)value;
+void *origami_test_drag_target(void *value) {
+    OrigamiTestDrag *drag = (__bridge OrigamiTestDrag *)value;
     NSView *root = drag.draggingDestinationWindow.contentView;
     NSPoint point = [root.superview convertPoint:drag.draggingLocation fromView:nil];
     return (__bridge void *)[root _hitTest:&point dragTypes:[NSSet setWithArray:drag.draggingPasteboard.types]];
 }
 
-void *broder_test_drag_create(void *stripValue, void *sourceValue, void *filesValue, double x) {
+void *origami_test_drag_create(void *stripValue, void *sourceValue, void *filesValue, double x) {
     NSView *strip = (__bridge NSView *)stripValue;
     NSButton *source = (__bridge NSButton *)sourceValue;
     NSArray *files = (__bridge NSArray *)filesValue;
-    BroderTestDrag *drag = [BroderTestDrag new];
+    OrigamiTestDrag *drag = [OrigamiTestDrag new];
     drag.draggingPasteboard = [NSPasteboard pasteboardWithUniqueName];
     drag.draggingLocation = [strip convertPoint:NSMakePoint(x, 20) toView:nil];
     drag.draggingDestinationWindow = strip.window;
@@ -1065,20 +1065,20 @@ void *broder_test_drag_create(void *stripValue, void *sourceValue, void *filesVa
     drag.draggingSourceOperationMask = source ? NSDragOperationMove : NSDragOperationCopy;
     drag.items = [NSMutableArray array];
     if (source) {
-        [drag.draggingPasteboard setString:[source valueForKey:@"tabIdentifier"] forType:@"org.libred.broder.tab"];
+        [drag.draggingPasteboard setString:[source valueForKey:@"tabIdentifier"] forType:@"org.libred.origami.tab"];
     } else {
         [drag.draggingPasteboard writeObjects:files];
         for (NSURL *url in files) [drag.items addObject:[[NSDraggingItem alloc] initWithPasteboardWriter:url]];
     }
     return (__bridge_retained void *)drag;
 }
-void broder_test_drag_location(void *value, void *viewValue, double x, double y) {
-    BroderTestDrag *drag = (__bridge BroderTestDrag *)value;
+void origami_test_drag_location(void *value, void *viewValue, double x, double y) {
+    OrigamiTestDrag *drag = (__bridge OrigamiTestDrag *)value;
     NSView *view = (__bridge NSView *)viewValue;
     drag.draggingLocation = [view convertPoint:NSMakePoint(x, y) toView:nil];
 }
-void broder_test_drag_file_urls_only(void *value, void *urlsValue) {
-    BroderTestDrag *drag = (__bridge BroderTestDrag *)value;
+void origami_test_drag_file_urls_only(void *value, void *urlsValue) {
+    OrigamiTestDrag *drag = (__bridge OrigamiTestDrag *)value;
     NSMutableArray *items = [NSMutableArray array];
     for (NSURL *url in (__bridge NSArray *)urlsValue) {
         NSPasteboardItem *item = [NSPasteboardItem new];
@@ -1088,41 +1088,41 @@ void broder_test_drag_file_urls_only(void *value, void *urlsValue) {
     [drag.draggingPasteboard clearContents];
     [drag.draggingPasteboard writeObjects:items];
 }
-void broder_test_drag_dispose(void *value) {
-    BroderTestDrag *drag = (__bridge_transfer BroderTestDrag *)value;
+void origami_test_drag_dispose(void *value) {
+    OrigamiTestDrag *drag = (__bridge_transfer OrigamiTestDrag *)value;
     [drag.draggingPasteboard releaseGlobally];
 }
-bool broder_test_drag_images(void *value) {
-    BroderTestDrag *drag = (__bridge BroderTestDrag *)value;
+bool origami_test_drag_images(void *value) {
+    OrigamiTestDrag *drag = (__bridge OrigamiTestDrag *)value;
     for (NSDraggingItem *item in drag.items) {
         if (item.draggingFrame.size.width != 234 || item.draggingFrame.size.height != 30 || !item.imageComponents.count) return false;
     }
     return drag.items.count > 0;
 }
 
-@interface BroderTestDragSession : NSObject
+@interface OrigamiTestDragSession : NSObject
 @property BOOL animatesToStartingPositionsOnCancelOrFail;
 @property(strong) NSArray<NSDraggingItem *> *items;
 @property(strong) id source;
 @property NSPoint draggingLocation;
 @end
-@implementation BroderTestDragSession
+@implementation OrigamiTestDragSession
 - (void)enumerateDraggingItemsWithOptions:(NSDraggingItemEnumerationOptions)options forView:(NSView *)view
     classes:(NSArray<Class> *)classes searchOptions:(NSDictionary *)search usingBlock:(void (^)(NSDraggingItem *, NSInteger, BOOL *))block {
     BOOL stop = NO;
     for (NSUInteger i = 0; i < self.items.count && !stop; i++) block(self.items[i], i, &stop);
 }
 @end
-@interface NSObject (BroderTestTabPreview)
+@interface NSObject (OrigamiTestTabPreview)
 - (void)setContentsDragPreview:(BOOL)contents;
 @end
 static NSUInteger tabDragStarts;
-static BroderTestDragSession *tabDragSession;
+static OrigamiTestDragSession *tabDragSession;
 static id captureTabDrag(id source, SEL selector, NSArray *items, NSEvent *event, id sessionSource) {
     NSDraggingItem *item = items.firstObject;
     if (sessionSource == source && items.count == 1 && item.imageComponents.count &&
-        [item.item stringForType:@"org.libred.broder.tab"].length) tabDragStarts++;
-    tabDragSession = [BroderTestDragSession new];
+        [item.item stringForType:@"org.libred.origami.tab"].length) tabDragStarts++;
+    tabDragSession = [OrigamiTestDragSession new];
     tabDragSession.items = items;
     tabDragSession.source = source;
     tabDragSession.draggingLocation = [((NSView *)source).window convertPointToScreen:event.locationInWindow];
@@ -1130,16 +1130,16 @@ static id captureTabDrag(id source, SEL selector, NSArray *items, NSEvent *event
     [(id<NSDraggingSource>)source draggingSession:(id)tabDragSession willBeginAtPoint:NSZeroPoint];
     return tabDragSession;
 }
-void broder_test_tab_drag_end(void *value, bool dropped) {
+void origami_test_tab_drag_end(void *value, bool dropped) {
     [(__bridge id<NSDraggingSource>)value draggingSession:nil endedAtPoint:NSZeroPoint
         operation:dropped ? NSDragOperationMove : NSDragOperationNone];
 }
-bool broder_test_tab_drag_start(void *value) {
+bool origami_test_tab_drag_start(void *value) {
     NSButton *button = (__bridge NSButton *)value;
     Class original = object_getClass(button);
-    Class testClass = NSClassFromString(@"BroderTestTabButton");
+    Class testClass = NSClassFromString(@"OrigamiTestTabButton");
     if (!testClass) {
-        testClass = objc_allocateClassPair(original, "BroderTestTabButton", 0);
+        testClass = objc_allocateClassPair(original, "OrigamiTestTabButton", 0);
         SEL selector = @selector(beginDraggingSessionWithItems:event:source:);
         class_addMethod(testClass, selector, (IMP)captureTabDrag, method_getTypeEncoding(class_getInstanceMethod(original, selector)));
         objc_registerClassPair(testClass);
@@ -1156,10 +1156,10 @@ bool broder_test_tab_drag_start(void *value) {
     [button mouseDown:down];
     object_setClass(button, original);
     return tabDragStarts == before + 1 && !tabDragSession.animatesToStartingPositionsOnCancelOrFail
-        && broder_test_desktop_isolated();
+        && origami_test_desktop_isolated();
 }
 
-bool broder_test_tab_ghost_pixels(void *value) {
+bool origami_test_tab_ghost_pixels(void *value) {
     NSImage *image = [(__bridge id)value valueForKey:@"dragTabImage"];
     NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:image.TIFFRepresentation];
     if (!rep || !rep.hasAlpha || image.size.height != 30) return false;
@@ -1186,7 +1186,7 @@ bool broder_test_tab_ghost_pixels(void *value) {
     return opaque >= 20;
 }
 
-bool broder_test_tab_drag_fixed_size(void *value, bool contentsAllowed) {
+bool origami_test_tab_drag_fixed_size(void *value, bool contentsAllowed) {
     id<NSDraggingSource> source = (__bridge id<NSDraggingSource>)value;
     NSImage *image = [(id)source valueForKey:@"dragImage"];
     NSSize size = image.size;
@@ -1218,10 +1218,10 @@ bool broder_test_tab_drag_fixed_size(void *value, bool contentsAllowed) {
     [(id)source setContentsDragPreview:NO];
     NSRect tabFrame = [[(id)source valueForKey:@"dragFrame"] rectValue];
     if (!NSEqualSizes(tabFrame.size, size) || [(id)source valueForKey:@"dragImage"] != image) return false;
-    return broder_test_desktop_isolated();
+    return origami_test_desktop_isolated();
 }
 
-bool broder_test_tab_preview_contents(void *value) {
+bool origami_test_tab_preview_contents(void *value) {
     NSImage *image = [(__bridge id)value valueForKey:@"contentsPreview"];
     NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:image.TIFFRepresentation];
     if (!rep || image.size.width != 320 || image.size.height != 220) return false;
@@ -1233,7 +1233,7 @@ bool broder_test_tab_preview_contents(void *value) {
     return true;
 }
 
-void broder_test_tab_drag_release(void *value, double x, double y, bool escape) {
+void origami_test_tab_drag_release(void *value, double x, double y, bool escape) {
     id<NSDraggingSource> source = (__bridge id<NSDraggingSource>)value;
     tabDragSession.draggingLocation = NSMakePoint(x, y);
     [source draggingSession:(id)tabDragSession movedToPoint:NSMakePoint(x, y)];
@@ -1241,7 +1241,7 @@ void broder_test_tab_drag_release(void *value, double x, double y, bool escape) 
     [source draggingSession:(id)tabDragSession endedAtPoint:NSMakePoint(x, y) operation:NSDragOperationNone];
 }
 
-void broder_test_tab_drag_move(void *value, void *viewValue, double x, double y) {
+void origami_test_tab_drag_move(void *value, void *viewValue, double x, double y) {
     id<NSDraggingSource> source = (__bridge id<NSDraggingSource>)value;
     NSView *view = (__bridge NSView *)viewValue;
     NSPoint point = NSMakePoint(x, y);
@@ -1256,10 +1256,10 @@ static NSInteger testFullscreenState(id web, SEL selector) {
     NSNumber *state = objc_getAssociatedObject(web, &fullscreenStateKey);
     return state ? state.integerValue : originalFullscreenState(web, selector);
 }
-void broder_test_web_fullscreen_state(void *value, NSInteger state) {
+void origami_test_web_fullscreen_state(void *value, NSInteger state) {
     WKWebView *web = (__bridge WKWebView *)value;
     if (!originalFullscreenState) {
-        Class base = NSClassFromString(@"BroderWebView");
+        Class base = NSClassFromString(@"OrigamiWebView");
         Method method = class_getInstanceMethod(base, @selector(fullscreenState));
         originalFullscreenState = (void *)method_getImplementation(method);
         class_addMethod(base, @selector(fullscreenState), (IMP)testFullscreenState, method_getTypeEncoding(method));
@@ -1289,10 +1289,10 @@ static BOOL activityTestVisible(id self, SEL cmd) {
 static NSUInteger activityTestOcclusion(id self, SEL cmd) {
     return activityFixtureEnabled && self == activityFixtureWindow ? (activityFixtureVisible ? NSWindowOcclusionStateVisible : 0) : activityOriginalOcclusion(self, cmd);
 }
-void broder_test_activity_state(void *value, bool active, bool visible) {
+void origami_test_activity_state(void *value, bool active, bool visible) {
     if (!activityOriginalActive) {
         Class app = NSApplication.class;
-        Class window = NSClassFromString(@"BroderWindow");
+        Class window = NSClassFromString(@"OrigamiWindow");
         activityOriginalActive = (void *)class_getMethodImplementation(app, @selector(isActive));
         activityOriginalKey = (void *)class_getMethodImplementation(app, @selector(keyWindow));
         activityOriginalVisible = (void *)class_getMethodImplementation(window, @selector(isVisible));
@@ -1307,11 +1307,11 @@ void broder_test_activity_state(void *value, bool active, bool visible) {
     activityFixtureVisible = visible;
     activityFixtureWindow = (__bridge NSWindow *)value;
 }
-void broder_test_activity_reset(void) {
+void origami_test_activity_reset(void) {
     activityFixtureEnabled = NO;
     activityFixtureWindow = nil;
 }
-void broder_test_activity_input(void *value) {
+void origami_test_activity_input(void *value) {
     NSWindow *window = (__bridge NSWindow *)value;
     NSEvent *event = [NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint
         modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
@@ -1345,7 +1345,7 @@ static void documentPrintRun(NSPrintOperation *operation, SEL cmd, NSWindow *win
     documentPrintOperation = operation;
     documentPrintWindow = window;
 }
-void broder_test_documents_install(void *view, bool enabled) {
+void origami_test_documents_install(void *view, bool enabled) {
     SEL begin = @selector(beginSheetModalForWindow:completionHandler:);
     SEL url = @selector(URL);
     SEL print = @selector(runOperationModalForWindow:delegate:didRunSelector:contextInfo:);
@@ -1375,14 +1375,14 @@ void broder_test_documents_install(void *view, bool enabled) {
         documentPrintWindow = nil;
     }
 }
-void *broder_test_document_save_panel(void) { return (__bridge void *)documentSavePanel; }
+void *origami_test_document_save_panel(void) { return (__bridge void *)documentSavePanel; }
 // Returns and clears the message of the last error alert a document action showed.
-void *broder_test_document_alert(void) {
+void *origami_test_document_alert(void) {
     NSString *message = documentAlertMessage;
     documentAlertMessage = nil;
     return (__bridge_retained void *)message;
 }
-void broder_test_document_save_complete(void *url, bool accepted) {
+void origami_test_document_save_complete(void *url, bool accepted) {
     NSCAssert(documentSaveCompletion, @"No document save pending");
     documentSaveURL = (__bridge NSURL *)url;
     void (^completion)(NSModalResponse) = documentSaveCompletion;
@@ -1391,5 +1391,5 @@ void broder_test_document_save_complete(void *url, bool accepted) {
     documentSaveURL = nil;
     documentSavePanel = nil;
 }
-void *broder_test_document_print_window(void) { return (__bridge void *)documentPrintWindow; }
-bool broder_test_document_print_panel(void) { return documentPrintOperation.showsPrintPanel; }
+void *origami_test_document_print_window(void) { return (__bridge void *)documentPrintWindow; }
+bool origami_test_document_print_panel(void) { return documentPrintOperation.showsPrintPanel; }

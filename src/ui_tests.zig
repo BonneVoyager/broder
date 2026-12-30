@@ -15,7 +15,7 @@ const Fixture = struct {
         const pool = o.pool();
         _ = send(o.cls("NSApplication"), "sharedApplication", Id, .{});
         ui.register();
-        return .{ .pool = pool, .root = ui.native.view(n.view("BroderView", o.rect(0, 0, 400, 300))), .scope = ui.Scope.init() };
+        return .{ .pool = pool, .root = ui.native.view(n.view("OrigamiView", o.rect(0, 0, 400, 300))), .scope = ui.Scope.init() };
     }
     fn deinit(self: *Fixture) void {
         self.scope.deinit();
@@ -101,7 +101,7 @@ test "typed controls preserve native properties and dispatch to their own contex
     const label = ui.label(f.root, .{ .text = "Before" });
     label.setText("After");
     try std.testing.expectEqualStrings("After", o.text(send(ui.native.id(label), "stringValue", Id, .{})));
-    const document = n.view("BroderView", o.rect(0, 0, 800, 600));
+    const document = n.view("OrigamiView", o.rect(0, 0, 800, 600));
     defer o.release(document);
     const scroll = ui.scroll(f.root, ui.native.view(document), .{ .frame = o.rect(0, 0, 200, 100), .axis = .both });
     try expect(send(ui.native.id(scroll), "documentView", Id, .{}) == document);

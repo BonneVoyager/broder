@@ -31,7 +31,7 @@ pub fn scalar(layer: o.Id, path: []const u8, key: []const u8, from: f64, to: f64
 
 pub fn frame(view: o.Id, target: o.Rect, animate: bool) void {
     const layer = o.send(view, "layer", o.Id, .{});
-    const running = o.send(layer, "animationForKey:", o.Id, .{o.string("broder.tab-position")}) != null or o.send(layer, "animationForKey:", o.Id, .{o.string("broder.tab-size")}) != null;
+    const running = o.send(layer, "animationForKey:", o.Id, .{o.string("origami.tab-position")}) != null or o.send(layer, "animationForKey:", o.Id, .{o.string("origami.tab-size")}) != null;
     // A newly inserted view already has its icon-width model frame. Only use
     // presentation geometry when retargeting an animation that is in flight.
     const source = if (running) o.send(layer, "presentationLayer", o.Id, .{}) orelse layer else layer;
@@ -41,11 +41,11 @@ pub fn frame(view: o.Id, target: o.Rect, animate: bool) void {
     defer o.send(o.cls("CATransaction"), "commit", void, .{});
     o.send(o.cls("CATransaction"), "setDisableActions:", void, .{true});
     n.frame(view, target);
-    o.send(layer, "removeAnimationForKey:", void, .{o.string("broder.tab-position")});
-    o.send(layer, "removeAnimationForKey:", void, .{o.string("broder.tab-size")});
+    o.send(layer, "removeAnimationForKey:", void, .{o.string("origami.tab-position")});
+    o.send(layer, "removeAnimationForKey:", void, .{o.string("origami.tab-size")});
     if (!animate or !enabled() or o.send(view, "isHidden", bool, .{})) return;
-    _ = basic(layer, "position", "broder.tab-position", o.send(o.cls("NSValue"), "valueWithPoint:", o.Id, .{position}), o.send(o.cls("NSValue"), "valueWithPoint:", o.Id, .{o.send(layer, "position", o.Point, .{})}), 0.28, 0);
-    _ = basic(layer, "bounds", "broder.tab-size", o.send(o.cls("NSValue"), "valueWithRect:", o.Id, .{bounds}), o.send(o.cls("NSValue"), "valueWithRect:", o.Id, .{o.send(layer, "bounds", o.Rect, .{})}), 0.28, 0);
+    _ = basic(layer, "position", "origami.tab-position", o.send(o.cls("NSValue"), "valueWithPoint:", o.Id, .{position}), o.send(o.cls("NSValue"), "valueWithPoint:", o.Id, .{o.send(layer, "position", o.Point, .{})}), 0.28, 0);
+    _ = basic(layer, "bounds", "origami.tab-size", o.send(o.cls("NSValue"), "valueWithRect:", o.Id, .{bounds}), o.send(o.cls("NSValue"), "valueWithRect:", o.Id, .{o.send(layer, "bounds", o.Rect, .{})}), 0.28, 0);
 }
 
 /// This layer is owned by the tab, so AppKit cannot retarget its anchor/frames.
@@ -66,5 +66,5 @@ pub fn pop(layer: o.Id, from: f64, delay: f64) void {
         o.send(animation, "setBeginTime:", void, .{CACurrentMediaTime() + delay});
         o.send(animation, "setFillMode:", void, .{o.string("backwards")});
     }
-    o.send(layer, "addAnimation:forKey:", void, .{ animation, o.string("broder.favicon-pop") });
+    o.send(layer, "addAnimation:forKey:", void, .{ animation, o.string("origami.favicon-pop") });
 }

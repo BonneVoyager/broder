@@ -3,7 +3,7 @@
 // so Zig's lazy analysis always emits the native ABI entry points.
 /// test/fixture.zig's program, for the native tests to start: a whole path,
 /// since the build gives one relative to the repository.
-pub export fn broder_test_fixture() [*:0]const u8 {
+pub export fn origami_test_fixture() [*:0]const u8 {
     const resolved = struct {
         var path: [std.fs.max_path_bytes:0]u8 = undefined;
         var once = false;

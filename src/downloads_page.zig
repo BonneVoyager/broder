@@ -1,4 +1,4 @@
-//! Broder's native Downloads page built on `rui` and hosted via `rui_host.Host`.
+//! Origami's native Downloads page built on `rui` and hosted via `rui_host.Host`.
 const std = @import("std");
 const rui = @import("rui");
 const rui_host = @import("rui_host.zig");

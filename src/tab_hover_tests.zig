@@ -63,30 +63,30 @@ const Fixture = struct {
         @import("tab_hover.zig").register();
         const policy = send(app, "activationPolicy", isize, .{});
         _ = send(app, "setActivationPolicy:", bool, .{@as(isize, 2)});
-        if (o.objc_getClass("BroderTestHoverWindow") == null) {
+        if (o.objc_getClass("OrigamiTestHoverWindow") == null) {
             window_order = method_getImplementation(class_getInstanceMethod(o.cls("NSWindow"), o.sel("orderWindow:relativeTo:")));
-            const class = o.objc_allocateClassPair(o.cls("NSWindow"), "BroderTestHoverWindow", 0);
+            const class = o.objc_allocateClassPair(o.cls("NSWindow"), "OrigamiTestHoverWindow", 0);
             o.method(class, "isVisible", &eligible, "B@:");
             o.method(class, "isKeyWindow", &eligible, "B@:");
             o.method(class, "mouseLocationOutsideOfEventStream", &pointer, "{CGPoint=dd}@:");
             o.method(class, "orderWindow:relativeTo:", &orderWindow, "v@:qq");
             o.objc_registerClassPair(class);
         }
-        const window = send(send(o.cls("BroderTestHoverWindow"), "alloc", Id, .{}), "initWithContentRect:styleMask:backing:defer:", Id, .{ o.rect(0, 0, 520, 300), @as(usize, 1), @as(usize, 2), false });
+        const window = send(send(o.cls("OrigamiTestHoverWindow"), "alloc", Id, .{}), "initWithContentRect:styleMask:backing:defer:", Id, .{ o.rect(0, 0, 520, 300), @as(usize, 1), @as(usize, 2), false });
         send(window, "setReleasedWhenClosed:", void, .{false});
-        const root = n.view("BroderView", o.rect(0, 0, 520, 300));
+        const root = n.view("OrigamiView", o.rect(0, 0, 520, 300));
         send(window, "setContentView:", void, .{root});
         o.release(root);
-        const strip = n.view("BroderTabStrip", o.rect(0, 0, 500, 40));
+        const strip = n.view("OrigamiTabStrip", o.rect(0, 0, 500, 40));
         n.add(root, strip);
         o.release(strip);
         const geometry = @import("tab_strip.zig").Layout.init(500, 2);
         var buttons: [2]Id = undefined;
         for (&buttons, 0..) |*button, i| {
-            const cell = n.view("BroderView", o.rect(geometry.x(i), 5, geometry.width, 30));
+            const cell = n.view("OrigamiView", o.rect(geometry.x(i), 5, geometry.width, 30));
             n.add(strip, cell);
             o.release(cell);
-            button.* = n.view("BroderTabButton", n.bounds(cell));
+            button.* = n.view("OrigamiTabButton", n.bounds(cell));
             n.add(cell, button.*);
             const image = send(send(o.cls("NSImage"), "alloc", Id, .{}), "initWithSize:", Id, .{o.Size{ .width = 320, .height = 220 }});
             send(button.*, "setContentsPreview:", void, .{image});

@@ -2,9 +2,9 @@
 
 A persistent reactive UI graph in Zig, rendered by a native backend. Zig holds the state and describes the view once; signals keep the native views current afterwards. Nothing is re-rendered.
 
-- **`rui/src/`** is platform-agnostic: the reactive runtime, the view DSL, the binary command protocol, and the C ABI. It knows nothing about Apple, Kotlin, the web, or Broder.
+- **`rui/src/`** is platform-agnostic: the reactive runtime, the view DSL, the binary command protocol, and the C ABI. It knows nothing about Apple, Kotlin, the web, or Origami.
 - **`rui/swift/`** is the SwiftUI renderer. It binds to the Zig symbols with `@_extern(c, ...)` and is compiled by `build.zig` with `swiftc`: no Xcode project, no SwiftPM package, no header.
-- Broder's own UI lives in `src/`: its views (`palette.zig`, `downloads_page.zig`, `rui_dialogs.zig`), its colours (`rui_theme.zig`) and the AppKit host (`rui_host.zig`).
+- Origami's own UI lives in `src/`: its views (`palette.zig`, `downloads_page.zig`, `rui_dialogs.zig`), its colours (`rui_theme.zig`) and the AppKit host (`rui_host.zig`).
 
 ## Writing a view
 
@@ -48,7 +48,7 @@ The rules that cover everything:
 
 ```sh
 zig build test-rui --summary all                    # runtime unit tests + headless SwiftUI renderer tests
-zig build test -Doptimize=debug -Dtest-filter=rui   # rui views mounted live inside Broder
+zig build test -Doptimize=debug -Dtest-filter=rui   # rui views mounted live inside Origami
 ```
 
 ## Adding to the protocol

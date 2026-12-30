@@ -14,10 +14,10 @@ static BOOL permissionWindowVisible(id window, SEL selector) {
 static NSUInteger permissionWindowOcclusion(id window, SEL selector) {
     return objc_getAssociatedObject(window, &permissionVisibilityKey) ? NSWindowOcclusionStateVisible : originalOcclusion(window, selector);
 }
-void broder_test_permission_visibility(void *value, bool enabled) {
+void origami_test_permission_visibility(void *value, bool enabled) {
     NSWindow *window = (__bridge NSWindow *)value;
     if (!originalVisible) {
-        Class cls = NSClassFromString(@"BroderWindow");
+        Class cls = NSClassFromString(@"OrigamiWindow");
         Method visible = class_getInstanceMethod(cls, @selector(isVisible));
         Method occlusion = class_getInstanceMethod(cls, @selector(occlusionState));
         originalVisible = (void *)method_getImplementation(visible);
@@ -30,19 +30,19 @@ void broder_test_permission_visibility(void *value, bool enabled) {
 }
 
 // Invoke native delegate blocks without starting devices or changing TCC.
-@interface BroderTestPermissionOrigin : NSObject
+@interface OrigamiTestPermissionOrigin : NSObject
 @property(copy) NSString *protocol;
 @property(copy) NSString *host;
 @property NSInteger port;
 @end
-@implementation BroderTestPermissionOrigin
+@implementation OrigamiTestPermissionOrigin
 @end
 
-void broder_test_permission_call(void *webValue, void *urlValue, void *nameValue,
+void origami_test_permission_call(void *webValue, void *urlValue, void *nameValue,
     NSInteger type, void *context, void (*done)(void *, long)) {
     WKWebView *web = (__bridge WKWebView *)webValue;
     NSURL *url = (__bridge NSURL *)urlValue;
-    BroderTestPermissionOrigin *origin = [BroderTestPermissionOrigin new];
+    OrigamiTestPermissionOrigin *origin = [OrigamiTestPermissionOrigin new];
     origin.protocol = url.scheme;
     origin.host = url.host;
     origin.port = url.port.integerValue;
@@ -65,7 +65,7 @@ void broder_test_permission_call(void *webValue, void *urlValue, void *nameValue
 static NSInteger locationMode;
 static NSUInteger locationStarts, locationStops, authorizationRequests;
 static CLLocationAccuracy lastAccuracy;
-@interface BroderTestLocationManager : NSObject
+@interface OrigamiTestLocationManager : NSObject
 @property(weak) id<CLLocationManagerDelegate> delegate;
 @property CLLocationAccuracy desiredAccuracy;
 @property BOOL running;
@@ -75,7 +75,7 @@ static CLLocationAccuracy lastAccuracy;
 - (void)startUpdatingLocation;
 - (void)stopUpdatingLocation;
 @end
-@implementation BroderTestLocationManager
+@implementation OrigamiTestLocationManager
 - (CLAuthorizationStatus)authorizationStatus {
     if (locationMode == 1) return kCLAuthorizationStatusDenied;
     if (locationMode == 3) return kCLAuthorizationStatusNotDetermined;
@@ -113,11 +113,11 @@ static CLLocationAccuracy lastAccuracy;
     self.generation += 1;
 }
 @end
-static id makeTestLocationManager(id provider, SEL selector) { return [BroderTestLocationManager new]; }
+static id makeTestLocationManager(id provider, SEL selector) { return [OrigamiTestLocationManager new]; }
 static BOOL locationServicesEnabled(id cls, SEL selector) { return locationMode != 5; }
 static IMP originalFactory, originalServices;
-bool broder_test_location_source(bool enabled) {
-    Class provider = NSClassFromString(@"BroderLocationProvider");
+bool origami_test_location_source(bool enabled) {
+    Class provider = NSClassFromString(@"OrigamiLocationProvider");
     if (!provider) return false;
     Method factory = class_getInstanceMethod(provider, NSSelectorFromString(@"makeLocationManager"));
     Method services = class_getClassMethod(CLLocationManager.class, @selector(locationServicesEnabled));
@@ -132,8 +132,8 @@ bool broder_test_location_source(bool enabled) {
     }
     return true;
 }
-void broder_test_location_mode(NSInteger mode) { locationMode = mode; }
-NSUInteger broder_test_location_starts(void) { return locationStarts; }
-NSUInteger broder_test_location_stops(void) { return locationStops; }
-NSUInteger broder_test_location_authorization_requests(void) { return authorizationRequests; }
-bool broder_test_location_high_accuracy(void) { return lastAccuracy == kCLLocationAccuracyBest; }
+void origami_test_location_mode(NSInteger mode) { locationMode = mode; }
+NSUInteger origami_test_location_starts(void) { return locationStarts; }
+NSUInteger origami_test_location_stops(void) { return locationStops; }
+NSUInteger origami_test_location_authorization_requests(void) { return authorizationRequests; }
+bool origami_test_location_high_accuracy(void) { return lastAccuracy == kCLLocationAccuracyBest; }

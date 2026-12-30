@@ -6,12 +6,12 @@
 #import <CoreImage/CoreImage.h>
 #import <objc/runtime.h>
 
-extern void *broder_fido_create(id, NSString **);
-extern void broder_fido_destroy(void *);
-extern NSString *broder_fido_qr(void *, uint64_t, NSString **);
-extern NSString *broder_fido_advert(void *, NSData *, NSString **);
-extern NSData *broder_fido_open(void *, NSString **);
-extern NSDictionary *broder_fido_receive(void *, NSData *, NSString **);
+extern void *origami_fido_create(id, NSString **);
+extern void origami_fido_destroy(void *);
+extern NSString *origami_fido_qr(void *, uint64_t, NSString **);
+extern NSString *origami_fido_advert(void *, NSData *, NSString **);
+extern NSData *origami_fido_open(void *, NSString **);
+extern NSDictionary *origami_fido_receive(void *, NSData *, NSString **);
 
 // AuthenticationServices supplies WebKit-validated RP/origin/challenge data.
 // No page JS injection, origin reconstruction, or browser credential-store access.
@@ -36,7 +36,7 @@ NSDictionary *BRPasskeyRequest(NSArray<ASAuthorizationRequest *> *requests, NSSt
         NSData *challenge = BRWebAuthnValue(client, @"challenge");
         if (![rp isKindOfClass:NSString.class] || !rp.length || ![origin isKindOfClass:NSString.class] ||
             ![challenge isKindOfClass:NSData.class] || !challenge.length || challenge.length > 65536) {
-            *error = @"This macOS version does not expose the passkey request data Broder needs."; return nil;
+            *error = @"This macOS version does not expose the passkey request data Origami needs."; return nil;
         }
         NSString *encoded = [[[challenge base64EncodedStringWithOptions:0] stringByReplacingOccurrencesOfString:@"+" withString:@"-"]
             stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
@@ -212,9 +212,9 @@ NSDictionary *BRPasskeyRequest(NSArray<ASAuthorizationRequest *> *requests, NSSt
     NSString *error = nil;
     NSDictionary *request = BRPasskeyRequest(self.operation.requests, &error);
     if (!request) { [self finish:nil error:error]; return; }
-    self.context = broder_fido_create(request, &error);
+    self.context = origami_fido_create(request, &error);
     if (!self.context) { [self finish:nil error:error]; return; }
-    NSString *qr = broder_fido_qr(self.context, (uint64_t)MAX(0, NSDate.date.timeIntervalSince1970), &error);
+    NSString *qr = origami_fido_qr(self.context, (uint64_t)MAX(0, NSDate.date.timeIntervalSince1970), &error);
     if (!qr) { [self finish:nil error:error]; return; }
     self.origin = request[@"origin"];
     CIFilter *filter = [CIFilter filterWithName:@"CIQRCodeGenerator"];
@@ -259,7 +259,7 @@ NSDictionary *BRPasskeyRequest(NSArray<ASAuthorizationRequest *> *requests, NSSt
         case CBManagerStatePoweredOff:
             [self status:@"Turn on Bluetooth on this Mac and your phone, then scan the QR code." hideQR:NO]; break;
         case CBManagerStateUnauthorized:
-            [self finish:nil error:@"Allow Broder to use Bluetooth in System Settings → Privacy & Security → Bluetooth."]; break;
+            [self finish:nil error:@"Allow Origami to use Bluetooth in System Settings → Privacy & Security → Bluetooth."]; break;
         case CBManagerStateUnsupported:
             [self finish:nil error:@"Bluetooth is unavailable on this Mac."]; break;
         default: break;
@@ -271,7 +271,7 @@ NSDictionary *BRPasskeyRequest(NSArray<ASAuthorizationRequest *> *requests, NSSt
     for (CBUUID *uuid in services) {
         if (![uuid isEqual:[CBUUID UUIDWithString:@"FFF9"]] && ![uuid isEqual:[CBUUID UUIDWithString:@"FDE2"]]) continue;
         NSString *error = nil;
-        NSString *url = broder_fido_advert(self.context, services[uuid], &error);
+        NSString *url = origami_fido_advert(self.context, services[uuid], &error);
         if (error) { [self finish:nil error:error]; return; }
         if (!url) continue;
         [central stopScan]; central.delegate = nil; self.bluetooth = nil;
@@ -285,7 +285,7 @@ NSDictionary *BRPasskeyRequest(NSArray<ASAuthorizationRequest *> *requests, NSSt
         };
         self.tunnel.opened = ^{
             BRHybridSession *self = weak; if (!self || self.finished) return;
-            NSString *failure = nil; NSData *initial = broder_fido_open(self.context, &failure);
+            NSString *failure = nil; NSData *initial = origami_fido_open(self.context, &failure);
             if (!initial) { [self finish:nil error:failure]; return; }
             [self.tunnel send:initial completion:^{ [weak.tunnel receive]; }];
         };
@@ -318,7 +318,7 @@ NSDictionary *BRPasskeyRequest(NSArray<ASAuthorizationRequest *> *requests, NSSt
 }
 - (void)receive:(NSData *)frame {
     if (self.finished || !self.context) return;
-    NSString *error = nil; NSDictionary *action = broder_fido_receive(self.context, frame, &error);
+    NSString *error = nil; NSDictionary *action = origami_fido_receive(self.context, frame, &error);
     if (!action) { [self finish:nil error:error]; return; }
     __weak BRHybridSession *weak = self;
     if (action[@"responses"]) {
@@ -342,10 +342,10 @@ NSDictionary *BRPasskeyRequest(NSArray<ASAuthorizationRequest *> *requests, NSSt
 @end
 
 // The block captures a weak view; request/session policy lives in Zig.
-extern void broder_passkeys_begin(void *view, void *operation);
-void *broder_passkeys_handler(void *viewPointer) {
+extern void origami_passkeys_begin(void *view, void *operation);
+void *origami_passkeys_handler(void *viewPointer) {
     __weak WKWebView *view = (__bridge WKWebView *)viewPointer;
     return (__bridge_retained void *)[^(BRWebAuthnOperation *operation) {
-        broder_passkeys_begin((__bridge void *)view, (__bridge void *)operation);
+        origami_passkeys_begin((__bridge void *)view, (__bridge void *)operation);
     } copy];
 }

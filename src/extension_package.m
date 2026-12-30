@@ -16,7 +16,7 @@ static const NSUInteger BRMaxHeader = 1024 * 1024;
 static const NSUInteger BRMaxExpanded = 256 * 1024 * 1024;
 static const NSUInteger BRMaxFile = 32 * 1024 * 1024;
 static const NSUInteger BRMaxEntries = 8192;
-static NSString *const BRErrorDomain = @"BroderExtensionPackage";
+static NSString *const BRErrorDomain = @"OrigamiExtensionPackage";
 
 static BOOL BRFail(NSError **error, NSString *message) {
     if (error) *error = [NSError errorWithDomain:BRErrorDomain code:1 userInfo:@{NSLocalizedDescriptionKey:message}];
@@ -534,12 +534,12 @@ static NSDictionary *BRMetadata(int root, NSString *identifier, BOOL publisher, 
     NSSet *unsupported = [NSSet setWithArray:@[@"nativeMessaging",@"debugger",@"proxy",@"management",@"identity.email",@"desktopCapture",@"enterprise.deviceAttributes",@"enterprise.hardwarePlatform",@"enterprise.networkingAttributes",@"enterprise.platformKeys",@"vpnProvider",@"webRequestBlocking"]];
     NSSet *known = [NSSet setWithArray:@[@"activeTab",@"alarms",@"clipboardWrite",@"contextMenus",@"cookies",@"declarativeNetRequest",@"declarativeNetRequestFeedback",@"declarativeNetRequestWithHostAccess",@"downloads",@"identity",@"idle",@"menus",@"offscreen",@"sidePanel",@"notifications",@"scripting",@"storage",@"system.display",@"tabCapture",@"tabs",@"unlimitedStorage",@"webNavigation",@"webRequest"]];
     for (NSString *permission in [permissions arrayByAddingObjectsFromArray:optional]) {
-        if ([unsupported containsObject:permission]) [warnings addObject:[NSString stringWithFormat:@"The requested %@ API is not supported by Broder.", permission]];
+        if ([unsupported containsObject:permission]) [warnings addObject:[NSString stringWithFormat:@"The requested %@ API is not supported by Origami.", permission]];
         else if (![known containsObject:permission] && ![permission containsString:@"://"] && ![permission isEqual:@"<all_urls>"])
-            [warnings addObject:[NSString stringWithFormat:@"Compatibility of the requested %@ API has not been verified in Broder.", permission]];
+            [warnings addObject:[NSString stringWithFormat:@"Compatibility of the requested %@ API has not been verified in Origami.", permission]];
     }
     for (NSString *feature in @[@"devtools_page",@"side_panel",@"chrome_url_overrides",@"chrome_settings_overrides",@"externally_connectable",@"oauth2"])
-        if (manifest[feature]) [warnings addObject:[NSString stringWithFormat:@"The %@ manifest feature is not integrated with Broder.", feature]];
+        if (manifest[feature]) [warnings addObject:[NSString stringWithFormat:@"The %@ manifest feature is not integrated with Origami.", feature]];
     if (manifest[@"update_url"]) [warnings addObject:@"The package's update_url is not used. Automatic extension updates are not enabled."];
     if (manifest[@"minimum_chrome_version"]) [warnings addObject:@"Chrome version requirements do not establish WebKit API compatibility."];
     [warnings addObject:@"Chrome Web Store signatures verify package identity, not WebKit compatibility. Unsupported runtime APIs may prevent this extension from working."];
@@ -597,7 +597,7 @@ static NSDictionary *BRStage(NSData *data, NSString *identifier, NSURL *stagingR
     *prepared = directory;
     return metadata;
 }
-#if BRODER_EXTENSION_PACKAGE_TESTING
+#if ORIGAMI_EXTENSION_PACKAGE_TESTING
 NSDictionary *BRPrepareExtensionPackageFixture(NSData *data, NSString *expectedID, NSURL *stagingRoot, BOOL requirePublisher, NSURL **packageDirectory, NSError **error) {
     return BRStage(data, expectedID, stagingRoot, requirePublisher, [NSProgress progressWithTotalUnitCount:1], packageDirectory, error);
 }
@@ -608,7 +608,7 @@ static BOOL BRDownloadURL(NSURL *url) {
     return ([url.host isEqual:@"clients2.google.com"] && [url.path isEqual:@"/service/update2/crx"]) ||
         ([url.host isEqual:@"clients2.googleusercontent.com"] && [url.path hasPrefix:@"/crx/blobs/"]);
 }
-#if BRODER_EXTENSION_PACKAGE_TESTING
+#if ORIGAMI_EXTENSION_PACKAGE_TESTING
 BOOL BRPackageDownloadURLIsAllowedFixture(NSURL *url) { return BRDownloadURL(url); }
 #endif
 @interface BRPackageDownload : NSObject <NSURLSessionDataDelegate, NSURLSessionTaskDelegate>

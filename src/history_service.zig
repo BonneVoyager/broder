@@ -91,9 +91,9 @@ pub fn query(db: Database, params: o.Id, private: bool) !o.Id {
     const search = try stringBytes(get(params, "query"), max_query_bytes);
     const position = try decodeCursor(get(params, "cursor"), search);
     const rows = if (position) |p|
-        try db.query("SELECT id,url,title,visited_at FROM visits WHERE (visited_at,id)<(?,?) AND broder_matches(?,title,url) ORDER BY visited_at DESC,id DESC LIMIT 101", &.{ .{ .real = p.at }, .{ .integer = p.id }, .{ .text = search } })
+        try db.query("SELECT id,url,title,visited_at FROM visits WHERE (visited_at,id)<(?,?) AND origami_matches(?,title,url) ORDER BY visited_at DESC,id DESC LIMIT 101", &.{ .{ .real = p.at }, .{ .integer = p.id }, .{ .text = search } })
     else
-        try db.query("SELECT id,url,title,visited_at FROM visits WHERE broder_matches(?,title,url) ORDER BY visited_at DESC,id DESC LIMIT 101", &.{.{ .text = search }});
+        try db.query("SELECT id,url,title,visited_at FROM visits WHERE origami_matches(?,title,url) ORDER BY visited_at DESC,id DESC LIMIT 101", &.{.{ .text = search }});
     defer rows.deinit();
     const items = o.send(o.cls("NSMutableArray"), "array", o.Id, .{});
     var last: ?Position = null;
@@ -318,7 +318,7 @@ test "internal history resolves exact signed i64 visits and rejects privileged d
     const result = try query(db, request("", null), false);
     try std.testing.expectEqual(std.math.maxInt(i64), try itemID(result, 0));
     try std.testing.expectEqual(std.math.minInt(i64), try itemID(result, 1));
-    for ([_][]const u8{ "broder://settings/", "javascript:alert(1)", "data:text/html,test", "https://", "relative/path", "file:relative", "https://example.test/a b", "https://example.test/\x00evil", "https:\\evil.test" }, 1..) |url, id| {
+    for ([_][]const u8{ "origami://settings/", "javascript:alert(1)", "data:text/html,test", "https://", "relative/path", "file:relative", "https://example.test/a b", "https://example.test/\x00evil", "https:\\evil.test" }, 1..) |url, id| {
         try insertVisit(db, @intCast(id), url, "Invalid", 1);
         try std.testing.expectError(error.InvalidDestination, resolve(db, idString(@intCast(id))));
     }

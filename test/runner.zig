@@ -1,5 +1,5 @@
 //! Test runner supporting runtime `--filter=` and `--shard=k/N` selection
-//! without recompiling the test binary, plus optional `BRODER_TEST_TIMINGS`.
+//! without recompiling the test binary, plus optional `ORIGAMI_TEST_TIMINGS`.
 const builtin = @import("builtin");
 const std = @import("std");
 const Io = std.Io;
@@ -34,7 +34,7 @@ pub fn main(init: std.process.Init.Minimal) void {
     var filters_buf: [32][]const u8 = undefined;
     var filters_len: usize = 0;
     var opts: Options = .{
-        .timings_path = init.environ.getPosix("BRODER_TEST_TIMINGS"),
+        .timings_path = init.environ.getPosix("ORIGAMI_TEST_TIMINGS"),
     };
 
     for (args[1..]) |arg| {

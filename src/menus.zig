@@ -26,11 +26,11 @@ const forNative = app.forNative;
 const presentWindow = app.presentWindow;
 const perform = app.perform;
 
-extern "c" fn broder_extensions_tab_menu(Id, Id) Id;
-extern "c" fn broder_extensions_capture_menu(Id, Id, Id) void;
+extern "c" fn origami_extensions_tab_menu(Id, Id) Id;
+extern "c" fn origami_extensions_capture_menu(Id, Id, Id) void;
 extern "c" fn objc_setAssociatedObject(Id, *const anyopaque, Id, usize) void;
 var proposed_menu_owner_key: u8 = 0;
-extern "c" fn broder_context_menu_done(Id, Id) void;
+extern "c" fn origami_context_menu_done(Id, Id) void;
 pub fn menuItem(menu: Id, title: []const u8, action: ?[*:0]const u8, key: []const u8, modifiers: usize, tag: isize) Id {
     const item = send(send(o.cls("NSMenuItem"), "alloc", Id, .{}), "initWithTitle:action:keyEquivalent:", Id, .{ str(title), if (action) |name| o.sel(name) else @as(?o.Sel, null), str(key) });
     send(item, "setTarget:", void, .{app.delegate});
@@ -113,9 +113,9 @@ fn extensionTabMenu(_: Id, _: o.Sel, menu: Id) callconv(.c) void {
         const cell = tab.cell orelse continue;
         if (send(ui.native.id(cell.button), "menu", Id, .{}) != menu) continue;
         // A recording silences private tabs too, and any tab can stop it.
-        broder_extensions_capture_menu(app.extension_manager, tab.id, menu);
+        origami_extensions_capture_menu(app.extension_manager, tab.id, menu);
         if (app.extension_manager == null or w.mode != .regular or !extensionVisible(tab)) return;
-        const extensions = broder_extensions_tab_menu(app.extension_manager, tab.id) orelse return;
+        const extensions = origami_extensions_tab_menu(app.extension_manager, tab.id) orelse return;
         defer o.release(extensions);
         if (send(extensions, "numberOfItems", usize, .{}) == 0) return;
         send(item, "setAction:", void, .{@as(?o.Sel, null)});
@@ -211,7 +211,7 @@ pub fn contextMenu(_: Id, _: o.Sel, web: Id, proposed: Id, element: Id, _: Id, c
         // its proposed items (including extension submenus) on links as well.
         if (send(proposed, "numberOfItems", usize, .{}) > 0) {
             // Some native menu targets are weak; keep their original menu alive
-            // while copied items are displayed in Broder's link menu.
+            // while copied items are displayed in Origami's link menu.
             objc_setAssociatedObject(menu, &proposed_menu_owner_key, proposed, 1);
             send(menu, "addItem:", void, .{send(o.cls("NSMenuItem"), "separatorItem", Id, .{})});
             const items = send(send(proposed, "itemArray", Id, .{}), "copy", Id, .{});
@@ -224,7 +224,7 @@ pub fn contextMenu(_: Id, _: o.Sel, web: Id, proposed: Id, element: Id, _: Id, c
                 o.release(item_copy);
             }
         }
-        broder_context_menu_done(completion, menu);
+        origami_context_menu_done(completion, menu);
         return;
     }
     const menu = if (proposed) |value_| o.retain(value_) else o.new("NSMenu");
@@ -253,7 +253,7 @@ pub fn contextMenu(_: Id, _: o.Sel, web: Id, proposed: Id, element: Id, _: Id, c
     send(forward, "setEnabled:", void, .{send(web, "canGoForward", bool, .{})});
     send(menu, "insertItem:atIndex:", void, .{ forward, @as(usize, 1) });
     addMediaURLItem(menu, hit);
-    broder_context_menu_done(completion, menu);
+    origami_context_menu_done(completion, menu);
 }
 
 pub fn copyMediaURL(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
@@ -353,7 +353,7 @@ pub fn installMenu() void {
     const main = o.new("NSMenu");
     defer o.release(main);
     const groups = .{
-        .{ "Broder", .{ .{ "Settings…", ",", command, Action.settings }, .{ "Extensions…", "", @as(usize, 0), Action.extensions }, .{ "Quit Broder", "q", command, Action.quit } } },
+        .{ "Origami", .{ .{ "Settings…", ",", command, Action.settings }, .{ "Extensions…", "", @as(usize, 0), Action.extensions }, .{ "Quit Origami", "q", command, Action.quit } } },
         .{ "File", .{ .{ "New Tab", "t", command, Action.new_tab }, .{ "New Window", "n", command, Action.new_window }, .{ "New Private Window", "n", command | shift, Action.new_private_window }, .{ "Close Tab", "w", command, Action.close_tab }, .{ "Close Window", "w", command | shift, Action.close_window }, .{ "Close Other Tabs", "w", command | option, Action.close_others }, .{ "Reopen Last Closed", "t", command | shift, Action.reopen }, .{ "Reopen Closed Tab", "", @as(usize, 0), Action.reopen_tab }, .{ "Reopen Closed Window", "", @as(usize, 0), Action.reopen_window }, .{ "Open File…", "o", command, Action.open_file }, .{ "Save Page As…", "s", command, Action.save_page }, .{ "Print…", "p", command, Action.print_page } } },
         .{ "View", .{ .{ "Command Palette", "k", command, Action.palette }, .{ "Open Location…", "l", command, Action.address }, .{ "Reload", "r", command, Action.reload }, .{ "Reload from Origin", "r", command | option, Action.reload_origin }, .{ "Stop Loading", ".", command, Action.stop }, .{ "Actual Size", "0", command, Action.zoom_reset }, .{ "Zoom In", "+", command, Action.zoom_in }, .{ "Zoom Out", "-", command, Action.zoom_out } } },
         .{ "History", .{ .{ "Back", "[", command, Action.back }, .{ "Forward", "]", command, Action.forward }, .{ "History", "y", command, Action.history }, .{ "Downloads", "l", command | option, Action.downloads } } },
@@ -374,12 +374,12 @@ pub fn installMenu() void {
         }
         o.release(menu);
     }
-    const app_menu = send(send(main, "itemWithTitle:", Id, .{str("Broder")}), "submenu", Id, .{});
-    inline for (.{ .{ "Hide Broder", "hide:", "h", command }, .{ "Hide Others", "hideOtherApplications:", "h", command | option }, .{ "Show All", "unhideAllApplications:", "", @as(usize, 0) } }) |entry| {
+    const app_menu = send(send(main, "itemWithTitle:", Id, .{str("Origami")}), "submenu", Id, .{});
+    inline for (.{ .{ "Hide Origami", "hide:", "h", command }, .{ "Hide Others", "hideOtherApplications:", "h", command | option }, .{ "Show All", "unhideAllApplications:", "", @as(usize, 0) } }) |entry| {
         const item = menuItem(app_menu, entry[0], entry[1], entry[2], entry[3], 0);
         send(item, "setTarget:", void, .{app.application});
     }
-    const quit_item = o.retain(send(app_menu, "itemWithTitle:", Id, .{str("Quit Broder")}));
+    const quit_item = o.retain(send(app_menu, "itemWithTitle:", Id, .{str("Quit Origami")}));
     send(app_menu, "removeItem:", void, .{quit_item});
     send(app_menu, "addItem:", void, .{send(o.cls("NSMenuItem"), "separatorItem", Id, .{})});
     send(app_menu, "addItem:", void, .{quit_item});

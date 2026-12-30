@@ -16,7 +16,7 @@ pub var test_creations: usize = 0;
 pub var test_destructions: usize = 0;
 pub var test_calls: usize = 0;
 pub fn register(connection: *anyopaque) !void {
-    if (sqlite3_create_function_v2(connection, "broder_matches", 3, 1 | 0x800, null, match, null, null, null) != 0) return error.SQLite;
+    if (sqlite3_create_function_v2(connection, "origami_matches", 3, 1 | 0x800, null, match, null, null, null) != 0) return error.SQLite;
 }
 fn bytes(value: ?*Value) []const u8 {
     const data = sqlite3_value_text(value) orelse return "";

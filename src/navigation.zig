@@ -17,8 +17,8 @@ const Id = o.Id;
 const send = o.send;
 const str = o.string;
 const alloc = std.heap.c_allocator;
-const broder_web_zoom_discard = app.broder_web_zoom_discard;
-const broder_evaluate = app.broder_evaluate;
+const origami_web_zoom_discard = app.origami_web_zoom_discard;
+const origami_evaluate = app.origami_evaluate;
 const command = app.command;
 const shift = app.shift;
 const option = app.option;
@@ -37,9 +37,9 @@ const openApp = app.openApp;
 const reconcileActivity = app.reconcileActivity;
 const closeWindow = app.closeWindow;
 
-extern "c" fn broder_extensions_allows_subframe(Id, Id, Id) bool;
-extern "c" fn broder_extensions_claims_navigation(Id, Id, Id) bool;
-extern "c" fn broder_policy(Id, isize) void;
+extern "c" fn origami_extensions_allows_subframe(Id, Id, Id) bool;
+extern "c" fn origami_extensions_claims_navigation(Id, Id, Id) bool;
+extern "c" fn origami_policy(Id, isize) void;
 pub fn didStart(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
     passkeys.cancel(web);
     if (forWeb(web)) |found| {
@@ -51,7 +51,7 @@ pub fn didStart(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
         if (send(web, "alphaValue", f64, .{}) == 0) found.tab.awaitPaint();
         found.tab.clearBlockedPopup();
         found.window.updateTabMetadata(found.tab);
-        broder_web_zoom_discard(web);
+        origami_web_zoom_discard(web);
         if (found.window.file_panel) |panel| if (panel.tab == found.tab) found.window.cancelFilePanel();
         if (found.window.dialog) |d| if (d.tab == found.tab) {
             found.window.finishDialog(false);
@@ -110,7 +110,7 @@ pub fn responsePolicy(_: Id, _: o.Sel, web: Id, response: Id, handler: Id) callc
     if (resource == null) {
         // Only a response can ask to be downloaded. Without one, a download
         // would fetch the page itself into a file.
-        broder_policy(handler, 0);
+        origami_policy(handler, 0);
         if (main) recoverLostResponse(web, response);
         return;
     }
@@ -118,7 +118,7 @@ pub fn responsePolicy(_: Id, _: o.Sel, web: Id, response: Id, handler: Id) callc
     const url = send(resource, "URL", Id, .{});
     if (!can_show and send(url, "isFileURL", bool, .{})) {
         // A dropped local document must not turn into a second downloaded copy.
-        broder_policy(handler, 0);
+        origami_policy(handler, 0);
         if (main) {
             _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(
                 "<!doctype html><meta name=viewport content='width=device-width'><title>Cannot preview this file</title>" ++
@@ -132,12 +132,12 @@ pub fn responsePolicy(_: Id, _: o.Sel, web: Id, response: Id, handler: Id) callc
     const disposition = if (send(resource, "respondsToSelector:", bool, .{o.sel("valueForHTTPHeaderField:")})) o.text(send(resource, "valueForHTTPHeaderField:", Id, .{str("Content-Disposition")})) else "";
     var parts = std.mem.splitScalar(u8, disposition, ';');
     const attachment = std.ascii.eqlIgnoreCase(std.mem.trim(u8, parts.first(), " \t"), "attachment");
-    broder_policy(handler, if (can_show and !attachment) 1 else 2);
+    origami_policy(handler, if (can_show and !attachment) 1 else 2);
 }
 fn commitVisit(w: *Window, tab: *Tab) !void {
     const url = send(tab.web, "URL", Id, .{});
     const title = send(tab.web, "title", Id, .{});
-    // An agent chat commits under a provisional address, which stops working when Broder quits.
+    // An agent chat commits under a provisional address, which stops working when Origami quits.
     const visit = if (agent.owns(url)) null else try model.recordVisit(w.store.db, url, o.text(title), model.now(), &.{}, tab.id, tab.navigation_source);
     tab.visit = visit;
     if (visit != null) notifyInternal(.history, w.store.db);
@@ -160,7 +160,7 @@ pub fn didFailNavigation(_: Id, _: o.Sel, web: Id, navigation: Id, failure: Id) 
     if (found.tab.recovery != null and navigation != found.tab.recovery) return;
     if (found.tab.kind == .web and web_host.showFailure(web, failure)) return;
     found.tab.awaiting_response = false;
-    if (send(web, "_committedURL", Id, .{}) != null) broder_page_presented(web, navigation);
+    if (send(web, "_committedURL", Id, .{}) != null) origami_page_presented(web, navigation);
     found.tab.navigation_pending = false;
     found.tab.navigation_source = null;
     updateMetadata(found.window, found.tab) catch |e| report(e);
@@ -179,13 +179,13 @@ pub fn sameDocument(_: Id, _: o.Sel, web: Id, _: Id, kind: isize) callconv(.c) v
     };
     commitVisit(found.window, tab) catch |e| report(e);
 }
-extern "c" fn broder_present_page(Id, Id) void;
+extern "c" fn origami_present_page(Id, Id) void;
 
 pub fn renderingProgress(_: Id, _: o.Sel, web: Id, _: usize) callconv(.c) void {
     const found = forWeb(web) orelse return;
-    if (!found.tab.awaiting_response) broder_present_page(web, found.tab.navigation);
+    if (!found.tab.awaiting_response) origami_present_page(web, found.tab.navigation);
 }
-export fn broder_page_presented(web: Id, navigation: Id) void {
+export fn origami_page_presented(web: Id, navigation: Id) void {
     const found = forWeb(web) orelse return;
     if (found.tab.navigation != navigation or found.tab.awaiting_response) return;
     send(web, "setAlphaValue:", void, .{@as(f64, 1)});
@@ -198,7 +198,7 @@ pub fn didFinish(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
     if (navigation != tab.navigation) return;
     // Empty documents can finish without a visually nonempty layout.
     tab.awaiting_response = false;
-    broder_present_page(web, navigation);
+    origami_present_page(web, navigation);
     if (!tab.navigation_recorded) commitVisit(w, tab) catch |e| report(e);
     updateMetadata(w, tab) catch |e| report(e);
     requestFavicon(tab);
@@ -211,7 +211,7 @@ pub fn requestFavicon(tab: *Tab) void {
     tab.icon_candidates = null;
     const context = alloc.create(IconLookup) catch return;
     context.* = .{ .tab_id = o.retain(tab.id), .generation = tab.icon_generation };
-    broder_evaluate(tab.web, str("Array.from(document.querySelectorAll('link[rel~=\"icon\"],link[rel=\"apple-touch-icon\"]')).slice(0,4).map(link=>link.href)"), context, iconAddresses);
+    origami_evaluate(tab.web, str("Array.from(document.querySelectorAll('link[rel~=\"icon\"],link[rel=\"apple-touch-icon\"]')).slice(0,4).map(link=>link.href)"), context, iconAddresses);
 }
 fn iconAddresses(raw: ?*anyopaque, result: Id, _: Id) callconv(.c) void {
     const context: *IconLookup = @ptrCast(@alignCast(raw.?));
@@ -357,7 +357,7 @@ fn userInitiated(action: Id) bool {
 fn openExternalNavigation(w: *Window, tab: *Tab, action: Id, url: Id) void {
     const scheme_name = send(send(url, "scheme", Id, .{}), "lowercaseString", Id, .{});
     const scheme = o.text(scheme_name);
-    if (tab.kind != .web or scheme.len == 0 or std.mem.eql(u8, scheme, "broder") or extensionScheme(scheme)) return;
+    if (tab.kind != .web or scheme.len == 0 or std.mem.eql(u8, scheme, "origami") or extensionScheme(scheme)) return;
     const frame = send(action, "targetFrame", Id, .{});
     const gesture = userInitiated(action);
     // Download buttons often launch handlers such as magnet: through a hidden
@@ -394,34 +394,34 @@ fn openExternalNavigation(w: *Window, tab: *Tab, action: Id, url: Id) void {
 pub fn appLinkPicked(w: *Window, _: ui.Picker) void {
     w.updateAppLink();
 }
-/// Extensions installed before Broder adopted Chromium's scheme keep WebKit's.
+/// Extensions installed before Origami adopted Chromium's scheme keep WebKit's.
 fn extensionScheme(scheme: []const u8) bool {
     return std.ascii.eqlIgnoreCase(scheme, "webkit-extension") or std.ascii.eqlIgnoreCase(scheme, "chrome-extension");
 }
 pub fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
-        broder_policy(handler, 0);
+        origami_policy(handler, 0);
         return;
     };
     const url = send(send(action, "request", Id, .{}), "URL", Id, .{});
     const scheme = o.text(send(url, "scheme", Id, .{}));
-    if (std.ascii.eqlIgnoreCase(scheme, "broder")) {
-        broder_policy(handler, 0);
+    if (std.ascii.eqlIgnoreCase(scheme, "origami")) {
+        origami_policy(handler, 0);
         return;
     }
     if (extensionScheme(scheme)) {
         const frame = send(action, "targetFrame", Id, .{});
         const allowed = found.window.mode == .regular and app.extension_manager != null and frame != null and
-            !send(frame, "isMainFrame", bool, .{}) and broder_extensions_allows_subframe(app.extension_manager, web, url);
-        broder_policy(handler, if (allowed) 3 else 0);
+            !send(frame, "isMainFrame", bool, .{}) and origami_extensions_allows_subframe(app.extension_manager, web, url);
+        origami_policy(handler, if (allowed) 3 else 0);
         return;
     }
     // A sign-in window an extension opened ends at a redirect address that
     // names no real site. The extension gets the address; nothing loads it.
     if (found.window.mode == .regular and app.extension_manager != null) {
         const frame = send(action, "targetFrame", Id, .{});
-        if (frame != null and send(frame, "isMainFrame", bool, .{}) and broder_extensions_claims_navigation(app.extension_manager, web, url)) {
-            broder_policy(handler, 0);
+        if (frame != null and send(frame, "isMainFrame", bool, .{}) and origami_extensions_claims_navigation(app.extension_manager, web, url)) {
+            origami_policy(handler, 0);
             return;
         }
     }
@@ -430,7 +430,7 @@ pub fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(
         // alike. Cancel WebKit's load before handing off the original URL.
         _ = o.retain(url);
         defer o.release(url);
-        broder_policy(handler, 0);
+        origami_policy(handler, 0);
         openExternalNavigation(found.window, found.tab, action, url);
         return;
     }
@@ -447,10 +447,10 @@ pub fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(
             };
             found.window.sync() catch |e| report(e);
         }
-        broder_policy(handler, 0);
+        origami_policy(handler, 0);
         return;
     }
-    broder_policy(handler, if (send(action, "shouldPerformDownload", bool, .{})) 2 else 3);
+    origami_policy(handler, if (send(action, "shouldPerformDownload", bool, .{})) 2 else 3);
 }
 pub fn createWeb(_: Id, _: o.Sel, web: Id, configuration: Id, action: Id, features: Id) callconv(.c) Id {
     const requested = send(send(action, "request", Id, .{}), "URL", Id, .{});

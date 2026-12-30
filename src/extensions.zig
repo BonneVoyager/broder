@@ -2,13 +2,13 @@
 //! fixture. Production controllers/installations are deliberately not created.
 const std = @import("std");
 const o = @import("objc.zig");
-extern "c" fn broder_extensions_smoke(directory: o.Id) o.Id;
+extern "c" fn origami_extensions_smoke(directory: o.Id) o.Id;
 
 /// Returns an owned NSDictionary with individual observations, failedChecks,
 /// corePassed and passed (the latter includes exploratory compatibility probes).
 /// Call only on the main thread with an original fixture directory NSURL.
 pub fn smoke(directory: o.Id) o.Id {
-    return broder_extensions_smoke(directory);
+    return origami_extensions_smoke(directory);
 }
 
 test "extensions original MV3 fixture core runtime and isolation" {

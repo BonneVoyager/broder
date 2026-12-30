@@ -23,6 +23,6 @@ INSERT INTO commands(id, title, shortcut, symbol) VALUES
   ('print', 'Print Page', '⌘P', 'printer'),
   ('fullscreen', 'Toggle Full Screen', '⌃⌘F', 'arrow.up.left.and.arrow.down.right'),
   ('minimize', 'Minimize Window', '⌘M', 'minus'),
-  ('quit', 'Quit Broder', '⌘Q', 'power')
+  ('quit', 'Quit Origami', '⌘Q', 'power')
 ON CONFLICT(id) DO UPDATE SET title=excluded.title, shortcut=excluded.shortcut, symbol=excluded.symbol;
 

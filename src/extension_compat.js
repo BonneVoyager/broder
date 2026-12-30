@@ -1,4 +1,4 @@
-// Chromium extension APIs that the system WebKit does not provide. Broder runs
+// Chromium extension APIs that the system WebKit does not provide. Origami runs
 // this before an extension's own code, in its service worker and in its pages.
 // It only adds what is missing, so a WebKit that gains one of these APIs wins.
 (() => {
@@ -19,7 +19,7 @@
     hasListener: listener => listeners.has(listener),
     hasListeners: () => listeners.size > 0,
   });
-  // An event Broder has no source for: it accepts listeners and never fires.
+  // An event Origami has no source for: it accepts listeners and never fires.
   const silentEvent = () => event(new Set());
 
   define(runtime, "OnInstalledReason", () => ({ CHROME_UPDATE: "chrome_update", INSTALL: "install", SHARED_MODULE_UPDATE: "shared_module_update", UPDATE: "update" }));
@@ -28,16 +28,16 @@
   define(runtime, "PlatformArch", () => ({ ARM: "arm", ARM64: "arm64", MIPS: "mips", MIPS64: "mips64", X86_32: "x86-32", X86_64: "x86-64" }));
   define(runtime, "RequestUpdateCheckStatus", () => ({ NO_UPDATE: "no_update", THROTTLED: "throttled", UPDATE_AVAILABLE: "update_available" }));
   define(runtime, "ContextType", () => ({ BACKGROUND: "BACKGROUND", DEVELOPER_TOOLS: "DEVELOPER_TOOLS", OFFSCREEN_DOCUMENT: "OFFSCREEN_DOCUMENT", POPUP: "POPUP", SIDE_PANEL: "SIDE_PANEL", TAB: "TAB" }));
-  // Broder does not update extensions by itself, so neither event has a cause.
+  // Origami does not update extensions by itself, so neither event has a cause.
   define(runtime, "onUpdateAvailable", silentEvent);
   define(runtime, "onRestartRequired", silentEvent);
 
-  // Everything below asks Broder itself, over the native-message channel it
+  // Everything below asks Origami itself, over the native-message channel it
   // reserves for this script. Other host names are answered as "not found".
   const send = typeof runtime.sendNativeMessage === "function" ? runtime.sendNativeMessage.bind(runtime) : null;
   if (!send) return;
-  const host = "org.libred.broder.extensions";
-  // The same channel, kept open. Broder answers it only to carry a captured tab.
+  const host = "org.libred.origami.extensions";
+  // The same channel, kept open. Origami answers it only to carry a captured tab.
   const connect = typeof runtime.connectNative === "function" ? runtime.connectNative.bind(runtime) : null;
   const requested = new Set(runtime.getManifest().permissions ?? []);
   // Chrome reports a failure to a callback through runtime.lastError, which only
@@ -73,7 +73,7 @@
       closeDocument: callback => ask("offscreen.closeDocument", {}, callback, nothing),
       hasDocument: callback => ask("offscreen.document", {}, callback, reply => typeof reply.url === "string"),
     }));
-    // Broder only keeps track of the offscreen document, so that is the one
+    // Origami only keeps track of the offscreen document, so that is the one
     // kind of context this can report; popups and tabs are never listed.
     define(runtime, "getContexts", () => (filter, callback) => {
       const fields = { contextTypes: "contextType", contextIds: "contextId", documentIds: "documentId", documentOrigins: "documentOrigin", documentUrls: "documentUrl", frameIds: "frameId", tabIds: "tabId", windowIds: "windowId" };
@@ -94,10 +94,10 @@
   }
 
   if (requested.has("tabCapture")) {
-    // WebKit numbers tabs itself and cannot tell Broder which of its tabs a
-    // number means. Asking WebKit for a tab's zoom makes it call Broder's object
-    // for that tab, so a zoom request between two messages shows Broder the tab.
-    // Another zoom request can land in between; Broder then names no tab.
+    // WebKit numbers tabs itself and cannot tell Origami which of its tabs a
+    // number means. Asking WebKit for a tab's zoom makes it call Origami's object
+    // for that tab, so a zoom request between two messages shows Origami the tab.
+    // Another zoom request can land in between; Origami then names no tab.
     const locate = async tabId => {
       if (typeof tabId !== "number") return undefined;
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -114,7 +114,7 @@
       getMediaStreamId: (...values) => {
         const callback = typeof values.at(-1) === "function" ? values.pop() : undefined;
         const options = values[0] ?? {};
-        // Broder words every refusal, so one that is found here is only passed on.
+        // Origami words every refusal, so one that is found here is only passed on.
         const found = (async () => {
           const target = options.targetTabId ?? (await api.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id;
           const parameters = { tab: await locate(target), number: target };
@@ -125,7 +125,7 @@
         return callback ? undefined : answered;
       },
       getCapturedTabs: callback => ask("tabCapture.getCapturedTabs", {}, callback, reply => reply.tabs),
-      // Broder reaches only the page that holds a captured stream, so this
+      // Origami reaches only the page that holds a captured stream, so this
       // fires in that page and in none of the extension's other contexts.
       onStatusChanged: event(watchers),
     };
@@ -133,9 +133,9 @@
     const devices = globalThis.navigator?.mediaDevices;
     if (connect && api.tabCapture === tabCapture && typeof devices?.getUserMedia === "function") {
       const limit = value => (typeof value === "number" || (typeof value === "string" && value.trim() !== "") ? Number(value) : undefined);
-      // Broder pictures the tab and sends each picture as a JPEG. This page
+      // Origami pictures the tab and sends each picture as a JPEG. This page
       // draws it on a canvas, whose stream is the video track, and then says
-      // so. Broder sends the next picture only after that, so a busy page gets
+      // so. Origami sends the next picture only after that, so a busy page gets
       // fewer frames and never a backlog of them. Sound comes as samples, which
       // this page plays into the audio track.
       const open = (streamId, limits, audible) => new Promise((resolve, reject) => {
@@ -314,7 +314,7 @@
     define(api, "idle", () => ({
       IdleState: { ACTIVE: "active", IDLE: "idle", LOCKED: "locked" },
       queryState: (seconds, callback) => ask("idle.queryState", { seconds: Number(seconds) || 0 }, callback, reply => reply.state),
-      // Broder answers when asked and does not watch for the change.
+      // Origami answers when asked and does not watch for the change.
       setDetectionInterval: nothing,
       onStateChanged: silentEvent(),
     }));
@@ -343,7 +343,7 @@
       clear: (identifier, callback) => ask("notifications.clear", { identifier: String(identifier) }, callback, reply => reply.cleared === true),
       getAll: callback => ask("notifications.getAll", {}, callback, reply => Object.fromEntries(reply.identifiers.map(identifier => [identifier, true]))),
       getPermissionLevel: callback => ask("notifications.getPermissionLevel", {}, callback, reply => reply.level),
-      // Broder shows the notification and does not report what the user does with it.
+      // Origami shows the notification and does not report what the user does with it.
       onClicked: silentEvent(),
       onButtonClicked: silentEvent(),
       onClosed: silentEvent(),

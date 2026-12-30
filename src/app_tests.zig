@@ -70,12 +70,12 @@ const openLinkTab = menus.openLinkTab;
 const validateMenuItem = menus.validateMenuItem;
 const installMenu = menus.installMenu;
 const tabForDrag = app.tabForDrag;
-const broder_tab_drag_accept = app.broder_tab_drag_accept;
-const broder_tab_drag_hover = app.broder_tab_drag_hover;
-const broder_tab_drag_exit = app.broder_tab_drag_exit;
-const broder_tab_drag_drop = app.broder_tab_drag_drop;
-const broder_tab_drag_begin = app.broder_tab_drag_begin;
-const broder_tab_drag_source_end = app.broder_tab_drag_source_end;
+const origami_tab_drag_accept = app.origami_tab_drag_accept;
+const origami_tab_drag_hover = app.origami_tab_drag_hover;
+const origami_tab_drag_exit = app.origami_tab_drag_exit;
+const origami_tab_drag_drop = app.origami_tab_drag_drop;
+const origami_tab_drag_begin = app.origami_tab_drag_begin;
+const origami_tab_drag_source_end = app.origami_tab_drag_source_end;
 const actionCallback = app.actionCallback;
 const openBlockedPopupClicked = app.openBlockedPopupClicked;
 const openBlockedPopup = app.openBlockedPopup;
@@ -102,19 +102,19 @@ const stopActivity = app.stopActivity;
 const closeWindow = app.closeWindow;
 const deliverURLs = app.deliverURLs;
 const register = app.register;
-const broder_extensions_create = app.broder_extensions_create;
-const broder_extensions_controller = app.broder_extensions_controller;
-const broder_web_zoom_cancel = app.broder_web_zoom_cancel;
-const broder_web_zoom_is_pinching = app.broder_web_zoom_is_pinching;
+const origami_extensions_create = app.origami_extensions_create;
+const origami_extensions_controller = app.origami_extensions_controller;
+const origami_web_zoom_cancel = app.origami_web_zoom_cancel;
+const origami_web_zoom_is_pinching = app.origami_web_zoom_is_pinching;
 const getenv = app.getenv;
 const NSRectFromString = app.NSRectFromString;
-const broder_evaluate = app.broder_evaluate;
+const origami_evaluate = app.origami_evaluate;
 
 fn prepareTestApplication() !void {
-    if (o.objc_getClass("BroderDelegate") == null) register();
+    if (o.objc_getClass("OrigamiDelegate") == null) register();
     app.application = send(o.cls("NSApplication"), "sharedApplication", Id, .{});
-    broder_test_prepare(o.cls("BroderWindow"), hiddenTests());
-    app.delegate = o.new("BroderDelegate");
+    origami_test_prepare(o.cls("OrigamiWindow"), hiddenTests());
+    app.delegate = o.new("OrigamiDelegate");
     app.website_data = o.retain(send(o.cls("WKWebsiteDataStore"), "nonPersistentDataStore", Id, .{}));
     installMenu();
     app.database = try sql.Database.open(":memory:");
@@ -160,7 +160,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try prepareTestApplication();
     defer finishTestApplication();
     const w = try makeWindow(null, null);
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
     try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
     try std.testing.expect(w.input != null);
     try std.testing.expect(send(w.native, "isOpaque", bool, .{}));
@@ -191,7 +191,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try std.testing.expect(send(w.input, "currentEditor", Id, .{}) == editor);
     try std.testing.expectEqualStrings("Search Web", w.palette_ui.?.primaryTitle());
     ui.native.textField(w.input).selectAll();
-    try std.testing.expect(broder_test_key(w.native, "x", 0, 7));
+    try std.testing.expect(origami_test_key(w.native, "x", 0, 7));
     try std.testing.expectEqualStrings("x", ui.native.textField(w.input).text());
     // Text editing must notify the real delegate and filter without calling search here.
     // Searching follows matching commands and precedes tabs and history.
@@ -221,9 +221,9 @@ test "AppKit window palette and live WebKit tab identity" {
     try std.testing.expectEqualStrings("Go to Io.Writer.Allocating", o.text(w.results.items[1].title));
     try std.testing.expectEqualStrings("https://Io.Writer.Allocating", o.text(w.results.items[1].address));
     const icon_bytes = @embedFile("fixtures/favicon.png");
-    broder_test_icons_start(send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ icon_bytes.ptr, icon_bytes.len }));
-    defer broder_test_icons_stop();
-    app.icon_cache.fetch = broder_test_icon_fetch;
+    origami_test_icons_start(send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ icon_bytes.ptr, icon_bytes.len }));
+    defer origami_test_icons_stop();
+    app.icon_cache.fetch = origami_test_icon_fetch;
     defer {
         app.icon_cache.fetch = (favicons.Cache{}).fetch;
     }
@@ -241,12 +241,12 @@ test "AppKit window palette and live WebKit tab identity" {
     w.palette_ui.?.triggerPrimary();
     try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
     const moved = w.selected().?;
-    _ = send(moved.web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Zig integration fixture</title><link rel=icon href=/missing.png><h1 id='fixture'>Native WebKit</h1>"), a.url("https://broder.test/fixture") });
+    _ = send(moved.web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Zig integration fixture</title><link rel=icon href=/missing.png><h1 id='fixture'>Native WebKit</h1>"), a.url("https://origami.test/fixture") });
     const deadline = model.now() + 8;
     while (!eqText(send(moved.web, "title", Id, .{}), "Zig integration fixture") and model.now() < deadline) pump();
     try std.testing.expectEqualStrings("Zig integration fixture", o.text(send(moved.web, "title", Id, .{})));
     var evaluation = Evaluation{};
-    broder_evaluate(moved.web, str("document.getElementById('fixture').textContent"), &evaluation, evaluated);
+    origami_evaluate(moved.web, str("document.getElementById('fixture').textContent"), &evaluation, evaluated);
     while (!evaluation.done and model.now() < deadline) pump();
     defer o.release(evaluation.result);
     try std.testing.expect(evaluation.done and !evaluation.failed);
@@ -254,14 +254,14 @@ test "AppKit window palette and live WebKit tab identity" {
     const icon_deadline = model.now() + 8;
     while (moved.favicon == null and model.now() < icon_deadline) pump();
     try std.testing.expect(moved.favicon != null);
-    try std.testing.expectEqual(@as(c_int, 2), broder_test_icon_requests()); // missing declared icon + root fallback
+    try std.testing.expectEqual(@as(c_int, 2), origami_test_icon_requests()); // missing declared icon + root fallback
     const tab_button = moved.cell.?.button;
     const other_button = w.tabs.items[0].cell.?.button;
     const image = moved.favicon;
     requestFavicon(moved);
     const cache_deadline = model.now() + 2;
     while (moved.icon_candidates == null and model.now() < cache_deadline) pump();
-    try std.testing.expectEqual(@as(c_int, 2), broder_test_icon_requests());
+    try std.testing.expectEqual(@as(c_int, 2), origami_test_icon_requests());
     try std.testing.expect(moved.favicon == image);
     try std.testing.expectEqual(tab_button, moved.cell.?.button);
     try std.testing.expectEqual(other_button, w.tabs.items[0].cell.?.button);
@@ -312,9 +312,9 @@ test "AppKit window palette and live WebKit tab identity" {
     // The favicon belongs to the tab body; a click at the trailing edge closes.
     const closing_frame = closing_cell.root.frame();
     send(ui.native.id(closing_cell.root), "mouseEntered:", void, .{@as(Id, null)});
-    try std.testing.expect(!broder_test_click(ui.native.id(closing_cell.root), 18, 15, ui.native.id(closing_cell.close), 0));
-    try std.testing.expect(!broder_test_click(ui.native.id(closing_cell.root), closing_frame.size.width - 14, 15, ui.native.id(closing_cell.button), 0));
-    try std.testing.expect(broder_test_click(ui.native.id(closing_cell.root), closing_frame.size.width - 14, 15, ui.native.id(closing_cell.close), 0));
+    try std.testing.expect(!origami_test_click(ui.native.id(closing_cell.root), 18, 15, ui.native.id(closing_cell.close), 0));
+    try std.testing.expect(!origami_test_click(ui.native.id(closing_cell.root), closing_frame.size.width - 14, 15, ui.native.id(closing_cell.button), 0));
+    try std.testing.expect(origami_test_click(ui.native.id(closing_cell.root), closing_frame.size.width - 14, 15, ui.native.id(closing_cell.close), 0));
     try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
     // A middle click closes the tab it was pressed and released on, selected or not.
     _ = try w.store.add(.web, null, false);
@@ -356,7 +356,7 @@ test "AppKit window palette and live WebKit tab identity" {
         const is_tab = eqText(result.action, "tab");
         try std.testing.expectEqualStrings(if (is_tab) "Switch to Tab" else if (result.address == null) "Run Command" else "Open", w.palette_ui.?.primaryTitle());
         try std.testing.expectEqual(result.address != null, w.palette_ui.?.hasAddress());
-        try std.testing.expect(broder_test_key(w.native, "\u{f701}", 0, 125));
+        try std.testing.expect(origami_test_key(w.native, "\u{f701}", 0, 125));
         try std.testing.expectEqual(modal_host_view, w.palette_ui.?.view());
         try std.testing.expectEqual(modal_node_count, w.palette_ui.?.host.runtime.next_id);
     }
@@ -370,7 +370,7 @@ test "AppKit window palette and live WebKit tab identity" {
     w.layout();
     send(w.native, "displayIfNeeded", void, .{});
     // Save the actual native view tree, not an HTML approximation.
-    if (getenv("BRODER_SNAPSHOT")) |path| {
+    if (getenv("ORIGAMI_SNAPSHOT")) |path| {
         try snapshot(w, std.mem.span(path));
         // Capture both URL and command actions, including their shortcut keycaps.
         for ([_]bool{ true, false }) |web_tab| {
@@ -406,15 +406,15 @@ test "AppKit window palette and live WebKit tab identity" {
     o.release(initial_settings);
     try testWaitScript(settings_web, "document.getElementById('settings')?.hidden === false");
     o.release(try testJavaScript(settings_web, "window.savedControl=document.getElementById('adblock-enabled');scrollTo(0,300);true"));
-    const data = send(str("[{\"trigger\":{\"url-filter\":\"broder-fixture-ad\"},\"action\":{\"type\":\"block\"}}]"), "dataUsingEncoding:", Id, .{@as(usize, 4)});
+    const data = send(str("[{\"trigger\":{\"url-filter\":\"origami-fixture-ad\"},\"action\":{\"type\":\"block\"}}]"), "dataUsingEncoding:", Id, .{@as(usize, 4)});
     try app.blocker.?.install(data);
     const filter_deadline = model.now() + 8;
     while (app.blocker.?.updating and model.now() < filter_deadline) pump();
     try std.testing.expect(!app.blocker.?.updating and app.blocker.?.failure == null);
     const Cleanup = struct {
-        extern "c" fn broder_remove_rules(Id) void;
+        extern "c" fn origami_remove_rules(Id) void;
     };
-    defer Cleanup.broder_remove_rules(app.database.?.setting("adblock.identifier") catch null);
+    defer Cleanup.origami_remove_rules(app.database.?.setting("adblock.identifier") catch null);
     try std.testing.expectEqualStrings("1", o.text(try app.database.?.setting("adblock.rule_count")));
     try testWaitScript(settings_web, "document.getElementById('adblock-summary').textContent.startsWith('1 rules · Updated ')");
     o.release(try testJavaScript(settings_web, "document.getElementById('adblock-enabled').click();true"));
@@ -450,7 +450,7 @@ test "AppKit window palette and live WebKit tab identity" {
     try std.testing.expect(testPrefersNear60FPS(w.selected().?.web));
     try testNewWindowPalette(w);
     try testWebMenus(w);
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 fn runIsolated(comptime body: fn () anyerror!void) !void {
@@ -459,7 +459,7 @@ fn runIsolated(comptime body: fn () anyerror!void) !void {
     try prepareTestApplication();
     defer finishTestApplication();
     try body();
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "native start-page tabs embed palette without creating a web view" {
@@ -566,11 +566,11 @@ fn expectPageCorners(w: *Window, expected: f64) !void {
     try std.testing.expectEqual(expected, send(layer, "cornerRadius", f64, .{}));
     if (w.window_glass) |glass| try std.testing.expectEqual(w.window_radius, send(glass, "cornerRadius", f64, .{}));
     if (w.frame_shadow) |shadow| {
-        const casting = try sublayerNamed(send(shadow, "layer", Id, .{}), "BroderShadow");
+        const casting = try sublayerNamed(send(shadow, "layer", Id, .{}), "OrigamiShadow");
         try std.testing.expectEqual(@max(0, expected - 2), send(casting, "cornerRadius", f64, .{}));
     }
     if (app.look.frame_border == .gradient) {
-        const rim = try sublayerNamed(layer, "BroderRim");
+        const rim = try sublayerNamed(layer, "OrigamiRim");
         try std.testing.expect(send(rim, "zPosition", f64, .{}) > 0);
         try std.testing.expectEqual(@max(0, expected - 0.5), send(send(rim, "mask", Id, .{}), "cornerRadius", f64, .{}));
     }
@@ -689,7 +689,7 @@ fn testPrefersNear60FPS(web: Id) bool {
 
 // Inspect the native caret without scrolling it from the test: only key events
 // may move the viewport. A correct selectedRange alone misses this regression.
-extern "c" fn broder_test_caret_rect(Id) o.Rect;
+extern "c" fn origami_test_caret_rect(Id) o.Rect;
 fn expectPaletteCaret(w: *Window, location: usize) !f64 {
     send(w.native, "layoutIfNeeded", void, .{});
     const editor = send(w.input, "currentEditor", Id, .{});
@@ -699,12 +699,12 @@ fn expectPaletteCaret(w: *Window, location: usize) !f64 {
     const visible = native_ui.bounds(w.input);
     // AppKit's borderless field editor extends a few points past the cell.
     const tolerance: f64 = 3;
-    var caret = broder_test_caret_rect(w.input);
+    var caret = origami_test_caret_rect(w.input);
     const deadline = model.now() + 2;
     while ((caret.size.height <= 0 or caret.origin.x < visible.origin.x - tolerance or caret.origin.x > visible.origin.x + visible.size.width + tolerance) and model.now() < deadline) {
         pump();
         send(w.native, "displayIfNeeded", void, .{});
-        caret = broder_test_caret_rect(w.input);
+        caret = origami_test_caret_rect(w.input);
     }
     try std.testing.expect(caret.size.height > 0);
     try std.testing.expect(caret.origin.x >= visible.origin.x - tolerance);
@@ -734,46 +734,46 @@ fn testLongPaletteAddress(w: *Window) !void {
     for ([_]f64{ 1180, 680 }) |width| {
         send(w.native, "setContentSize:", void, .{o.Size{ .width = width, .height = 800 }});
         w.layout();
-        try std.testing.expect(broder_test_key(w.native, "l", command, 37));
+        try std.testing.expect(origami_test_key(w.native, "l", command, 37));
         try std.testing.expect(w.input != null and !w.palette_embedded);
         try std.testing.expectEqualStrings(address, ui.native.textField(w.input).text());
         const input = w.input;
         const editor = send(input, "currentEditor", Id, .{});
         try std.testing.expectEqual(o.Range{ .location = 0, .length = address.len }, send(editor, "selectedRange", o.Range, .{}));
         // Cmd+Right collapses the initial select-all to the URL's end.
-        try std.testing.expect(broder_test_key(w.native, "\u{f703}", command, 124));
+        try std.testing.expect(origami_test_key(w.native, "\u{f703}", command, 124));
         const end_scroll = try expectPaletteCaret(w, address.len);
         try std.testing.expect(end_scroll > 0);
-        try std.testing.expect(broder_test_key(w.native, "Z", 0, 6));
+        try std.testing.expect(origami_test_key(w.native, "Z", 0, 6));
         _ = try expectPaletteCaret(w, address.len + 1);
         try std.testing.expectEqualStrings(address ++ "Z", ui.native.textField(w.input).text());
-        try std.testing.expect(broder_test_key(w.native, "\u{7f}", 0, 51));
+        try std.testing.expect(origami_test_key(w.native, "\u{7f}", 0, 51));
         _ = try expectPaletteCaret(w, address.len);
         try std.testing.expectEqualStrings(address, ui.native.textField(w.input).text());
         // Walk across several viewport widths in both directions. Checking each
         // step catches a stale viewport even when endpoint shortcuts work.
         var location: usize = address.len;
         while (location > 0) {
-            try std.testing.expect(broder_test_key(w.native, "\u{f702}", 0, 123));
+            try std.testing.expect(origami_test_key(w.native, "\u{f702}", 0, 123));
             location -= 1;
             _ = try expectPaletteCaret(w, location);
         }
         const start_scroll = try expectPaletteCaret(w, 0);
         try std.testing.expect(start_scroll < end_scroll);
         while (location < address.len) {
-            try std.testing.expect(broder_test_key(w.native, "\u{f703}", 0, 124));
+            try std.testing.expect(origami_test_key(w.native, "\u{f703}", 0, 124));
             location += 1;
             _ = try expectPaletteCaret(w, location);
         }
-        try std.testing.expect(broder_test_key(w.native, "\u{f702}", command, 123));
+        try std.testing.expect(origami_test_key(w.native, "\u{f702}", command, 123));
         _ = try expectPaletteCaret(w, 0);
-        try std.testing.expect(broder_test_key(w.native, "Q", 0, 12));
+        try std.testing.expect(origami_test_key(w.native, "Q", 0, 12));
         _ = try expectPaletteCaret(w, 1);
         try std.testing.expectEqualStrings("Q" ++ address, ui.native.textField(w.input).text());
         try std.testing.expect(w.input == input and send(input, "currentEditor", Id, .{}) == editor);
         w.dismissPalette();
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "bang shortcuts require typing and scope the palette search" {
@@ -836,10 +836,10 @@ test "bang shortcuts require typing and scope the palette search" {
     try w.presentPalette(false);
     try std.testing.expectEqualStrings("Search Google", w.palette_ui.?.primaryTitle());
 
-    try std.testing.expect(broder_test_key(w.native, "\x1b", 0, 53));
+    try std.testing.expect(origami_test_key(w.native, "\x1b", 0, 53));
     try testTypeText(w, "!w ");
     try std.testing.expectEqualStrings("Search Wikipedia", w.palette_ui.?.primaryTitle());
-    try std.testing.expect(broder_test_key(w.native, "\x7f", 0, 51));
+    try std.testing.expect(origami_test_key(w.native, "\x7f", 0, 51));
     try testTypeText(w, "example.com");
     try std.testing.expectEqualStrings("Open", w.palette_ui.?.primaryTitle());
     // A one-off shortcut and the saved engine send the same encoded query.
@@ -868,7 +868,7 @@ test "bang shortcuts require typing and scope the palette search" {
 fn testTypeText(w: *Window, text: []const u8) !void {
     for (text) |letter| {
         const character = [_:0]u8{letter};
-        try std.testing.expect(broder_test_key(w.native, &character, 0, 0));
+        try std.testing.expect(origami_test_key(w.native, &character, 0, 0));
     }
 }
 
@@ -908,11 +908,11 @@ fn testNativeNewTabs() !void {
         try std.testing.expect(w.selected() == empty and w.palette_embedded);
         try std.testing.expectEqualStrings("draft", ui.native.textField(w.input).text());
         const input = w.input;
-        try std.testing.expect(broder_test_key(w.native, "\x1b", 0, 53));
+        try std.testing.expect(origami_test_key(w.native, "\x1b", 0, 53));
         try std.testing.expect(w.input == input and w.palette_embedded and w.web() == null);
         try std.testing.expectEqualStrings("", ui.native.textField(w.input).text());
         try std.testing.expectEqual(@as(usize, 3), w.tabs.items.len);
-        if (getenv("BRODER_SNAPSHOT")) |path| {
+        if (getenv("ORIGAMI_SNAPSHOT")) |path| {
             var filename: [2048]u8 = undefined;
             try snapshot(w, try std.fmt.bufPrint(&filename, "{s}.{s}-new-tab.png", .{ std.mem.span(path), @tagName(mode) }));
         }
@@ -925,7 +925,7 @@ fn testNativeNewTabs() !void {
             embedded_frames[i] = send(w.root, "convertRect:fromView:", o.Rect, .{ native_ui.bounds(w.surface), w.surface });
         }
         try testTypeText(w, "about:blank");
-        try std.testing.expect(broder_test_key(w.native, "\r", 0, 36));
+        try std.testing.expect(origami_test_key(w.native, "\r", 0, 36));
         try std.testing.expect(w.selected() == empty);
         try std.testing.expectEqual(button, empty.cell.?.button);
         try std.testing.expectEqual(@as(usize, 3), w.tabs.items.len);
@@ -944,7 +944,7 @@ fn testNativeNewTabs() !void {
             const frame = send(w.root, "convertRect:fromView:", o.Rect, .{ native_ui.bounds(w.surface), w.surface });
             try std.testing.expectEqual(embedded_frames[i], frame);
         }
-        try std.testing.expect(broder_test_key(w.native, "\x1b", 0, 53));
+        try std.testing.expect(origami_test_key(w.native, "\x1b", 0, 53));
         try std.testing.expect(w.input == null and empty.web == web);
         try perform(w, .new_tab);
         try testTypeText(w, "move this draft");
@@ -980,7 +980,7 @@ fn testNewWindowPalette(parent: *Window) !void {
                 _ = try makeWindow(null, null);
             } else {
                 // Cmd+N follows the actual window/menu action, without desktop input.
-                try std.testing.expect(broder_test_key(parent.native, "n", command, 45));
+                try std.testing.expect(origami_test_key(parent.native, "n", command, 45));
             }
             try std.testing.expectEqual(window_count + 1, app.windows.items.len);
             const created = app.windows.items[app.windows.items.len - 1];
@@ -997,13 +997,13 @@ fn testNewWindowPalette(parent: *Window) !void {
             // neither search() nor activateResult() is called directly by this test.
             for (address) |letter| {
                 const character = [_:0]u8{letter};
-                try std.testing.expect(broder_test_key(created.native, &character, 0, 0));
+                try std.testing.expect(origami_test_key(created.native, &character, 0, 0));
             }
             try std.testing.expectEqualStrings(address, ui.native.textField(created.input).text());
             try std.testing.expect(eqText(created.results.items[0].action, "navigate"));
             try std.testing.expectEqualStrings("Open", created.palette_ui.?.primaryTitle());
             if (use_return) {
-                try std.testing.expect(broder_test_key(created.native, "\r", 0, 36));
+                try std.testing.expect(origami_test_key(created.native, "\r", 0, 36));
             } else {
                 created.palette_ui.?.triggerPrimary();
             }
@@ -1020,7 +1020,7 @@ fn testNewWindowPalette(parent: *Window) !void {
             try std.testing.expectEqualStrings(address, a.absolute(send(web, "URL", Id, .{})));
             try std.testing.expectEqual(parent_count, parent.tabs.items.len);
             try std.testing.expect(parent.selected() == parent_tab);
-            try std.testing.expect(broder_test_desktop_isolated());
+            try std.testing.expect(origami_test_desktop_isolated());
         }
     }
 }
@@ -1051,13 +1051,13 @@ fn expectFittingTabs(w: *Window) !void {
 }
 
 fn tabSnapshot(w: *Window, appearance: []const u8, name: []const u8) !void {
-    const directory = getenv("BRODER_TAB_SNAPSHOTS") orelse return;
+    const directory = getenv("ORIGAMI_TAB_SNAPSHOTS") orelse return;
     var filename: [4096]u8 = undefined;
     const path = try std.fmt.bufPrint(&filename, "{s}/{s}-{s}.png", .{ std.mem.span(directory), appearance, name });
     try snapshotRegion(w.root, o.rect(0, 0, native_ui.bounds(w.root).size.width, 112), path);
 }
 
-extern "c" fn broder_test_tab_snapshot(Id, [*:0]const u8) bool;
+extern "c" fn origami_test_tab_snapshot(Id, [*:0]const u8) bool;
 
 fn tabGolden(w: *Window, appearance: []const u8, name: []const u8) !void {
     try tabGoldenView(w.root, appearance, name);
@@ -1066,10 +1066,10 @@ fn tabGolden(w: *Window, appearance: []const u8, name: []const u8) !void {
 fn tabGoldenView(view: Id, appearance: []const u8, name: []const u8) !void {
     var filename: [256]u8 = undefined;
     const path = try std.fmt.bufPrint(&filename, "{s}-{s}.png\x00", .{ appearance, name });
-    try std.testing.expect(broder_test_tab_snapshot(view, @ptrCast(path.ptr)));
+    try std.testing.expect(origami_test_tab_snapshot(view, @ptrCast(path.ptr)));
 }
 
-extern "c" fn broder_test_tab_snapshot_rect(Id, o.Rect, [*:0]const u8) bool;
+extern "c" fn origami_test_tab_snapshot_rect(Id, o.Rect, [*:0]const u8) bool;
 
 /// Where the vertical tabs sidebar's first rows sit in a window.
 const sidebar_rows = o.rect(0, 0, 300, 260);
@@ -1094,7 +1094,7 @@ fn sidebarGolden(w: *Window, name: []const u8, hovered: Id) !void {
         if (hovered != null) send(hovered, "mouseEntered:", void, .{@as(Id, null)});
         var filename: [256]u8 = undefined;
         const path = try std.fmt.bufPrint(&filename, "{s}-{s}.png\x00", .{ appearance_name, name });
-        try std.testing.expect(broder_test_tab_snapshot_rect(w.root, sidebar_rows, @ptrCast(path.ptr)));
+        try std.testing.expect(origami_test_tab_snapshot_rect(w.root, sidebar_rows, @ptrCast(path.ptr)));
     }
 }
 
@@ -1105,8 +1105,8 @@ fn recolorTabs(w: *Window) void {
     };
 }
 
-extern "c" fn broder_test_layer_point_alpha(Id, f64, f64) f64;
-extern "c" fn broder_test_favicon_pixels(Id, Id, f64) bool;
+extern "c" fn origami_test_layer_point_alpha(Id, f64, f64) f64;
+extern "c" fn origami_test_favicon_pixels(Id, Id, f64) bool;
 
 fn expectFaviconCenter(contents: page_contents.Contents) !void {
     const position = send(contents.icon, "position", o.Point, .{});
@@ -1119,15 +1119,15 @@ fn expectFaviconCenter(contents: page_contents.Contents) !void {
     const circle = send(contents.loading_ring, "frame", o.Rect, .{});
     try std.testing.expectEqual(center, o.Point{ .x = circle.origin.x + circle.size.width / 2, .y = circle.origin.y + circle.size.height / 2 });
     try std.testing.expectEqual(contents.icon_clip, send(contents.icon, "mask", Id, .{}));
-    try std.testing.expectEqual(@as(f64, 1), broder_test_layer_point_alpha(contents.icon_clip, 8, 8));
+    try std.testing.expectEqual(@as(f64, 1), origami_test_layer_point_alpha(contents.icon_clip, 8, 8));
     if (contents.loading) {
         // 12-point square corners are trimmed by the circle, not resized.
-        try std.testing.expect(broder_test_layer_point_alpha(contents.icon_clip, 0, 0) < 0.1);
-    } else try std.testing.expectEqual(@as(f64, 1), broder_test_layer_point_alpha(contents.icon_clip, 0, 0));
+        try std.testing.expect(origami_test_layer_point_alpha(contents.icon_clip, 0, 0) < 0.1);
+    } else try std.testing.expectEqual(@as(f64, 1), origami_test_layer_point_alpha(contents.icon_clip, 0, 0));
 }
 
 fn expectCenteredFaviconGrowth(cell: tab_cell.Cell) !void {
-    const animation = send(cell.contents.icon, "animationForKey:", Id, .{str("broder.favicon-pop")});
+    const animation = send(cell.contents.icon, "animationForKey:", Id, .{str("origami.favicon-pop")});
     try std.testing.expect(animation != null);
     try std.testing.expectEqualStrings("transform.scale", o.text(send(animation, "keyPath", Id, .{})));
     const values = send(animation, "values", Id, .{});
@@ -1139,14 +1139,14 @@ fn expectCenteredFaviconGrowth(cell: tab_cell.Cell) !void {
 }
 
 fn expectFaviconPixelGrowth(cell: tab_cell.Cell) !void {
-    const animation = send(cell.contents.icon, "animationForKey:", Id, .{str("broder.favicon-pop")});
+    const animation = send(cell.contents.icon, "animationForKey:", Id, .{str("origami.favicon-pop")});
     const values = send(animation, "values", Id, .{});
     var from: f64 = tab_cell.loading_scale;
     for (0..send(values, "count", usize, .{})) |i| {
         const to = send(send(values, "objectAtIndex:", Id, .{i}), "doubleValue", f64, .{});
         // Render keyframes and intermediate scales, including the overshoot.
-        try std.testing.expect(broder_test_favicon_pixels(ui.native.id(cell.contents.glyph), cell.contents.icon, (from + to) / 2));
-        try std.testing.expect(broder_test_favicon_pixels(ui.native.id(cell.contents.glyph), cell.contents.icon, to));
+        try std.testing.expect(origami_test_favicon_pixels(ui.native.id(cell.contents.glyph), cell.contents.icon, (from + to) / 2));
+        try std.testing.expect(origami_test_favicon_pixels(ui.native.id(cell.contents.glyph), cell.contents.icon, to));
         from = to;
     }
 }
@@ -1157,9 +1157,9 @@ test "tabs show the new-tab backdrop only until their first page paints in light
     try prepareTestApplication();
     defer finishTestApplication();
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
 
     const w = try makeWindow(null, null);
     var buffer: [160]u8 = undefined;
@@ -1185,7 +1185,7 @@ test "tabs show the new-tab backdrop only until their first page paints in light
                 // A new tab shows its backdrop until the first page paints.
                 if (w.window_glass) |glass| try std.testing.expectEqual(native_ui.bounds(w.root), v(glass).frame());
                 try std.testing.expectEqual(@as(f64, 0), send(tab.web, "alphaValue", f64, .{}));
-                try std.testing.expectEqual(@as(f64, 0), broder_test_layer_point_alpha(layer, 100, 100));
+                try std.testing.expectEqual(@as(f64, 0), origami_test_layer_point_alpha(layer, 100, 100));
             } else {
                 // Later pages replace the shown one without uncovering the backdrop.
                 try std.testing.expectEqual(@as(f64, 1), send(tab.web, "alphaValue", f64, .{}));
@@ -1225,9 +1225,9 @@ test "tabs show the new-tab backdrop only until their first page paints in light
 
 fn testTabLoading() !void {
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     const w = try makeWindowWithInitial(null, null, true);
     defer closeWindow(w);
     w.dismissPalette();
@@ -1246,7 +1246,7 @@ fn testTabLoading() !void {
     try std.testing.expectEqualStrings("Loading", o.text(send(ui.native.id(button), "accessibilityValue", Id, .{})));
     try std.testing.expectEqual(tab_cell.icon_size, native_ui.bounds(cell.contents.icon).size.width);
     try expectFaviconCenter(cell.contents);
-    if (tab_motion.enabled()) try std.testing.expect(send(cell.contents.loading_ring, "animationForKey:", Id, .{str("broder.loading-spin")}) != null);
+    if (tab_motion.enabled()) try std.testing.expect(send(cell.contents.loading_ring, "animationForKey:", Id, .{str("origami.loading-spin")}) != null);
     _ = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{release});
     try waitForPath(tab.web, "/tab-loading");
     const settled = model.now() + 3;
@@ -1319,7 +1319,7 @@ fn testTabLoading() !void {
             cell.setLoading(loading);
             try std.testing.expectEqual(image, send(cell.contents.picture, "contents", Id, .{}));
             try expectFaviconCenter(cell.contents);
-            try std.testing.expect(broder_test_favicon_pixels(ui.native.id(cell.contents.glyph), cell.contents.icon, if (loading) tab_cell.loading_scale else 1));
+            try std.testing.expect(origami_test_favicon_pixels(ui.native.id(cell.contents.glyph), cell.contents.icon, if (loading) tab_cell.loading_scale else 1));
             if (!loading and tab_motion.enabled()) {
                 try expectCenteredFaviconGrowth(cell.*);
                 try expectFaviconPixelGrowth(cell.*);
@@ -1330,12 +1330,12 @@ fn testTabLoading() !void {
         cell.update(0, "Loading a page", false, image, "globe");
         cell.setLoading(true);
         try expectFaviconCenter(cell.contents);
-        try std.testing.expect(broder_test_favicon_pixels(ui.native.id(cell.contents.glyph), cell.contents.icon, tab_cell.loading_scale));
+        try std.testing.expect(origami_test_favicon_pixels(ui.native.id(cell.contents.glyph), cell.contents.icon, tab_cell.loading_scale));
         try tabGoldenView(ui.native.id(cell.root), appearance_name, "favicon-loading-inactive");
         cell.setStyle(.filled);
         cell.update(0, "Loading a page", true, image, "globe");
         try expectFaviconCenter(cell.contents);
-        try std.testing.expect(broder_test_favicon_pixels(ui.native.id(cell.contents.glyph), cell.contents.icon, tab_cell.loading_scale));
+        try std.testing.expect(origami_test_favicon_pixels(ui.native.id(cell.contents.glyph), cell.contents.icon, tab_cell.loading_scale));
         try tabGoldenView(ui.native.id(cell.root), appearance_name, "favicon-loading-filled");
         cell.setLoading(false);
         cell.setStyle(.classic);
@@ -1396,7 +1396,7 @@ fn testFittingTabs() !void {
     for (0..w.tabs.items.len) |index| {
         const tab = w.tabs.items[index];
         const cell = tab.cell.?;
-        try std.testing.expect(broder_test_click(ui.native.id(cell.root), cell.root.frame().size.width - 2, 15, ui.native.id(cell.button), 0));
+        try std.testing.expect(origami_test_click(ui.native.id(cell.root), cell.root.frame().size.width - 2, 15, ui.native.id(cell.button), 0));
         try std.testing.expect(w.selected() == tab);
         w.dismissPalette();
         send(ui.native.id(cell.root), "mouseExited:", void, .{@as(Id, null)});
@@ -1430,7 +1430,7 @@ fn testFittingTabs() !void {
     try testClick(ui.native.id(w.new_tab_button.?));
     try std.testing.expect(w.input != null and w.palette_embedded);
     w.dismissPalette();
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 fn expectTrail(w: *Window, depths: []const ?usize) !void {
@@ -1457,7 +1457,7 @@ fn pointTrailGap(w: *Window, below: usize) !void {
     const under = w.tabs.items[below].cell.?.root.frame();
     const point = o.Point{ .x = 20, .y = (above.origin.y + above.size.height + under.origin.y) / 2 };
     try std.testing.expect(point.y > above.origin.y + above.size.height and point.y < under.origin.y);
-    app.broder_tab_strip_pointer(w.strip_doc, send(w.strip_doc, "convertPoint:fromView:", o.Point, .{ point, w.strip_tabs }), true);
+    app.origami_tab_strip_pointer(w.strip_doc, send(w.strip_doc, "convertPoint:fromView:", o.Point, .{ point, w.strip_tabs }), true);
 }
 fn expectFolds(w: *Window, folds: []const tab_cell.Fold) !void {
     for (w.tabs.items, folds) |tab, fold| {
@@ -1467,9 +1467,9 @@ fn expectFolds(w: *Window, folds: []const tab_cell.Fold) !void {
 }
 fn testSiblingFavicons() !void {
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     const w = try makeWindowWithInitial(null, null, true);
     defer closeWindow(w);
     try w.setTrails(true);
@@ -1501,11 +1501,11 @@ fn testSiblingFavicons() !void {
         const contents = tab.cell.?.contents;
         try std.testing.expectEqual(parent.favicon, contents.image);
         try std.testing.expect(!send(ui.native.id(contents.glyph), "isHidden", bool, .{}));
-        try std.testing.expect(broder_test_favicon_pixels(ui.native.id(contents.glyph), contents.icon, 1));
+        try std.testing.expect(origami_test_favicon_pixels(ui.native.id(contents.glyph), contents.icon, 1));
     }
     // Dropping the separate tab before the linked one makes them siblings.
-    broder_tab_drag_hover(w.strip_doc, separate, w.tabLayout().x(1));
-    try std.testing.expect(broder_tab_drag_drop(w.strip_doc, separate, null));
+    origami_tab_drag_hover(w.strip_doc, separate, w.tabLayout().x(1));
+    try std.testing.expect(origami_tab_drag_drop(w.strip_doc, separate, null));
     try expectTrail(w, &.{ 0, 1, 1 });
     const first = w.tabs.items[1].cell.?.contents;
     const second = w.tabs.items[2].cell.?.contents;
@@ -1578,7 +1578,7 @@ fn testTabTrails() !void {
     try pointTrailGap(w, 4);
     try expectFolds(w, &.{ .none, .none, .none, .none, .none });
     try pointTrailGap(w, 2);
-    app.broder_tab_strip_pointer(w.strip_doc, .{}, false);
+    app.origami_tab_strip_pointer(w.strip_doc, .{}, false);
     try expectFolds(w, &.{ .none, .none, .none, .none, .none });
     // Over the tab that opened a trail, the trails it is in show theirs.
     const child_root = ui.native.id(w.tabs.items[1].cell.?.root);
@@ -1629,31 +1629,31 @@ fn testTabTrails() !void {
     try expectTrail(w, &.{ 0, 1, 1, 1, 0 });
 
     // A tab dropped into a trail joins it; dropped below the last row it is at the top level.
-    broder_tab_drag_hover(w.strip_doc, other, w.tabLayout().x(1));
+    origami_tab_drag_hover(w.strip_doc, other, w.tabLayout().x(1));
     try std.testing.expectEqual(@as(usize, 1), w.tab_drop_slot);
-    try std.testing.expect(broder_tab_drag_drop(w.strip_doc, other, null));
+    try std.testing.expect(origami_tab_drag_drop(w.strip_doc, other, null));
     try std.testing.expect(eq(w.tabs.items[1].id, other));
     try std.testing.expect(eqText(try w.store.db.string("SELECT source_tab_id FROM tabs WHERE id=?", &.{value(other)}), o.text(root)));
     try expectTrail(w, &.{ 0, 1, 1, 1, 1 });
-    broder_tab_drag_hover(w.strip_doc, other, w.tabLayout().x(4) + tab_strip.row_height + 10);
-    try std.testing.expect(broder_tab_drag_drop(w.strip_doc, other, null));
+    origami_tab_drag_hover(w.strip_doc, other, w.tabLayout().x(4) + tab_strip.row_height + 10);
+    try std.testing.expect(origami_tab_drag_drop(w.strip_doc, other, null));
     try std.testing.expect(eq(w.tabs.items[4].id, other));
     try expectTrail(w, &.{ 0, 1, 1, 1, 0 });
 
     // A dragged tab carries its trail, folded into it while it moves.
-    broder_tab_drag_begin(w.strip_doc, root);
+    origami_tab_drag_begin(w.strip_doc, root);
     try expectTrail(w, &.{ 0, null, null, null, 0 });
-    broder_tab_drag_hover(w.strip_doc, root, w.tabLayout().x(1) + tab_strip.row_height + 10);
+    origami_tab_drag_hover(w.strip_doc, root, w.tabLayout().x(1) + tab_strip.row_height + 10);
     try std.testing.expectEqual(@as(usize, 2), w.tab_drop_slot);
-    try std.testing.expect(broder_tab_drag_drop(w.strip_doc, root, null));
-    broder_tab_drag_source_end(w.strip_doc);
+    try std.testing.expect(origami_tab_drag_drop(w.strip_doc, root, null));
+    origami_tab_drag_source_end(w.strip_doc);
     try std.testing.expect(eq(w.tabs.items[0].id, other) and eq(w.tabs.items[1].id, root));
     try expectTrail(w, &.{ 0, 0, 1, 1, 1 });
     try std.testing.expect(!w.tabs.items[1].collapsed);
     // A drag that ends without a drop unfolds the trail where it was.
-    broder_tab_drag_begin(w.strip_doc, root);
+    origami_tab_drag_begin(w.strip_doc, root);
     try expectTrail(w, &.{ 0, 0, null, null, null });
-    broder_tab_drag_source_end(w.strip_doc);
+    origami_tab_drag_source_end(w.strip_doc);
     try expectTrail(w, &.{ 0, 0, 1, 1, 1 });
     // Moved to another window, the trail goes along, and comes back the same way.
     try moveTab(w, 1);
@@ -1680,7 +1680,7 @@ fn testTabTrails() !void {
     try w.setTrails(false);
     try expectTrail(w, &.{ 0, 0, 0, 0, 0 });
     try std.testing.expect(w.vertical_tabs);
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 fn testTabOpening() !void {
     const w = try makeWindowWithInitial(null, null, false);
@@ -1702,26 +1702,26 @@ fn testTabOpening() !void {
     try expectFittingTabs(w);
     if (tab_motion.enabled()) {
         const layer = send(ui.native.id(added.cell.?.root), "layer", Id, .{});
-        const expansion = send(layer, "animationForKey:", Id, .{str("broder.tab-size")});
+        const expansion = send(layer, "animationForKey:", Id, .{str("origami.tab-size")});
         try std.testing.expect(expansion != null);
         try std.testing.expectEqual(tab_cell.opening_width, send(send(expansion, "fromValue", Id, .{}), "rectValue", o.Rect, .{}).size.width);
         try std.testing.expectEqual(@as(f64, 234), send(send(expansion, "toValue", Id, .{}), "rectValue", o.Rect, .{}).size.width);
         const icon_layer = send(ui.native.id(added.cell.?.contents.glyph), "layer", Id, .{});
-        const icon_appear = send(icon_layer, "animationForKey:", Id, .{str("broder.tab-appear")});
+        const icon_appear = send(icon_layer, "animationForKey:", Id, .{str("origami.tab-appear")});
         try std.testing.expect(icon_appear != null);
-        const reveal = send(added.cell.?.contents.title_mask, "animationForKey:", Id, .{str("broder.tab-title-reveal")});
+        const reveal = send(added.cell.?.contents.title_mask, "animationForKey:", Id, .{str("origami.tab-title-reveal")});
         try std.testing.expect(reveal != null);
         try std.testing.expectEqual(@as(f64, 0), send(send(reveal, "fromValue", Id, .{}), "doubleValue", f64, .{}));
         try std.testing.expect(send(reveal, "beginTime", f64, .{}) > 0);
         try std.testing.expectEqual(o.Point{}, send(added.cell.?.contents.title_mask, "anchorPoint", o.Point, .{}));
         const neighbor_layer = send(ui.native.id(neighbor.cell.?.root), "layer", Id, .{});
-        try std.testing.expect(send(neighbor_layer, "animationForKey:", Id, .{str("broder.tab-position")}) != null);
+        try std.testing.expect(send(neighbor_layer, "animationForKey:", Id, .{str("origami.tab-position")}) != null);
     }
     // Metadata updates must preserve the in-flight insertion and title animations.
     w.updateTabMetadata(added);
-    if (tab_motion.enabled()) try std.testing.expect(send(added.cell.?.contents.title_mask, "animationForKey:", Id, .{str("broder.tab-title-reveal")}) != null);
+    if (tab_motion.enabled()) try std.testing.expect(send(added.cell.?.contents.title_mask, "animationForKey:", Id, .{str("origami.tab-title-reveal")}) != null);
     try std.testing.expectEqual(@as(f64, 234), added.cell.?.root.frame().size.width);
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 fn testTabInsertion() !void {
@@ -1749,7 +1749,7 @@ fn testTabInsertion() !void {
         o.release(old_current);
         o.release(old_appearance);
     }
-    const caption_box = native_ui.view("BroderView", o.rect(0, 41, 1180, 71));
+    const caption_box = native_ui.view("OrigamiView", o.rect(0, 41, 1180, 71));
     native_ui.add(w.root, caption_box);
     o.release(caption_box);
     const caption = ui.label(v(caption_box), .{ .frame = o.rect(20, 10, 1100, 22), .font_size = 14, .weight = .medium });
@@ -1775,23 +1775,23 @@ fn testTabInsertion() !void {
             caption.setText(try std.fmt.bufPrint(&description, "Before opening links · selected tab {s}", .{case.name}));
             detail.setText("The sixth tab is the source; new links will be inserted immediately after its group.");
             try tabSnapshot(w, appearance_name, try std.fmt.bufPrint(&name, "insert-{s}-before", .{case.name}));
-            const first_menu = broder_test_context_menu(source.web, null, a.url("about:blank#first"), false);
+            const first_menu = origami_test_context_menu(source.web, null, a.url("about:blank#first"), false);
             defer o.release(first_menu);
             send(first_menu, "performActionForItemAtIndex:", void, .{@as(usize, 0)});
             try std.testing.expectEqual(@as(usize, 13), w.tabs.items.len);
             const first = w.tabs.items[6];
             if (tab_motion.enabled()) {
                 const root_layer = send(ui.native.id(first.cell.?.root), "layer", Id, .{});
-                const expansion = send(root_layer, "animationForKey:", Id, .{str("broder.tab-size")});
+                const expansion = send(root_layer, "animationForKey:", Id, .{str("origami.tab-size")});
                 try std.testing.expect(expansion != null);
                 const from = send(send(expansion, "fromValue", Id, .{}), "rectValue", o.Rect, .{});
                 try std.testing.expectApproxEqAbs(@min(tab_cell.opening_width, first.cell.?.root.frame().size.width), from.size.width, 0.00001);
-                try std.testing.expect(send(first.cell.?.contents.title_mask, "animationForKey:", Id, .{str("broder.tab-title-reveal")}) != null);
+                try std.testing.expect(send(first.cell.?.contents.title_mask, "animationForKey:", Id, .{str("origami.tab-title-reveal")}) != null);
             }
             try std.testing.expectEqualStrings("about:blank#first", o.text(first.url));
             try std.testing.expect(w.tabs.items[7] == next);
             try expectFittingTabs(w);
-            const second_menu = broder_test_context_menu(source.web, null, a.url("about:blank#second"), false);
+            const second_menu = origami_test_context_menu(source.web, null, a.url("about:blank#second"), false);
             defer o.release(second_menu);
             send(second_menu, "performActionForItemAtIndex:", void, .{@as(usize, 0)});
             try std.testing.expectEqual(@as(usize, 14), w.tabs.items.len);
@@ -1815,13 +1815,13 @@ fn testTabInsertion() !void {
     }
     // Command-click and popup delegates must use the originating WebKit tab,
     // even after a different tab becomes selected.
-    try std.testing.expect(broder_test_link_policy(source.web, a.url("about:blank#command"), command));
+    try std.testing.expect(origami_test_link_policy(source.web, a.url("about:blank#command"), command));
     const first = w.tabs.items[6];
     try std.testing.expectEqualStrings("about:blank#command", o.text(first.url));
     try std.testing.expect(w.selected() == source);
     try w.store.select(w.tabs.items[0].id);
     try w.sync();
-    try std.testing.expect(broder_test_link_policy(source.web, a.url("about:blank#foreground"), command | shift));
+    try std.testing.expect(origami_test_link_policy(source.web, a.url("about:blank#foreground"), command | shift));
     try std.testing.expectEqualStrings("about:blank#foreground", o.text(w.tabs.items[7].url));
     try std.testing.expect(w.selected() == w.tabs.items[7]);
     const configuration = o.new("WKWebViewConfiguration");
@@ -1860,12 +1860,12 @@ fn testTabInsertion() !void {
     try std.testing.expect(try testShortcut(w, "\t", control, 48));
     try std.testing.expect(try testShortcut(w, "{", command | shift, 33));
     try std.testing.expect(w.selected() == w.tabs.items[0]);
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
-extern "c" fn broder_test_link_policy(Id, Id, usize) bool;
-extern "c" fn broder_test_playback_probe(Id) Id;
-extern "c" fn broder_test_playback_ticks(Id) usize;
+extern "c" fn origami_test_link_policy(Id, Id, usize) bool;
+extern "c" fn origami_test_playback_probe(Id) Id;
+extern "c" fn origami_test_playback_ticks(Id) usize;
 
 /// Loads the test video in the selected tab and returns once it plays: its page
 /// says so, WebKit says that the tab makes sound, and the page's timer has run.
@@ -1874,7 +1874,7 @@ extern "c" fn broder_test_playback_ticks(Id) usize;
 fn testPlayingVideo(w: *Window, port: c_int) !Id {
     const tab = w.selected().?;
     w.ensureWebView(tab);
-    const probe = broder_test_playback_probe(tab.web);
+    const probe = origami_test_playback_probe(tab.web);
     errdefer o.release(probe);
     var buffer: [128]u8 = undefined;
     try load(w, tab, a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/playback", .{port})));
@@ -1887,7 +1887,7 @@ fn testPlayingVideo(w: *Window, port: c_int) !Id {
         const result = try testJavaScript(tab.web, "!video.paused && video.currentTime > 0.1 && video.videoWidth > 0");
         const playing = send(result, "boolValue", bool, .{});
         o.release(result);
-        if (playing and send(tab.web, "_isPlayingAudio", bool, .{}) and broder_test_playback_ticks(probe) > 1) return probe;
+        if (playing and send(tab.web, "_isPlayingAudio", bool, .{}) and origami_test_playback_ticks(probe) > 1) return probe;
         if (model.now() > asked + 2) {
             asked = model.now();
             o.release(try testJavaScript(tab.web, "if (video.paused) video.play().catch(e => window.playbackError=String(e)); true"));
@@ -1896,7 +1896,7 @@ fn testPlayingVideo(w: *Window, port: c_int) !Id {
     }
     const state = testJavaScript(tab.web, "JSON.stringify({paused:video.paused,time:video.currentTime,width:video.videoWidth,ready:video.readyState,network:video.networkState,error:video.error && video.error.message,refused:window.playbackError})") catch null;
     defer o.release(state);
-    std.debug.print("The test video did not start: {s}; tab makes sound={}, timer ran {d} times\n", .{ o.text(state), send(tab.web, "_isPlayingAudio", bool, .{}), broder_test_playback_ticks(probe) });
+    std.debug.print("The test video did not start: {s}; tab makes sound={}, timer ran {d} times\n", .{ o.text(state), send(tab.web, "_isPlayingAudio", bool, .{}), origami_test_playback_ticks(probe) });
     return error.VideoDidNotStart;
 }
 
@@ -1915,9 +1915,9 @@ test "direct video URLs play inline and support context downloads" {
     try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
     defer _ = send(files, "removeItemAtURL:error:", bool, .{ directory, @as(Id, null) });
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     for ([_]Window.Mode{ .regular, .private }) |mode| {
         const w = try makeWindowMode(null, null, true, mode, null);
         defer closeWindow(w);
@@ -1935,7 +1935,7 @@ test "direct video URLs play inline and support context downloads" {
         try testWaitScript(tab.web, "document.querySelector('video').controls");
         // Exercise the same real WKDownload and delegate callback used by
         // WebKit's preserved Download Video context-menu action.
-        try std.testing.expect(broder_test_context_download(tab.web, url));
+        try std.testing.expect(origami_test_context_download(tab.web, url));
         const deadline = model.now() + 10;
         while (try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{}) == 0 and model.now() < deadline) pump();
         try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{}));
@@ -1954,9 +1954,9 @@ test "closing playing tabs and windows stops media and renderer activity" {
     try prepareTestApplication();
     defer finishTestApplication();
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     for ([_]Window.Mode{ .regular, .private }) |mode| {
         for (0..3) |route| {
             const w = try makeWindowMode(null, null, true, mode, null);
@@ -1986,24 +1986,24 @@ test "closing playing tabs and windows stops media and renderer activity" {
             // Allow already-delivered IPC to drain, then observe a full second.
             const drain = model.now() + 0.2;
             while (model.now() < drain) pump();
-            const ticks = broder_test_playback_ticks(probe);
+            const ticks = origami_test_playback_ticks(probe);
             const deadline = model.now() + 1;
             while (model.now() < deadline) pump();
-            try std.testing.expectEqual(ticks, broder_test_playback_ticks(probe));
+            try std.testing.expectEqual(ticks, origami_test_playback_ticks(probe));
             try std.testing.expect(send(web, "_isClosed", bool, .{}));
             try std.testing.expect(!send(web, "_isPlayingAudio", bool, .{}));
             var evaluation = Evaluation{};
-            broder_evaluate(web, str("'still running'"), &evaluation, evaluated);
+            origami_evaluate(web, str("'still running'"), &evaluation, evaluated);
             const evaluated_by = model.now() + 5;
             while (!evaluation.done and model.now() < evaluated_by) pump();
             defer o.release(evaluation.result);
             try std.testing.expect(evaluation.done and evaluation.failed);
         }
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
-extern "c" fn broder_gpu_connection_count(Id, ?*anyopaque, *const fn (?*anyopaque, isize) callconv(.c) void) void;
+extern "c" fn origami_gpu_connection_count(Id, ?*anyopaque, *const fn (?*anyopaque, isize) callconv(.c) void) void;
 const ConnectionCount = struct {
     done: bool = false,
     value: isize = -1,
@@ -2024,9 +2024,9 @@ test "recycling the GPU process keeps pages and playback running" {
     try prepareTestApplication();
     defer finishTestApplication();
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     const w = try makeWindowMode(null, null, true, .regular, null);
     defer closeWindow(w);
     const probe = try testPlayingVideo(w, port);
@@ -2045,7 +2045,7 @@ test "recycling the GPU process keeps pages and playback running" {
     const settled_by = model.now() + 10;
     while (model.now() < settled_by) {
         count = .{};
-        broder_gpu_connection_count(tab.web, &count, ConnectionCount.counted);
+        origami_gpu_connection_count(tab.web, &count, ConnectionCount.counted);
         const counted_by = model.now() + 5;
         while (!count.done and model.now() < counted_by) pump();
         try std.testing.expect(count.done);
@@ -2078,7 +2078,7 @@ test "recycling the GPU process keeps pages and playback running" {
     const playing = try testJavaScript(tab.web, "!video.paused && !video.error");
     defer o.release(playing);
     try std.testing.expect(send(playing, "boolValue", bool, .{}));
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "closing a tab recycles a leaking GPU process once playback stops" {
@@ -2087,9 +2087,9 @@ test "closing a tab recycles a leaking GPU process once playback stops" {
     try prepareTestApplication();
     defer finishTestApplication();
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     const saved = gpu_process.policy;
     defer gpu_process.policy = saved;
     defer gpu_process.enabled = false;
@@ -2130,10 +2130,10 @@ test "closing a tab recycles a leaking GPU process once playback stops" {
     const alive = try testJavaScript(survivor.web, "'alive'");
     defer o.release(alive);
     try std.testing.expectEqualStrings("alive", o.text(alive));
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
-extern "c" fn broder_test_context_menu(Id, Id, Id, bool) Id;
+extern "c" fn origami_test_context_menu(Id, Id, Id, bool) Id;
 
 fn pageSilenced(tab: *Tab) bool {
     return send(tab.web, "_mediaMutedState", isize, .{}) & 1 != 0;
@@ -2159,13 +2159,13 @@ test "an extension's recording silences every other tab and marks them" {
     defer files.deinit();
     defer finishTestApplication();
     const Capture = struct {
-        extern "c" fn broder_test_extension_capture(Id, Id, bool) void;
+        extern "c" fn origami_test_extension_capture(Id, Id, bool) void;
     };
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
-    app.extension_manager = broder_extensions_create(files.directory, app.website_data, extensionsChanged, extensionNavigate);
+    defer origami_test_private_server_stop(server);
+    app.extension_manager = origami_extensions_create(files.directory, app.website_data, extensionsChanged, extensionNavigate);
     try std.testing.expect(app.extension_manager != null);
     const w = try makeWindow(null, a.url("about:blank#recorded"));
     defer closeWindow(w);
@@ -2191,7 +2191,7 @@ test "an extension's recording silences every other tab and marks them" {
     try std.testing.expect(!pageSilenced(recorded) and !pageSilenced(beside) and !pageSilenced(secret) and !gpu_process.recording);
 
     // Pictures alone: the tab says it is recorded, and every page still sounds.
-    Capture.broder_test_extension_capture(app.extension_manager, recorded.id, false);
+    Capture.origami_test_extension_capture(app.extension_manager, recorded.id, false);
     try std.testing.expectEqual(page_contents.Capture.recorded, recorded.cell.?.contents.capture);
     try std.testing.expectEqual(page_contents.Capture.none, beside.cell.?.contents.capture);
     try std.testing.expect(!pageSilenced(beside) and !pageSilenced(secret) and gpu_process.recording);
@@ -2203,7 +2203,7 @@ test "an extension's recording silences every other tab and marks them" {
     try std.testing.expectEqualStrings("Close Tab", tabMenuTitle(recorded, 0));
 
     // Sound too: only the recorded tab may sound, in every window.
-    Capture.broder_test_extension_capture(app.extension_manager, recorded.id, true);
+    Capture.origami_test_extension_capture(app.extension_manager, recorded.id, true);
     try std.testing.expect(!pageSilenced(recorded) and pageSilenced(beside) and pageSilenced(secret) and gpu_process.recording);
     const mark = &recorded.cell.?.contents;
     // The recorded tab shows its mark although it plays nothing.
@@ -2261,15 +2261,15 @@ test "an extension's recording silences every other tab and marks them" {
     try std.testing.expect(mark.capture == .none and hidden(mark.audio) and muted.capture == .none and !hidden(muted.audio) and hidden(muted.capture_button.?.view()));
     try std.testing.expectEqualStrings("Playing audio", o.text(send(ui.native.id(beside.cell.?.button), "accessibilityValue", Id, .{})));
     try std.testing.expectEqualStrings("Close Tab", tabMenuTitle(beside, 0));
-    Capture.broder_test_extension_capture(app.extension_manager, recorded.id, true);
+    Capture.origami_test_extension_capture(app.extension_manager, recorded.id, true);
     try std.testing.expect(pageSilenced(beside) and muted.capture == .silenced);
     try w.store.db.execute("UPDATE tab_focus SET last_active_at=0 WHERE tab_id=?", &.{value(recorded.id)});
     try w.attach();
     try std.testing.expect(send(recorded.web, "superview", Id, .{}) == w.content);
     try std.testing.expectEqualStrings("Stop Recorder Recording", tabMenuTitle(recorded, 0));
 
-    // What the runtime has Broder tell the user when macOS lets it record no sound.
-    try std.testing.expect(try performExtensionNavigation(8, w.native, recorded.id, str("macOS does not let Broder record sound, so Recorder cannot record this tab. Allow Broder under System Settings › Privacy & Security › Screen & System Audio Recording, then start the recording again.")) == null);
+    // What the runtime has Origami tell the user when macOS lets it record no sound.
+    try std.testing.expect(try performExtensionNavigation(8, w.native, recorded.id, str("macOS does not let Origami record sound, so Recorder cannot record this tab. Allow Origami under System Settings › Privacy & Security › Screen & System Audio Recording, then start the recording again.")) == null);
     try std.testing.expect(w.dialog != null and w.dialog.?.kind == .notice and send(w.dialog_ui.?.view(), "frame", o.Rect, .{}).size.height > 170 and w.dialog_ui.?.click("OK"));
     try std.testing.expect(w.dialog == null);
 
@@ -2278,7 +2278,7 @@ test "an extension's recording silences every other tab and marks them" {
     try std.testing.expect(!pageSilenced(beside) and !pageSilenced(secret) and muted.capture == .none and mark.capture == .none and !gpu_process.recording);
     try std.testing.expect(send(recorded.web, "superview", Id, .{}) == null);
     try std.testing.expectEqualStrings("Close Tab", tabMenuTitle(recorded, 0));
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 fn testAudioIndicator(tab: *Tab, playing: bool) !void {
@@ -2296,9 +2296,9 @@ test "tab audio indicator follows real playback in background and moved tabs" {
     try prepareTestApplication();
     defer finishTestApplication();
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     for ([_]Window.Mode{ .regular, .private }) |mode| {
         const w = try makeWindowMode(null, null, true, mode, null);
         defer closeWindow(w);
@@ -2335,7 +2335,7 @@ test "tab audio indicator follows real playback in background and moved tabs" {
             }
         }
         w.layoutTabs();
-        if (getenv("BRODER_SNAPSHOT")) |path| {
+        if (getenv("ORIGAMI_SNAPSHOT")) |path| {
             var buffer: [1024]u8 = undefined;
             try snapshotRegion(w.root, o.rect(0, 0, native_ui.bounds(w.root).size.width, 50), try std.fmt.bufPrint(&buffer, "{s}.{s}-audio.png", .{ std.mem.span(path), @tagName(mode) }));
         }
@@ -2385,13 +2385,13 @@ test "tab audio indicator follows real playback in background and moved tabs" {
         try std.testing.expectEqualStrings("about:blank#navigated", a.absolute(send(tab.web, "URL", Id, .{})));
         try testAudioIndicator(tab, false);
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
-extern "c" fn broder_test_context_media_menu(Id, Id, Id, Id, Id, isize, bool) Id;
-extern "c" fn broder_test_clipboard_install(bool) void;
-extern "c" fn broder_test_inspector_guard_ready() bool;
-extern "c" fn broder_test_inspector_presentation_attempted() bool;
+extern "c" fn origami_test_context_media_menu(Id, Id, Id, Id, Id, isize, bool) Id;
+extern "c" fn origami_test_clipboard_install(bool) void;
+extern "c" fn origami_test_inspector_guard_ready() bool;
+extern "c" fn origami_test_inspector_presentation_attempted() bool;
 
 fn testWaitScript(web: Id, expression: []const u8) !void {
     const deadline = model.now() + 10;
@@ -2408,10 +2408,10 @@ fn testWaitScript(web: Id, expression: []const u8) !void {
     return error.InternalPageTimeout;
 }
 fn testInternalRequest(web: Id, method: []const u8, params: []const u8) !Id {
-    try testWaitScript(web, "typeof window.__broderDocument === 'string' && typeof window.__broderChanged === 'function'");
+    try testWaitScript(web, "typeof window.__origamiDocument === 'string' && typeof window.__origamiChanged === 'function'");
     // Test inputs here are source-controlled JSON or decimal visit IDs.
     var buffer: [4096]u8 = undefined;
-    const script = try std.fmt.bufPrint(&buffer, "window.testReply=null;webkit.messageHandlers.broder.postMessage({{version:1,id:'native-test',document:window.__broderDocument,method:'{s}',params:{s}}}).then(r=>window.testReply=r,e=>window.testReply={{error:{{message:String(e)}}}});true", .{ method, params });
+    const script = try std.fmt.bufPrint(&buffer, "window.testReply=null;webkit.messageHandlers.origami.postMessage({{version:1,id:'native-test',document:window.__origamiDocument,method:'{s}',params:{s}}}).then(r=>window.testReply=r,e=>window.testReply={{error:{{message:String(e)}}}});true", .{ method, params });
     o.release(try testJavaScript(web, script));
     try testWaitScript(web, "window.testReply !== null");
     const reply = try testJavaScript(web, "window.testReply");
@@ -2442,7 +2442,7 @@ test "page controls relinquish focus for tab switches and the command palette" {
         "<select id=select><option>Original</option><option>Other</option></select>" ++
         "<input id=input list=choices value=Original><datalist id=choices><option value=Original><option value=Other></datalist>" ++
         "<iframe sandbox=allow-scripts srcdoc=\"<input id=child list=choices value=Original><datalist id=choices><option value=Original></datalist><script>onmessage=()=>{child.focus();parent.postMessage('focused','*')};child.onblur=()=>parent.postMessage('blurred','*')</script>\"></iframe>" ++
-        "<script>window.events=[];addEventListener('message',e=>events.push(e.data));</script>"), a.url("https://controls.broder.test/") });
+        "<script>window.events=[];addEventListener('message',e=>events.push(e.data));</script>"), a.url("https://controls.origami.test/") });
     try testWaitScript(web, "document.title === 'Transient controls' && document.readyState === 'complete'");
     try w.sync();
     for ([_][]const u8{ "select", "input" }) |id| {
@@ -2473,15 +2473,15 @@ test "page controls relinquish focus for tab switches and the command palette" {
     try testWaitScript(web, "events.includes('focused')");
     try w.presentPalette(false);
     try testWaitScript(web, "events.includes('blurred')");
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
-extern "c" fn broder_web_zoom_is_idle(Id) bool;
-extern "c" fn broder_web_wait_presentation(Id, *bool) void;
+extern "c" fn origami_web_zoom_is_idle(Id) bool;
+extern "c" fn origami_web_wait_presentation(Id, *bool) void;
 
 fn waitPresentation(web: Id) void {
     var done = false;
-    broder_web_wait_presentation(web, &done);
+    origami_web_wait_presentation(web, &done);
     const deadline = model.now() + 2;
     while (!done and model.now() < deadline) pump();
 }
@@ -2505,7 +2505,7 @@ test "page focus after loading keeps the command palette focused" {
     for (pages) |page| for ([_]bool{ true, false }) |new_tab| {
         w.ensureWebView(tab);
         const web = tab.web;
-        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(page), a.url("https://focus.broder.test/") });
+        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(page), a.url("https://focus.origami.test/") });
         try w.sync();
         _ = send(w.native, "makeFirstResponder:", bool, .{web});
         // Use the real shortcuts while the page is still loading: Command-T
@@ -2529,22 +2529,22 @@ test "page focus after loading keeps the command palette focused" {
         try std.testing.expect(send(w.native, "firstResponder", Id, .{}) == web);
         try testWaitScript(web, focused);
     };
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 fn testJavaScript(web: Id, script: []const u8) !Id {
     var evaluation = Evaluation{};
-    broder_evaluate(web, str(script), &evaluation, evaluated);
+    origami_evaluate(web, str(script), &evaluation, evaluated);
     const deadline = model.now() + 8;
     while (!evaluation.done and model.now() < deadline) pump();
     try std.testing.expect(evaluation.done and !evaluation.failed);
     return evaluation.result;
 }
 
-extern "c" fn broder_test_key_fallback_install(Id) void;
-extern "c" fn broder_test_key_fallback_count() usize;
-extern "c" fn broder_test_key_fallback_remove() void;
-extern "c" fn broder_test_key_up(Id, [*:0]const u8, usize, u16) bool;
+extern "c" fn origami_test_key_fallback_install(Id) void;
+extern "c" fn origami_test_key_fallback_count() usize;
+extern "c" fn origami_test_key_fallback_remove() void;
+extern "c" fn origami_test_key_up(Id, [*:0]const u8, usize, u16) bool;
 
 test "Control-Shift-R reloads the selected page from origin" {
     const pool = o.pool();
@@ -2552,9 +2552,9 @@ test "Control-Shift-R reloads the selected page from origin" {
     try prepareTestApplication();
     defer finishTestApplication();
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     var buffer: [128]u8 = undefined;
     const w = try makeWindow(null, a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/reload", .{port})));
     defer closeWindow(w);
@@ -2635,7 +2635,7 @@ test "recently closed windows share the reopen shortcut and appear in menu and p
     try std.testing.expect(active() == null);
     actionCallback(app.delegate, o.sel("action:"), shared);
     try std.testing.expect(active() != null);
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "WebKit unhandled gallery keys are silent and editing still works" {
@@ -2646,41 +2646,41 @@ test "WebKit unhandled gallery keys are silent and editing still works" {
     const w = try makeWindow(null, a.url("about:blank"));
     w.dismissPalette();
     const web = w.web();
-    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(@embedFile("fixtures/keyboard.html")), a.url("https://keyboard.broder.test/") });
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(@embedFile("fixtures/keyboard.html")), a.url("https://keyboard.origami.test/") });
     const deadline = model.now() + 8;
     while ((!eqText(send(web, "title", Id, .{}), "Keyboard fixture") or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
     try std.testing.expectEqualStrings("Keyboard fixture", o.text(send(web, "title", Id, .{})));
     try std.testing.expect(send(w.native, "makeFirstResponder:", bool, .{web}));
-    broder_test_key_fallback_install(w.native);
-    defer broder_test_key_fallback_remove();
+    origami_test_key_fallback_install(w.native);
+    defer origami_test_key_fallback_remove();
     // Prove the probe observes the native path that would normally beep.
-    const event = broder_test_key_event(w.native, "\u{f703}", 0, 124);
+    const event = origami_test_key_event(w.native, "\u{f703}", 0, 124);
     defer o.release(event);
     _ = send(w.native, "makeFirstResponder:", bool, .{w.native});
     send(w.native, "keyDown:", void, .{event});
-    try std.testing.expectEqual(@as(usize, 1), broder_test_key_fallback_count());
+    try std.testing.expectEqual(@as(usize, 1), origami_test_key_fallback_count());
     try std.testing.expect(send(w.native, "makeFirstResponder:", bool, .{web}));
     o.release(try testJavaScript(web, "gallery.focus(); true"));
-    try std.testing.expect(broder_test_key(w.native, "\u{f703}", 0, 124));
+    try std.testing.expect(origami_test_key(w.native, "\u{f703}", 0, 124));
     o.release(try testJavaScript(web, "String(downs)"));
-    try std.testing.expect(broder_test_key_up(w.native, "\u{f703}", 0, 124));
+    try std.testing.expect(origami_test_key_up(w.native, "\u{f703}", 0, 124));
     const result = try testJavaScript(web, "JSON.stringify([downs, ups, slide, canceled])");
     defer o.release(result);
     try std.testing.expectEqualStrings("[1,1,1,false]", o.text(result));
-    try std.testing.expectEqual(@as(usize, 1), broder_test_key_fallback_count());
+    try std.testing.expectEqual(@as(usize, 1), origami_test_key_fallback_count());
     // Also exercise the final native fallback directly, independent of whether
     // NSApplication resends keyboard events to a hidden window on this OS.
     send(w.native, "keyDown:", void, .{event});
-    try std.testing.expectEqual(@as(usize, 1), broder_test_key_fallback_count());
+    try std.testing.expectEqual(@as(usize, 1), origami_test_key_fallback_count());
 
-    try std.testing.expect(broder_test_key(w.native, "\u{f702}", 0, 123));
+    try std.testing.expect(origami_test_key(w.native, "\u{f702}", 0, 123));
     o.release(try testJavaScript(web, "String(downs)"));
-    try std.testing.expect(broder_test_key_up(w.native, "\u{f702}", 0, 123));
+    try std.testing.expect(origami_test_key_up(w.native, "\u{f702}", 0, 123));
     const left = try testJavaScript(web, "JSON.stringify([downs, ups, slide, canceled])");
     defer o.release(left);
     try std.testing.expectEqualStrings("[2,2,0,false]", o.text(left));
     o.release(try testJavaScript(web, "cancelDown = true; true"));
-    try std.testing.expect(broder_test_key(w.native, "\u{f703}", 0, 124));
+    try std.testing.expect(origami_test_key(w.native, "\u{f703}", 0, 124));
     const canceled = try testJavaScript(web, "String(canceled)");
     defer o.release(canceled);
     try std.testing.expectEqualStrings("true", o.text(canceled));
@@ -2688,25 +2688,25 @@ test "WebKit unhandled gallery keys are silent and editing still works" {
     for ([_][]const u8{ "input", "editor" }) |element| {
         var script: [256]u8 = undefined;
         o.release(try testJavaScript(web, try std.fmt.bufPrint(&script, "cancelDown = false; document.getElementById('{s}').focus(); true", .{element})));
-        try std.testing.expect(broder_test_key(w.native, "a", 0, 0));
+        try std.testing.expect(origami_test_key(w.native, "a", 0, 0));
         try expectKeyboardText(web, element, "a");
-        try std.testing.expect(broder_test_key(w.native, "b", 0, 11));
+        try std.testing.expect(origami_test_key(w.native, "b", 0, 11));
         try expectKeyboardText(web, element, "ab");
-        try std.testing.expect(broder_test_key(w.native, "\u{f702}", 0, 123));
+        try std.testing.expect(origami_test_key(w.native, "\u{f702}", 0, 123));
         o.release(try testJavaScript(web, "true"));
-        try std.testing.expect(broder_test_key(w.native, "X", shift, 7));
+        try std.testing.expect(origami_test_key(w.native, "X", shift, 7));
         try expectKeyboardText(web, element, "aXb");
-        try std.testing.expect(broder_test_key(w.native, "\u{7f}", 0, 51));
+        try std.testing.expect(origami_test_key(w.native, "\u{7f}", 0, 51));
         try expectKeyboardText(web, element, "ab");
     }
-    try std.testing.expectEqual(@as(usize, 1), broder_test_key_fallback_count());
+    try std.testing.expectEqual(@as(usize, 1), origami_test_key_fallback_count());
     // The native palette must retain normal text editing and arrow navigation.
-    try std.testing.expect(broder_test_key(w.native, "l", command, 37));
+    try std.testing.expect(origami_test_key(w.native, "l", command, 37));
     try std.testing.expect(w.store.palette);
     ui.native.textField(w.input).selectAll();
-    try std.testing.expect(broder_test_key(w.native, "z", 0, 6));
+    try std.testing.expect(origami_test_key(w.native, "z", 0, 6));
     try std.testing.expectEqualStrings("z", ui.native.textField(w.input).text());
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 fn expectKeyboardText(web: Id, element: []const u8, expected: []const u8) !void {
@@ -2716,20 +2716,20 @@ fn expectKeyboardText(web: Id, element: []const u8, expected: []const u8) !void 
     try std.testing.expectEqualStrings(expected, o.text(result));
 }
 
-extern "c" fn broder_test_send_scroll(Id, Id) void;
-extern "c" fn broder_test_scroll_event(Id, f64, f64, f64, bool, usize) Id;
-extern "c" fn broder_test_trackpad_event(Id, f64, f64, f64, usize, i64, i64) Id;
-extern "c" fn broder_test_magnify(Id, f64, f64, f64, usize) void;
-extern "c" fn broder_test_web_anchor_distance(Id, f64, f64) f64;
+extern "c" fn origami_test_send_scroll(Id, Id) void;
+extern "c" fn origami_test_scroll_event(Id, f64, f64, f64, bool, usize) Id;
+extern "c" fn origami_test_trackpad_event(Id, f64, f64, f64, usize, i64, i64) Id;
+extern "c" fn origami_test_magnify(Id, f64, f64, f64, usize) void;
+extern "c" fn origami_test_web_anchor_distance(Id, f64, f64) f64;
 fn testScroll(w: *Window, reference: Id, point: o.Point, delta: f64, precise: bool, modifiers: usize) !void {
-    const event = broder_test_scroll_event(reference, point.x, point.y, delta, precise, modifiers);
+    const event = origami_test_scroll_event(reference, point.x, point.y, delta, precise, modifiers);
     defer o.release(event);
     try std.testing.expectEqual(@as(usize, 22), send(event, "type", usize, .{}));
     try std.testing.expectEqual(precise, send(event, "hasPreciseScrollingDeltas", bool, .{}));
     const location = send(reference, "convertPoint:fromView:", o.Point, .{ send(event, "locationInWindow", o.Point, .{}), @as(Id, null) });
     try std.testing.expectApproxEqAbs(point.x, location.x, 0.01);
     try std.testing.expectApproxEqAbs(point.y, location.y, 0.01);
-    broder_test_send_scroll(w.native, event);
+    origami_test_send_scroll(w.native, event);
 }
 fn expectMagnification(web: Id, expected: f64) !void {
     const deadline = model.now() + 3;
@@ -2741,7 +2741,7 @@ fn expectZoomAnchor(web: Id) !void {
     const deadline = model.now() + 3;
     var distance: f64 = std.math.inf(f64);
     while (model.now() < deadline) {
-        distance = broder_test_web_anchor_distance(web, 300, 250);
+        distance = origami_test_web_anchor_distance(web, 300, 250);
         if (distance < 2) return;
         pump();
     }
@@ -2763,15 +2763,15 @@ fn expectZoomEventCount(web: Id, expression: []const u8, expected: isize) !void 
 
 fn waitZoomIdle(web: Id) !void {
     const deadline = model.now() + 2;
-    while (!broder_web_zoom_is_idle(web) and model.now() < deadline) pump();
-    try std.testing.expect(broder_web_zoom_is_idle(web));
+    while (!origami_web_zoom_is_idle(web) and model.now() < deadline) pump();
+    try std.testing.expect(origami_web_zoom_is_idle(web));
     waitPresentation(web);
 }
 
 fn loadZoomInput(w: *Window, claimed: bool) !Id {
     w.dismissPalette();
     const web = w.web();
-    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(@embedFile("fixtures/zoom-input.html")), a.url("https://zoom.broder.test/input") });
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(@embedFile("fixtures/zoom-input.html")), a.url("https://zoom.origami.test/input") });
     const deadline = model.now() + 8;
     while ((!eqText(send(web, "title", Id, .{}), "Zoom input regression") or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
     try std.testing.expectEqualStrings("Zoom input regression", o.text(send(web, "title", Id, .{})));
@@ -2814,8 +2814,8 @@ test "zoom input keyboard page cancellation and browser fallback" {
                 .{ "-", @as(u16, 27), command, @as(f64, 1.1) },
                 .{ "0", @as(u16, 29), command, @as(f64, 1) },
             }, 0..) |key, index| {
-                try std.testing.expect(broder_test_key(w.native, key[0], key[2], key[1]));
-                try std.testing.expect(broder_test_key_up(w.native, key[0], key[2], key[1]));
+                try std.testing.expect(origami_test_key(w.native, key[0], key[2], key[1]));
+                try std.testing.expect(origami_test_key_up(w.native, key[0], key[2], key[1]));
                 try expectZoomEventCount(web, "keys.length", index + 1);
                 try expectPageZoom(web, if (claimed) 1 else key[3]);
                 try expectZoomNumber(web, "appZoom", if (claimed) key[3] else 1);
@@ -2825,7 +2825,7 @@ test "zoom input keyboard page cancellation and browser fallback" {
             try expectZoomEventCount(web, "keys.length", 4);
             try expectZoomNumber(web, "keys.filter(e=>e[2] && e[1]===claimZoom).length", 4);
             try std.testing.expectEqual(@as(i64, if (claimed) 0 else 1), try w.store.db.scalar("SELECT count(*) FROM site_zoom", &.{}));
-            try std.testing.expect(broder_test_desktop_isolated());
+            try std.testing.expect(origami_test_desktop_isolated());
         }
     }
 }
@@ -2855,8 +2855,8 @@ test "zoom input local HTML shortcuts use document zoom without site settings" {
                 .{ "-", @as(u16, 27), command, @as(f64, 1.1) },
                 .{ "0", @as(u16, 29), command, @as(f64, 1) },
             }, 0..) |key, index| {
-                try std.testing.expect(broder_test_key(w.native, key[0], key[2], key[1]));
-                try std.testing.expect(broder_test_key_up(w.native, key[0], key[2], key[1]));
+                try std.testing.expect(origami_test_key(w.native, key[0], key[2], key[1]));
+                try std.testing.expect(origami_test_key_up(w.native, key[0], key[2], key[1]));
                 try expectZoomEventCount(web, "keys.length", index + 1);
                 try expectPageZoom(web, if (claimed) 1 else key[3]);
                 try expectZoomNumber(web, "appZoom", if (claimed) key[3] else 1);
@@ -2886,7 +2886,7 @@ test "zoom input local HTML shortcuts use document zoom without site settings" {
         try expectPageZoom(other_web, 1);
         try expectPageZoom(web, 1.1);
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 fn sendZoomInput(w: *Window, web: Id, point: o.Point, source: usize, direction: f64) !void {
@@ -2895,17 +2895,17 @@ fn sendZoomInput(w: *Window, web: Id, point: o.Point, source: usize, direction: 
         1 => {
             // CoreGraphics scroll phases, including a zero-delta end.
             for ([_]i64{ 1, 2, 2, 2, 4 }) |phase| {
-                const event = broder_test_trackpad_event(web, point.x, point.y, if (phase == 4) 0 else 10 * direction, command, phase, 0);
-                broder_test_send_scroll(w.native, event);
+                const event = origami_test_trackpad_event(web, point.x, point.y, if (phase == 4) 0 else 10 * direction, command, phase, 0);
+                origami_test_send_scroll(w.native, event);
                 o.release(event);
             }
         },
         2 => {
             // Mac Mouse Fix delivers a native pinch, not a wheel. Send the
             // entire burst without pumping between begin/change/end.
-            broder_test_magnify(web, point.x, point.y, 0, 1);
-            broder_test_magnify(web, point.x, point.y, @exp(0.2 * direction) - 1, 4);
-            broder_test_magnify(web, -20, -20, 0, 8);
+            origami_test_magnify(web, point.x, point.y, 0, 1);
+            origami_test_magnify(web, point.x, point.y, @exp(0.2 * direction) - 1, 4);
+            origami_test_magnify(web, -20, -20, 0, 8);
         },
         else => unreachable,
     }
@@ -2937,7 +2937,7 @@ test "zoom input raw wheels and remapped pinches share page and browser handling
                     try expectZoomNumber(web, "gestures.filter(e=>!e[2] || (e[0]!=='gestureend' && !e[1])).length", 0);
                 } else try expectZoomAnchor(web);
                 try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM site_zoom", &.{}));
-                try std.testing.expect(!broder_web_zoom_is_pinching(web));
+                try std.testing.expect(!origami_web_zoom_is_pinching(web));
                 // Reverse the same input after commit; both directions must
                 // work without carrying gesture state across bursts.
                 try sendZoomInput(w, web, point, source, -1);
@@ -2966,7 +2966,7 @@ test "zoom input raw wheels and remapped pinches share page and browser handling
                 }
                 try std.testing.expect(scrolled);
                 try expectMagnification(web, if (claimed) 1 else @exp(@as(f64, 0.2)));
-                try std.testing.expect(broder_test_desktop_isolated());
+                try std.testing.expect(origami_test_desktop_isolated());
             }
         }
     }
@@ -2982,7 +2982,7 @@ test "WebKit canvas wheel and remapped pinch zoom belong to the page" {
         defer if (!w.closed) closeWindow(w);
         w.dismissPalette();
         const web = w.web();
-        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(@embedFile("fixtures/canvas-wheel.html")), a.url("https://zoom.broder.test/canvas") });
+        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(@embedFile("fixtures/canvas-wheel.html")), a.url("https://zoom.origami.test/canvas") });
         const deadline = model.now() + 8;
         while ((!eqText(send(web, "title", Id, .{}), "Canvas wheel fixture") or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
         try std.testing.expectEqualStrings("Canvas wheel fixture", o.text(send(web, "title", Id, .{})));
@@ -2998,13 +2998,13 @@ test "WebKit canvas wheel and remapped pinch zoom belong to the page" {
         // events. Figma's Safari path cancels DOM gestures at document level.
         // A wheel-only fixture never exercises this route.
         o.release(try testJavaScript(web, "canvasZoom=1;true"));
-        broder_test_magnify(web, 300, 250, 0, 1);
-        try std.testing.expect(broder_web_zoom_is_pinching(web));
+        origami_test_magnify(web, 300, 250, 0, 1);
+        try std.testing.expect(origami_web_zoom_is_pinching(web));
         try expectZoomEventCount(web, "gestureEvents.length", 1);
-        broder_test_magnify(web, 300, 250, 0.2, 4);
+        origami_test_magnify(web, 300, 250, 0.2, 4);
         try expectZoomEventCount(web, "gestureEvents.length", 2);
-        broder_test_magnify(web, -20, -20, 0, 8);
-        try std.testing.expect(!broder_web_zoom_is_pinching(web));
+        origami_test_magnify(web, -20, -20, 0, 8);
+        try std.testing.expect(!origami_web_zoom_is_pinching(web));
         try expectZoomEventCount(web, "gestureEvents.length", 3);
         try waitZoomIdle(web);
         const gestures = try testJavaScript(web, "JSON.stringify(gestureEvents)");
@@ -3020,22 +3020,22 @@ test "WebKit canvas wheel and remapped pinch zoom belong to the page" {
         try std.testing.expectEqual(@as(f64, 1), send(viewport_scale, "doubleValue", f64, .{}));
         try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM site_zoom", &.{}));
         // Cancelling an in-progress page gesture must release native routing.
-        broder_test_magnify(web, 300, 250, 0, 1);
+        origami_test_magnify(web, 300, 250, 0, 1);
         try expectZoomEventCount(web, "gestureEvents.length", 4);
-        broder_web_zoom_cancel(web);
+        origami_web_zoom_cancel(web);
         try expectZoomEventCount(web, "gestureEvents.length", 5);
-        try std.testing.expect(!broder_web_zoom_is_pinching(web));
+        try std.testing.expect(!origami_web_zoom_is_pinching(web));
         // Switching from raw wheel to a remapped pinch closes the first
         // stream before starting the next, even during asynchronous setup.
         try testScroll(w, web, .{ .x = 300, .y = 250 }, 2, true, command);
-        broder_test_magnify(web, 300, 250, 0, 1);
-        broder_test_magnify(web, 300, 250, 0.2, 4);
-        broder_test_magnify(web, 300, 250, 0, 8);
+        origami_test_magnify(web, 300, 250, 0, 1);
+        origami_test_magnify(web, 300, 250, 0.2, 4);
+        origami_test_magnify(web, 300, 250, 0, 8);
         try expectZoomEventCount(web, "gestureEvents.length", 11);
         const queued_gestures = try testJavaScript(web, "JSON.stringify(gestureEvents.slice(-3))");
         defer o.release(queued_gestures);
         try std.testing.expectEqualStrings("[[\"gesturestart\",1,\"canvas\",true,true],[\"gesturechange\",1.2,\"canvas\",true,true],[\"gestureend\",1.2,\"canvas\",false,true]]", o.text(queued_gestures));
-        try std.testing.expect(broder_test_desktop_isolated());
+        try std.testing.expect(origami_test_desktop_isolated());
     }
 }
 
@@ -3050,7 +3050,7 @@ test "WebKit cursor anchored wheel zoom and routed pinch gestures" {
         w.dismissPalette();
         const web = w.web();
         try std.testing.expect(send(web, "allowsMagnification", bool, .{}));
-        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(@embedFile("fixtures/zoom.html")), a.url("https://zoom.broder.test/page") });
+        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(@embedFile("fixtures/zoom.html")), a.url("https://zoom.origami.test/page") });
         const deadline = model.now() + 8;
         while ((!eqText(send(web, "title", Id, .{}), "Zoom fixture") or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
         try std.testing.expectEqualStrings("Zoom fixture", o.text(send(web, "title", Id, .{})));
@@ -3064,13 +3064,13 @@ test "WebKit cursor anchored wheel zoom and routed pinch gestures" {
         const gesture_end = model.now() + 0.3;
         while (model.now() < gesture_end) pump();
         o.release(try testJavaScript(web, "removeEventListener('gesturestart',pageGesture);removeEventListener('gesturechange',pageGesture);true"));
-        broder_test_magnify(web, point.x, point.y, 0, 1);
+        origami_test_magnify(web, point.x, point.y, 0, 1);
         for (0..20) |_| pump();
-        broder_test_magnify(web, point.x, point.y, 0.2, 4);
+        origami_test_magnify(web, point.x, point.y, 0.2, 4);
         try expectMagnification(web, 1.2);
         // The end must reach the original page even after leaving its bounds.
-        broder_test_magnify(web, -20, -20, 0, 8);
-        try std.testing.expect(!broder_web_zoom_is_pinching(web));
+        origami_test_magnify(web, -20, -20, 0, 8);
+        try std.testing.expect(!origami_web_zoom_is_pinching(web));
         try expectMagnification(web, 1.2);
         try expectZoomAnchor(web);
         try testUnhandledZoomShortcut(w, "0", 29);
@@ -3121,7 +3121,7 @@ test "WebKit cursor anchored wheel zoom and routed pinch gestures" {
         o.release(try testJavaScript(web, "removeEventListener('keydown',pageZoomKey); true"));
         try testUnhandledZoomShortcut(w, "=", 24);
         try std.testing.expectApproxEqAbs(@as(f64, 1.1), send(web, "pageZoom", f64, .{}), 0.000001);
-        try std.testing.expectApproxEqAbs(@as(f64, 1.1), try model.zoom(w.store.db, a.url("https://zoom.broder.test/other")), 0.000001);
+        try std.testing.expectApproxEqAbs(@as(f64, 1.1), try model.zoom(w.store.db, a.url("https://zoom.origami.test/other")), 0.000001);
         try testUnhandledZoomShortcut(w, "-", 27);
         try std.testing.expectEqual(@as(f64, 1), send(web, "pageZoom", f64, .{}));
         try testUnhandledZoomShortcut(w, "+", 24);
@@ -3146,7 +3146,7 @@ test "WebKit cursor anchored wheel zoom and routed pinch gestures" {
         try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
         try std.testing.expect(send(w.tabs.items[1].web, "allowsMagnification", bool, .{}));
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "WebKit location and website permission checks" {
@@ -3154,8 +3154,8 @@ test "WebKit location and website permission checks" {
     defer o.release(p);
     try prepareTestApplication();
     defer finishTestApplication();
-    try std.testing.expect(broder_test_location_source(true));
-    defer _ = broder_test_location_source(false);
+    try std.testing.expect(origami_test_location_source(true));
+    defer _ = origami_test_location_source(false);
     // Check the actual registered delegate: a settings-only policy test missed
     // the absent location callback and left WebKit handling it independently.
     try std.testing.expect(send(app.delegate, "respondsToSelector:", bool, .{o.sel("webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:")}));
@@ -3171,7 +3171,7 @@ test "WebKit location and website permission checks" {
         send(preferences, "_setMockCaptureDevicesEnabled:", void, .{true});
         send(preferences, "_setMockCaptureDevicesPromptEnabled:", void, .{true});
         send(preferences, "_setGetUserMediaRequiresFocus:", void, .{false});
-        const origin = "https://permissions.broder.test";
+        const origin = "https://permissions.origami.test";
         try testPermissionPage(web);
         const before = try w.store.db.scalar("SELECT count(*) FROM permission_sites", &.{});
         for ([_][]const u8{ "geolocation", "camera", "microphone" }) |name| {
@@ -3188,13 +3188,13 @@ test "WebKit location and website permission checks" {
             try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM permission_overrides", &.{}));
             try testPermissionPrompt(w, origin, request_type, "Block", 2);
             var blocked = PermissionReply{};
-            broder_test_permission_call(web, a.url(origin), null, request_type, &blocked, permissionReplied);
+            origami_test_permission_call(web, a.url(origin), null, request_type, &blocked, permissionReplied);
             try blocked.expect(2);
             try std.testing.expect(w.dialog == null);
             try policies.remove(w.store.db, origin);
             try testPermissionPrompt(w, origin, request_type, "Allow", 1);
             var allowed = PermissionReply{};
-            broder_test_permission_call(web, a.url(origin), null, request_type, &allowed, permissionReplied);
+            origami_test_permission_call(web, a.url(origin), null, request_type, &allowed, permissionReplied);
             try allowed.expect(1);
         }
         try policies.remove(w.store.db, origin);
@@ -3210,12 +3210,12 @@ test "WebKit location and website permission checks" {
         }
         try policies.remove(w.store.db, origin);
 
-        broder_test_permission_visibility(w.native, true);
-        defer broder_test_permission_visibility(w.native, false);
-        // The real JS API reaches Broder's location dialog, then receives the
-        // coordinates through Broder's production Core Location provider. Only
+        origami_test_permission_visibility(w.native, true);
+        defer origami_test_permission_visibility(w.native, false);
+        // The real JS API reaches Origami's location dialog, then receives the
+        // coordinates through Origami's production Core Location provider. Only
         // its CLLocationManager hardware boundary is replaced by the test.
-        const initial_starts = broder_test_location_starts();
+        const initial_starts = origami_test_location_starts();
         o.release(try testJavaScript(web, "locate(); 'started'"));
         const deadline = model.now() + 8;
         while (w.dialog == null and model.now() < deadline) pump();
@@ -3223,7 +3223,7 @@ test "WebKit location and website permission checks" {
         try std.testing.expectEqualStrings(origin, o.text(w.dialog.?.origin));
         try triggerPermissionButton(w, "Allow");
         try testPermissionResult(web, "52.2297,21.0122,5");
-        try std.testing.expect(broder_test_location_starts() > initial_starts);
+        try std.testing.expect(origami_test_location_starts() > initial_starts);
         try std.testing.expectEqual(policies.Decision.allow, try policies.get(w.store.db, .location, origin));
         try testPermissionQuery(web, "geolocation", "granted");
         o.release(try testJavaScript(web, "locate(true); 'started'"));
@@ -3232,7 +3232,7 @@ test "WebKit location and website permission checks" {
         try testLocationStopped();
         o.release(try testJavaScript(web, "locate(true, true, true); 'started'"));
         try testPermissionResult(web, "52.2297,21.0122,5");
-        try std.testing.expect(broder_test_location_starts() > broder_test_location_stops());
+        try std.testing.expect(origami_test_location_starts() > origami_test_location_stops());
         try testPermissionPage(web);
         try testLocationStopped();
 
@@ -3240,16 +3240,16 @@ test "WebKit location and website permission checks" {
         // transient LocationUnknown, disabled services, and high accuracy.
         // A missing production provider previously returned TIMEOUT (3).
         for ([_]isize{ 1, 2, 3, 4, 5 }) |source_mode| {
-            broder_test_location_mode(source_mode);
-            const authorization_before = broder_test_location_authorization_requests();
+            origami_test_location_mode(source_mode);
+            const authorization_before = origami_test_location_authorization_requests();
             try testPermissionPage(web);
             o.release(try testJavaScript(web, "locate(false, true); 'started'"));
             try testPermissionResult(web, if (source_mode == 3 or source_mode == 4) "52.2297,21.0122,5" else "error:2");
-            if (source_mode == 3) try std.testing.expectEqual(authorization_before + 1, broder_test_location_authorization_requests());
-            if (source_mode == 3 or source_mode == 4) try std.testing.expect(broder_test_location_high_accuracy());
+            if (source_mode == 3) try std.testing.expectEqual(authorization_before + 1, origami_test_location_authorization_requests());
+            if (source_mode == 3 or source_mode == 4) try std.testing.expect(origami_test_location_high_accuracy());
             try testLocationStopped();
         }
-        broder_test_location_mode(0);
+        origami_test_location_mode(0);
 
         // A new document must obey a changed setting, including watchPosition.
         try policies.set(w.store.db, .location, origin, .block);
@@ -3280,47 +3280,47 @@ test "WebKit location and website permission checks" {
         // permission blocks exactly once, without persisting a dismissal.
         try policies.remove(w.store.db, origin);
         var cancelled = PermissionReply{};
-        broder_test_permission_call(web, a.url(origin), null, 3, &cancelled, permissionReplied);
+        origami_test_permission_call(web, a.url(origin), null, 3, &cancelled, permissionReplied);
         try std.testing.expect(w.dialog != null);
         try load(w, w.selected().?, a.url("about:blank"));
         try cancelled.expect(2);
         try std.testing.expectEqual(policies.Decision.ask, try policies.get(w.store.db, .location, origin));
         var switched = PermissionReply{};
-        broder_test_permission_call(web, a.url(origin), null, 3, &switched, permissionReplied);
+        origami_test_permission_call(web, a.url(origin), null, 3, &switched, permissionReplied);
         _ = try w.store.add(.web, a.url("about:blank"), true);
         try w.sync();
         try switched.expect(2);
         var background = PermissionReply{};
-        broder_test_permission_call(web, a.url(origin), null, 3, &background, permissionReplied);
+        origami_test_permission_call(web, a.url(origin), null, 3, &background, permissionReplied);
         try background.expect(2);
         try std.testing.expect(w.dialog == null);
         var insecure = PermissionReply{};
-        broder_test_permission_call(w.web(), a.url("http://insecure.broder.test"), null, 3, &insecure, permissionReplied);
+        origami_test_permission_call(w.web(), a.url("http://insecure.origami.test"), null, 3, &insecure, permissionReplied);
         try insecure.expect(2);
         var closed = PermissionReply{};
-        broder_test_permission_call(w.web(), a.url(origin), null, 3, &closed, permissionReplied);
-        broder_test_permission_visibility(w.native, false);
+        origami_test_permission_call(w.web(), a.url(origin), null, 3, &closed, permissionReplied);
+        origami_test_permission_visibility(w.native, false);
         closeWindow(w);
         try closed.expect(2);
         if (mode == .private) try std.testing.expectEqual(@as(i64, 0), try app.database.?.scalar("SELECT count(*) FROM permission_overrides", &.{}));
         // The regular window's decisions must not become private defaults.
         if (mode == .regular) try app.database.?.exec("DELETE FROM permission_sites; DELETE FROM settings WHERE key LIKE 'permission.%'");
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
-extern "c" fn broder_test_permission_call(Id, Id, Id, isize, ?*anyopaque, *const fn (?*anyopaque, isize) callconv(.c) void) void;
-extern "c" fn broder_test_location_source(bool) bool;
-extern "c" fn broder_test_location_mode(isize) void;
-extern "c" fn broder_test_location_starts() usize;
-extern "c" fn broder_test_location_stops() usize;
-extern "c" fn broder_test_location_authorization_requests() usize;
-extern "c" fn broder_test_location_high_accuracy() bool;
-extern "c" fn broder_test_permission_visibility(Id, bool) void;
+extern "c" fn origami_test_permission_call(Id, Id, Id, isize, ?*anyopaque, *const fn (?*anyopaque, isize) callconv(.c) void) void;
+extern "c" fn origami_test_location_source(bool) bool;
+extern "c" fn origami_test_location_mode(isize) void;
+extern "c" fn origami_test_location_starts() usize;
+extern "c" fn origami_test_location_stops() usize;
+extern "c" fn origami_test_location_authorization_requests() usize;
+extern "c" fn origami_test_location_high_accuracy() bool;
+extern "c" fn origami_test_permission_visibility(Id, bool) void;
 fn testLocationStopped() !void {
     const deadline = model.now() + 8;
-    while (broder_test_location_starts() != broder_test_location_stops() and model.now() < deadline) pump();
-    try std.testing.expectEqual(broder_test_location_starts(), broder_test_location_stops());
+    while (origami_test_location_starts() != origami_test_location_stops() and model.now() < deadline) pump();
+    try std.testing.expectEqual(origami_test_location_starts(), origami_test_location_stops());
 }
 const PermissionReply = struct {
     calls: usize = 0,
@@ -3344,7 +3344,7 @@ fn triggerPermissionButton(w: *Window, title: []const u8) !void {
 fn testPermissionPrompt(w: *Window, origin: []const u8, request_type: isize, button: []const u8, expected: isize) !void {
     var reply = PermissionReply{};
     defer if (w.dialog != null) w.finishDialog(false);
-    broder_test_permission_call(w.web(), a.url(origin), null, request_type, &reply, permissionReplied);
+    origami_test_permission_call(w.web(), a.url(origin), null, request_type, &reply, permissionReplied);
     try std.testing.expectEqual(@as(usize, 0), reply.calls);
     try std.testing.expect(w.dialog != null);
     try std.testing.expectEqualStrings(origin, o.text(w.dialog.?.origin));
@@ -3359,7 +3359,7 @@ fn testPermissionPage(web: Id) !void {
     const title = try std.fmt.bufPrint(&title_buffer, "Website permissions fixture {d}", .{permission_fixture_sequence});
     var html_buffer: [4096]u8 = undefined;
     const html = try std.fmt.bufPrint(&html_buffer, "{s}<script>document.title='{s}'</script>", .{ @embedFile("fixtures/permissions.html"), title });
-    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(html), a.url("https://permissions.broder.test/page") });
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(html), a.url("https://permissions.origami.test/page") });
     const deadline = model.now() + 8;
     while ((!eqText(send(web, "title", Id, .{}), title) or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
     try std.testing.expectEqualStrings(title, o.text(send(web, "title", Id, .{})));
@@ -3367,7 +3367,7 @@ fn testPermissionPage(web: Id) !void {
 }
 fn testNativePermissionQuery(web: Id, origin: []const u8, name: []const u8, expected: isize) !void {
     var reply = PermissionReply{};
-    broder_test_permission_call(web, a.url(origin), str(name), -1, &reply, permissionReplied);
+    origami_test_permission_call(web, a.url(origin), str(name), -1, &reply, permissionReplied);
     try reply.expect(expected);
 }
 fn testPermissionQuery(web: Id, name: []const u8, expected: []const u8) !void {
@@ -3391,7 +3391,7 @@ fn testPermissionResult(web: Id, expected: []const u8) !void {
 fn testNavigationMenu(web: Id, back: bool, forward: bool) !Id {
     try std.testing.expectEqual(back, send(web, "canGoBack", bool, .{}));
     try std.testing.expectEqual(forward, send(web, "canGoForward", bool, .{}));
-    const menu = broder_test_context_menu(web, null, null, false);
+    const menu = origami_test_context_menu(web, null, null, false);
     errdefer o.release(menu);
     try std.testing.expect(menu != null);
     // Auto-validation must not re-enable unavailable navigation commands.
@@ -3406,18 +3406,18 @@ fn testNavigationMenu(web: Id, back: bool, forward: bool) !Id {
     return menu;
 }
 
-extern "c" fn broder_test_menu_action_while_tracking(Id, usize) bool;
-extern "c" fn broder_test_presented_window() Id;
-extern "c" fn broder_test_window_presentation_count() usize;
-extern "c" fn broder_test_external_urls_install(bool) void;
-extern "c" fn broder_test_external_url_count() usize;
-extern "c" fn broder_test_external_url() Id;
-extern "c" fn broder_test_external_app() Id;
-extern "c" fn broder_test_external_default() Id;
-extern "c" fn broder_test_external_lookup_count() usize;
-extern "c" fn broder_test_external_installed(isize) void;
-extern "c" fn broder_test_external_open_fails(bool) void;
-extern "c" fn broder_test_navigation_policy(Id, Id, bool, bool) isize;
+extern "c" fn origami_test_menu_action_while_tracking(Id, usize) bool;
+extern "c" fn origami_test_presented_window() Id;
+extern "c" fn origami_test_window_presentation_count() usize;
+extern "c" fn origami_test_external_urls_install(bool) void;
+extern "c" fn origami_test_external_url_count() usize;
+extern "c" fn origami_test_external_url() Id;
+extern "c" fn origami_test_external_app() Id;
+extern "c" fn origami_test_external_default() Id;
+extern "c" fn origami_test_external_lookup_count() usize;
+extern "c" fn origami_test_external_installed(isize) void;
+extern "c" fn origami_test_external_open_fails(bool) void;
+extern "c" fn origami_test_navigation_policy(Id, Id, bool, bool) isize;
 
 fn testDialog(w: *Window, tab: *Tab, kind: @FieldType(Dialog, "kind")) !Dialog {
     const deadline = model.now() + 8;
@@ -3429,10 +3429,10 @@ fn testDialog(w: *Window, tab: *Tab, kind: @FieldType(Dialog, "kind")) !Dialog {
 /// Accepts the app prompt and checks the link reached the app.
 fn testOpenAppLink(w: *Window, tab: *Tab, expected: []const u8) !void {
     _ = try testDialog(w, tab, .app_link);
-    const before = broder_test_external_url_count();
+    const before = origami_test_external_url_count();
     w.finishDialog(true);
-    try std.testing.expectEqual(before + 1, broder_test_external_url_count());
-    try std.testing.expectEqualStrings(expected, a.absolute(broder_test_external_url()));
+    try std.testing.expectEqual(before + 1, origami_test_external_url_count());
+    try std.testing.expectEqualStrings(expected, a.absolute(origami_test_external_url()));
 }
 fn testSettle() void {
     const settle = model.now() + 0.5;
@@ -3444,42 +3444,42 @@ test "OAuth app callback routing preserves frame and popup boundaries" {
     defer o.release(p);
     try prepareTestApplication();
     defer finishTestApplication();
-    broder_test_external_urls_install(true);
-    defer broder_test_external_urls_install(false);
+    origami_test_external_urls_install(true);
+    defer origami_test_external_urls_install(false);
     for ([_]Window.Mode{ .regular, .private }) |mode| {
         const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
         defer closeWindow(w);
         const tab = w.selected().?;
         try waitForPath(tab.web, "");
         try testWaitScript(tab.web, "document.readyState === 'complete'");
-        const callback = a.url("broder-oauth-test://callback?code=fixture%2Btoken%2F%3D&state=roundtrip#done");
-        const before = broder_test_external_url_count();
-        const lookups = broder_test_external_lookup_count();
-        try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, callback, false, false));
-        try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, callback, true, true));
-        for ([_][]const u8{ "broder://settings/", "BRODER://history/", "webkit-extension://fixture/page.html", "WEBKIT-EXTENSION://fixture/page.html", "chrome-extension://fixture/page.html", "CHROME-EXTENSION://fixture/page.html" }) |blocked| {
-            try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, a.url(blocked), true, false));
+        const callback = a.url("origami-oauth-test://callback?code=fixture%2Btoken%2F%3D&state=roundtrip#done");
+        const before = origami_test_external_url_count();
+        const lookups = origami_test_external_lookup_count();
+        try std.testing.expectEqual(@as(isize, 0), origami_test_navigation_policy(tab.web, callback, false, false));
+        try std.testing.expectEqual(@as(isize, 0), origami_test_navigation_policy(tab.web, callback, true, true));
+        for ([_][]const u8{ "origami://settings/", "ORIGAMI://history/", "webkit-extension://fixture/page.html", "WEBKIT-EXTENSION://fixture/page.html", "chrome-extension://fixture/page.html", "CHROME-EXTENSION://fixture/page.html" }) |blocked| {
+            try std.testing.expectEqual(@as(isize, 0), origami_test_navigation_policy(tab.web, a.url(blocked), true, false));
         }
-        try std.testing.expectEqual(lookups, broder_test_external_lookup_count());
+        try std.testing.expectEqual(lookups, origami_test_external_lookup_count());
         // Pages probe for apps without a gesture; nothing explains a missing one.
-        try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, a.url("broder-unregistered-test://callback"), true, false));
-        try std.testing.expectEqual(lookups + 1, broder_test_external_lookup_count());
+        try std.testing.expectEqual(@as(isize, 0), origami_test_navigation_policy(tab.web, a.url("origami-unregistered-test://callback"), true, false));
+        try std.testing.expectEqual(lookups + 1, origami_test_external_lookup_count());
         try std.testing.expect(w.dialog == null);
-        try std.testing.expectEqual(before, broder_test_external_url_count());
+        try std.testing.expectEqual(before, origami_test_external_url_count());
         for ([_]usize{ command, command | shift, command | option }) |flags| {
-            try std.testing.expect(broder_test_link_policy(tab.web, callback, flags));
+            try std.testing.expect(origami_test_link_policy(tab.web, callback, flags));
             const d = try testDialog(w, tab, .app_link);
             // An opaque origin cannot be remembered.
             try std.testing.expect(d.app_link.?.always == null and d.app_link.?.picker != null);
-            try testOpenAppLink(w, tab, "broder-oauth-test://callback?code=fixture%2Btoken%2F%3D&state=roundtrip#done");
-            try std.testing.expectEqualStrings("TextEdit.app", o.text(broder_test_external_app()));
+            try testOpenAppLink(w, tab, "origami-oauth-test://callback?code=fixture%2Btoken%2F%3D&state=roundtrip#done");
+            try std.testing.expectEqualStrings("TextEdit.app", o.text(origami_test_external_app()));
         }
         try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
 
         const preferences = send(send(tab.web, "configuration", Id, .{}), "preferences", Id, .{});
         send(preferences, "setJavaScriptCanOpenWindowsAutomatically:", void, .{true});
-        o.release(try testJavaScript(tab.web, "window.open('broder-oauth-test://callback?state=popup'); true"));
-        try testOpenAppLink(w, tab, "broder-oauth-test://callback?state=popup");
+        o.release(try testJavaScript(tab.web, "window.open('origami-oauth-test://callback?state=popup'); true"));
+        try testOpenAppLink(w, tab, "origami-oauth-test://callback?state=popup");
         try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
 
         const opened = try testJavaScript(tab.web, "window.popup=window.open('', 'oauth-popup'); String(!!popup)");
@@ -3489,7 +3489,7 @@ test "OAuth app callback routing preserves frame and popup boundaries" {
         const popup = for (w.tabs.items) |candidate| {
             if (candidate != tab) break candidate;
         } else unreachable;
-        o.release(try testJavaScript(tab.web, "popup.location.href='broder-oauth-test://callback?state=blank-popup'; true"));
+        o.release(try testJavaScript(tab.web, "popup.location.href='origami-oauth-test://callback?state=blank-popup'; true"));
         const deadline = model.now() + 8;
         while (popup.pending_app_link == null and model.now() < deadline) pump();
         // A background tab's prompt waits until the user selects the tab.
@@ -3498,13 +3498,13 @@ test "OAuth app callback routing preserves frame and popup boundaries" {
         try w.store.select(popup.id);
         try w.sync();
         try std.testing.expect(popup.pending_app_link == null);
-        try testOpenAppLink(w, popup, "broder-oauth-test://callback?state=blank-popup");
+        try testOpenAppLink(w, popup, "origami-oauth-test://callback?state=blank-popup");
         try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
 
         // Navigation discards a waiting prompt.
         try w.store.select(tab.id);
         try w.sync();
-        o.release(try testJavaScript(tab.web, "popup.location.href='broder-oauth-test://callback?state=discarded'; true"));
+        o.release(try testJavaScript(tab.web, "popup.location.href='origami-oauth-test://callback?state=discarded'; true"));
         const discard_deadline = model.now() + 8;
         while (popup.pending_app_link == null and model.now() < discard_deadline) pump();
         try std.testing.expect(popup.pending_app_link != null);
@@ -3513,7 +3513,7 @@ test "OAuth app callback routing preserves frame and popup boundaries" {
         while (popup.pending_app_link != null and model.now() < navigation_deadline) pump();
         try std.testing.expect(popup.pending_app_link == null);
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "frames hand off app URLs only from user gestures" {
@@ -3521,8 +3521,8 @@ test "frames hand off app URLs only from user gestures" {
     defer o.release(p);
     try prepareTestApplication();
     defer finishTestApplication();
-    broder_test_external_urls_install(true);
-    defer broder_test_external_urls_install(false);
+    origami_test_external_urls_install(true);
+    defer origami_test_external_urls_install(false);
     for ([_]Window.Mode{ .regular, .private }) |mode| {
         const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
         defer closeWindow(w);
@@ -3530,18 +3530,18 @@ test "frames hand off app URLs only from user gestures" {
         try waitForPath(tab.web, "");
         try testWaitScript(tab.web, "document.readyState === 'complete'");
         // Script evaluation runs as a user gesture, like a download button's click handler.
-        o.release(try testJavaScript(tab.web, "var f=document.createElement('iframe');f.style.display='none';f.src='broder-oauth-test://callback?state=frame';document.body.appendChild(f);true"));
-        try testOpenAppLink(w, tab, "broder-oauth-test://callback?state=frame");
+        o.release(try testJavaScript(tab.web, "var f=document.createElement('iframe');f.style.display='none';f.src='origami-oauth-test://callback?state=frame';document.body.appendChild(f);true"));
+        try testOpenAppLink(w, tab, "origami-oauth-test://callback?state=frame");
 
-        const before = broder_test_external_url_count();
-        o.release(try testJavaScript(tab.web, "var g=document.createElement('iframe');g.srcdoc='<a href=\"broder-oauth-test://callback?state=unprompted\">x</a>';g.onload=()=>{g.contentDocument.querySelector('a').click();window.unprompted=true};document.body.appendChild(g);true"));
+        const before = origami_test_external_url_count();
+        o.release(try testJavaScript(tab.web, "var g=document.createElement('iframe');g.srcdoc='<a href=\"origami-oauth-test://callback?state=unprompted\">x</a>';g.onload=()=>{g.contentDocument.querySelector('a').click();window.unprompted=true};document.body.appendChild(g);true"));
         try testWaitScript(tab.web, "window.unprompted === true");
         testSettle();
         try std.testing.expect(w.dialog == null and tab.pending_app_link == null);
-        try std.testing.expectEqual(before, broder_test_external_url_count());
+        try std.testing.expectEqual(before, origami_test_external_url_count());
         try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "app link prompts remember sites, choose apps and recover when apps change" {
@@ -3549,35 +3549,35 @@ test "app link prompts remember sites, choose apps and recover when apps change"
     defer o.release(p);
     try prepareTestApplication();
     defer finishTestApplication();
-    broder_test_external_urls_install(true);
-    defer broder_test_external_urls_install(false);
+    origami_test_external_urls_install(true);
+    defer origami_test_external_urls_install(false);
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     var buffer: [128]u8 = undefined;
     const origin = try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}", .{port});
     for ([_]Window.Mode{ .regular, .private }) |mode| {
-        broder_test_external_installed(0);
-        broder_test_external_open_fails(false);
+        origami_test_external_installed(0);
+        origami_test_external_open_fails(false);
         const w = try makeWindowMode(null, null, true, mode, null);
         defer closeWindow(w);
         const tab = w.selected().?;
         var page: [128]u8 = undefined;
         try load(w, tab, a.url(try std.fmt.bufPrint(&page, "{s}/oauth/page", .{origin})));
         try testWaitScript(tab.web, "location.pathname === '/oauth/page' && document.readyState === 'complete'");
-        const open_link = "location.href='broder-oauth-test://site'; true";
+        const open_link = "location.href='origami-oauth-test://site'; true";
 
         o.release(try testJavaScript(tab.web, open_link));
         const first = (try testDialog(w, tab, .app_link)).app_link.?;
         try std.testing.expectEqualStrings("Open \u{201C}TextEdit\u{201D}?", first.title.text());
         try std.testing.expect(first.always != null and first.picker != null and !first.always.?.checked());
         try std.testing.expect(send(ui.native.id(first.make_default.?), "isHidden", bool, .{}));
-        const before = broder_test_external_url_count();
+        const before = origami_test_external_url_count();
         w.finishDialog(false);
         try std.testing.expect(tab.app_link_dismissed);
         // After a cancel, only a user gesture can ask again.
-        try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(tab.web, a.url("broder-oauth-test://site"), true, false));
+        try std.testing.expectEqual(@as(isize, 0), origami_test_navigation_policy(tab.web, a.url("origami-oauth-test://site"), true, false));
         try std.testing.expect(w.dialog == null);
 
         o.release(try testJavaScript(tab.web, open_link));
@@ -3590,64 +3590,64 @@ test "app link prompts remember sites, choose apps and recover when apps change"
         second.make_default.?.setChecked(true);
         w.finishDialog(true);
         try std.testing.expect(!tab.app_link_dismissed);
-        try std.testing.expectEqual(before + 1, broder_test_external_url_count());
-        try std.testing.expectEqualStrings("Preview.app", o.text(broder_test_external_app()));
-        try std.testing.expectEqualStrings("broder-oauth-test Preview.app", o.text(broder_test_external_default()));
-        try std.testing.expectEqualStrings("com.apple.Preview", o.text(try w.store.db.string("SELECT bundle_id FROM app_link_sites WHERE origin=? AND scheme='broder-oauth-test'", &.{.{ .text = origin }})));
+        try std.testing.expectEqual(before + 1, origami_test_external_url_count());
+        try std.testing.expectEqualStrings("Preview.app", o.text(origami_test_external_app()));
+        try std.testing.expectEqualStrings("origami-oauth-test Preview.app", o.text(origami_test_external_default()));
+        try std.testing.expectEqualStrings("com.apple.Preview", o.text(try w.store.db.string("SELECT bundle_id FROM app_link_sites WHERE origin=? AND scheme='origami-oauth-test'", &.{.{ .text = origin }})));
 
         // The remembered site opens its chosen app without asking.
         o.release(try testJavaScript(tab.web, open_link));
         testSettle();
         try std.testing.expect(w.dialog == null);
-        try std.testing.expectEqual(before + 2, broder_test_external_url_count());
-        try std.testing.expectEqualStrings("Preview.app", o.text(broder_test_external_app()));
+        try std.testing.expectEqual(before + 2, origami_test_external_url_count());
+        try std.testing.expectEqualStrings("Preview.app", o.text(origami_test_external_app()));
 
         const settings = try settingsSnapshot(w);
-        const remembered = j.get(j.get(j.get(j.get(settings, "values"), "links.sites"), origin), "broder-oauth-test");
+        const remembered = j.get(j.get(j.get(j.get(settings, "values"), "links.sites"), origin), "origami-oauth-test");
         try std.testing.expectEqualStrings("Preview", try j.string(j.get(remembered, "app")));
 
         // The chosen app was removed: forget it and ask again.
-        broder_test_external_installed(1);
+        origami_test_external_installed(1);
         o.release(try testJavaScript(tab.web, open_link));
         const third = (try testDialog(w, tab, .app_link)).app_link.?;
         try std.testing.expect(third.picker == null and third.make_default == null);
         try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM app_link_sites", &.{}));
         third.always.?.setChecked(true);
         w.finishDialog(true);
-        try std.testing.expectEqualStrings("TextEdit.app", o.text(broder_test_external_app()));
+        try std.testing.expectEqualStrings("TextEdit.app", o.text(origami_test_external_app()));
         try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT count(*) FROM app_link_sites WHERE bundle_id IS NULL", &.{}));
 
         // Allowing the default app follows a later change of default.
-        broder_test_external_installed(3);
-        const count = broder_test_external_url_count();
+        origami_test_external_installed(3);
+        const count = origami_test_external_url_count();
         o.release(try testJavaScript(tab.web, open_link));
         testSettle();
         try std.testing.expect(w.dialog == null);
-        try std.testing.expectEqual(count + 1, broder_test_external_url_count());
-        try std.testing.expectEqualStrings("Preview.app", o.text(broder_test_external_app()));
+        try std.testing.expectEqual(count + 1, origami_test_external_url_count());
+        try std.testing.expectEqualStrings("Preview.app", o.text(origami_test_external_app()));
 
         // No app can open the link anymore.
-        broder_test_external_installed(2);
+        origami_test_external_installed(2);
         o.release(try testJavaScript(tab.web, open_link));
         const missing = try testDialog(w, tab, .notice);
         try std.testing.expect(missing.app_link == null);
         w.finishDialog(true);
-        try std.testing.expectEqual(count + 1, broder_test_external_url_count());
+        try std.testing.expectEqual(count + 1, origami_test_external_url_count());
         try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT count(*) FROM app_link_sites", &.{}));
 
         // The app fails to launch.
-        broder_test_external_installed(0);
-        broder_test_external_open_fails(true);
+        origami_test_external_installed(0);
+        origami_test_external_open_fails(true);
         o.release(try testJavaScript(tab.web, open_link));
         _ = try testDialog(w, tab, .notice);
         w.finishDialog(true);
-        broder_test_external_open_fails(false);
+        origami_test_external_open_fails(false);
 
         // Mail links open in the default mail app without asking, like Chrome.
         o.release(try testJavaScript(tab.web, "location.href='mailto:someone@example.test'; true"));
         testSettle();
         try std.testing.expect(w.dialog == null);
-        try std.testing.expectEqualStrings("mailto:someone@example.test", a.absolute(broder_test_external_url()));
+        try std.testing.expectEqualStrings("mailto:someone@example.test", a.absolute(origami_test_external_url()));
 
         const removal = j.object();
         const sites = j.object();
@@ -3659,7 +3659,7 @@ test "app link prompts remember sites, choose apps and recover when apps change"
         _ = try testDialog(w, tab, .app_link);
         w.finishDialog(false);
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "OAuth HTTP and JavaScript redirects hand off app callbacks" {
@@ -3667,26 +3667,26 @@ test "OAuth HTTP and JavaScript redirects hand off app callbacks" {
     defer o.release(p);
     try prepareTestApplication();
     defer finishTestApplication();
-    broder_test_external_urls_install(true);
-    defer broder_test_external_urls_install(false);
+    origami_test_external_urls_install(true);
+    defer origami_test_external_urls_install(false);
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     for ([_]Window.Mode{ .regular, .private }) |mode| {
         const w = try makeWindowMode(null, null, true, mode, null);
         defer closeWindow(w);
         const tab = w.selected().?;
         for ([_][]const u8{ "http?status=302", "http?status=307", "javascript?method=assign", "javascript?method=replace", "javascript?method=href" }) |redirect| {
             var buffer: [512]u8 = undefined;
-            const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/oauth/{s}&target=broder-oauth-test%3A%2F%2Fcallback%3Fcode%3Dfixture%252Btoken%252F%253D%26state%3Droundtrip%23done", .{ port, redirect }));
+            const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/oauth/{s}&target=origami-oauth-test%3A%2F%2Fcallback%3Fcode%3Dfixture%252Btoken%252F%253D%26state%3Droundtrip%23done", .{ port, redirect }));
             try load(w, tab, url);
             errdefer std.debug.print("App callback failed ({s}): {s}\n", .{ @tagName(mode), redirect });
-            try testOpenAppLink(w, tab, "broder-oauth-test://callback?code=fixture%2Btoken%2F%3D&state=roundtrip#done");
+            try testOpenAppLink(w, tab, "origami-oauth-test://callback?code=fixture%2Btoken%2F%3D&state=roundtrip#done");
             try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
         }
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "OAuth HTTP and JavaScript redirects reach local callbacks" {
@@ -3695,13 +3695,13 @@ test "OAuth HTTP and JavaScript redirects reach local callbacks" {
     try prepareTestApplication();
     defer finishTestApplication();
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     var callback_port: c_int = 0;
-    const callback_server = broder_test_private_server_start(&callback_port);
+    const callback_server = origami_test_private_server_start(&callback_port);
     try std.testing.expect(callback_server != null);
-    defer broder_test_private_server_stop(callback_server);
+    defer origami_test_private_server_stop(callback_server);
     for ([_]Window.Mode{ .regular, .private }) |mode| {
         const w = try makeWindowMode(null, null, true, mode, null);
         defer closeWindow(w);
@@ -3723,11 +3723,11 @@ test "OAuth HTTP and JavaScript redirects reach local callbacks" {
             try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
         }
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
-extern "c" fn broder_test_https_server_start(*c_int) Id;
-extern "c" fn broder_test_tls_delegate(Id, c_int) Id;
+extern "c" fn origami_test_https_server_start(*c_int) Id;
+extern "c" fn origami_test_tls_delegate(Id, c_int) Id;
 
 test "OAuth 303 redirects from a loaded provider page reach IPv4 callbacks" {
     const p = o.pool();
@@ -3735,22 +3735,22 @@ test "OAuth 303 redirects from a loaded provider page reach IPv4 callbacks" {
     try prepareTestApplication();
     defer finishTestApplication();
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     var tls_port: c_int = 0;
-    const tls_server = broder_test_https_server_start(&tls_port);
+    const tls_server = origami_test_https_server_start(&tls_port);
     try std.testing.expect(tls_server != null);
-    defer broder_test_private_server_stop(tls_server);
+    defer origami_test_private_server_stop(tls_server);
     var callback_port: c_int = 0;
-    const callbacks = broder_test_private_server_start(&callback_port);
+    const callbacks = origami_test_private_server_start(&callback_port);
     try std.testing.expect(callbacks != null);
-    defer broder_test_private_server_stop(callbacks);
+    defer origami_test_private_server_stop(callbacks);
     for ([_]Window.Mode{ .regular, .private }) |mode| {
         const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
         defer closeWindow(w);
         const tab = w.selected().?;
-        const tls_delegate = broder_test_tls_delegate(tab.web, tls_port);
+        const tls_delegate = origami_test_tls_delegate(tab.web, tls_port);
         defer {
             send(tab.web, "setNavigationDelegate:", void, .{app.delegate});
             o.release(tls_delegate);
@@ -3784,7 +3784,7 @@ test "OAuth 303 redirects from a loaded provider page reach IPv4 callbacks" {
     for (0..send(received, "count", usize, .{})) |i| {
         try std.testing.expectEqualStrings("GET", o.text(send(send(received, "objectAtIndex:", Id, .{i}), "objectForKey:", Id, .{str("method")})));
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "OAuth 303 redirects keep the callback destination when its connection fails" {
@@ -3793,13 +3793,13 @@ test "OAuth 303 redirects keep the callback destination when its connection fail
     try prepareTestApplication();
     defer finishTestApplication();
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     var unavailable_port: c_int = 0;
-    const unavailable = broder_test_private_server_start(&unavailable_port);
+    const unavailable = origami_test_private_server_start(&unavailable_port);
     try std.testing.expect(unavailable != null);
-    broder_test_private_server_stop(unavailable);
+    origami_test_private_server_stop(unavailable);
     for ([_]Window.Mode{ .regular, .private }) |mode| {
         const w = try makeWindowMode(null, null, true, mode, null);
         defer closeWindow(w);
@@ -3831,7 +3831,7 @@ test "OAuth 303 redirects keep the callback destination when its connection fail
             }
         }
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "OAuth failure pages preserve error addresses without replacing canceled navigation" {
@@ -3861,7 +3861,7 @@ test "OAuth failure pages preserve error addresses without replacing canceled na
     try testWaitScript(tab.web, "document.title === 'Unable to open this page' && document.readyState === 'complete'");
     try std.testing.expectEqualStrings("http://127.0.0.1:4455/callback?state=abc&iss=https%3A%2F%2Fadex.page&code=fixture", o.text(tab.url));
     try testWaitScript(tab.web, "!window.injected && !document.querySelector('script') && document.querySelector('p').textContent === 'Connection failed <script>window.injected=true</script> & closed.'");
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "context menu new windows request foreground after tracking ends" {
@@ -3870,9 +3870,9 @@ test "context menu new windows request foreground after tracking ends" {
     try prepareTestApplication();
     defer finishTestApplication();
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     for ([_]Window.Mode{ .regular, .private }) |mode| {
         const source = try makeWindowMode(null, a.url("about:blank#source"), true, mode, null);
         defer closeWindow(source);
@@ -3881,52 +3881,52 @@ test "context menu new windows request foreground after tracking ends" {
             var buffer: [160]u8 = undefined;
             const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}{s}", .{ port, path }));
             const before_windows = app.windows.items.len;
-            const before_presentations = broder_test_window_presentation_count();
-            const menu = broder_test_context_menu(source_tab.web, null, url, false);
+            const before_presentations = origami_test_window_presentation_count();
+            const menu = origami_test_context_menu(source_tab.web, null, url, false);
             try std.testing.expect(menu != null);
             // A real NSMenu action in AppKit's tracking mode. No website or
             // WindowServer input is needed to reproduce the ordering problem.
-            const dispatched = broder_test_menu_action_while_tracking(menu, 1);
+            const dispatched = origami_test_menu_action_while_tracking(menu, 1);
             o.release(menu);
             try std.testing.expect(dispatched);
-            try std.testing.expectEqual(before_presentations, broder_test_window_presentation_count());
+            try std.testing.expectEqual(before_presentations, origami_test_window_presentation_count());
             const deadline = model.now() + 8;
-            while ((app.windows.items.len == before_windows or broder_test_window_presentation_count() == before_presentations) and model.now() < deadline) pump();
+            while ((app.windows.items.len == before_windows or origami_test_window_presentation_count() == before_presentations) and model.now() < deadline) pump();
             try std.testing.expectEqual(before_windows + 1, app.windows.items.len);
             const destination = app.windows.items[app.windows.items.len - 1];
             defer send(destination.native, "performClose:", void, .{@as(Id, null)});
             try std.testing.expectEqual(mode, destination.mode);
             try std.testing.expect(source.selected() == source_tab);
             if (mode == .private) try std.testing.expect(destination.session == source.session);
-            try std.testing.expectEqual(before_presentations + 1, broder_test_window_presentation_count());
-            try std.testing.expect(broder_test_presented_window() == destination.native);
+            try std.testing.expectEqual(before_presentations + 1, origami_test_window_presentation_count());
+            try std.testing.expect(origami_test_presented_window() == destination.native);
             if (std.mem.eql(u8, path, "/tab-loading")) {
                 while (!eqText(send(destination.web(), "title", Id, .{}), "Tab loading fixture") and model.now() < deadline) pump();
                 try std.testing.expect(send(destination.web(), "isLoading", bool, .{}));
                 o.release(try testJavaScript(destination.web(), "fetch('/tab-loading-release'); true"));
             }
             try waitForPath(destination.web(), if (std.mem.eql(u8, path, "/redirect")) "/target" else path);
-            try std.testing.expect(broder_test_presented_window() == destination.native);
-            try std.testing.expect(broder_test_desktop_isolated());
+            try std.testing.expect(origami_test_presented_window() == destination.native);
+            try std.testing.expect(origami_test_desktop_isolated());
         }
         // Closing a requested window before tracking finishes must not let a
         // retained native window reopen or steal focus from a later request.
-        const menu = broder_test_context_menu(source_tab.web, null, a.url("about:blank#queued"), false);
+        const menu = origami_test_context_menu(source_tab.web, null, a.url("about:blank#queued"), false);
         defer o.release(menu);
-        const before_presentations = broder_test_window_presentation_count();
-        try std.testing.expect(broder_test_menu_action_while_tracking(menu, 1));
+        const before_presentations = origami_test_window_presentation_count();
+        try std.testing.expect(origami_test_menu_action_while_tracking(menu, 1));
         const cancelled = app.windows.items[app.windows.items.len - 1];
         closeWindow(cancelled);
-        try std.testing.expect(broder_test_menu_action_while_tracking(menu, 1));
+        try std.testing.expect(origami_test_menu_action_while_tracking(menu, 1));
         const surviving = app.windows.items[app.windows.items.len - 1];
         defer closeWindow(surviving);
         try std.testing.expect(surviving != cancelled);
         const deadline = model.now() + 2;
-        while (broder_test_window_presentation_count() == before_presentations and model.now() < deadline) pump();
-        try std.testing.expectEqual(before_presentations + 1, broder_test_window_presentation_count());
-        try std.testing.expect(broder_test_presented_window() == surviving.native);
+        while (origami_test_window_presentation_count() == before_presentations and model.now() < deadline) pump();
+        try std.testing.expectEqual(before_presentations + 1, origami_test_window_presentation_count());
+        try std.testing.expect(origami_test_presented_window() == surviving.native);
         try std.testing.expect(cancelled.closed);
-        try std.testing.expect(broder_test_desktop_isolated());
+        try std.testing.expect(origami_test_desktop_isolated());
     }
 }
 
@@ -3969,7 +3969,7 @@ fn testWebMenus(w: *Window) !void {
     send(inspect, "setTarget:", void, .{web});
     const clicked_node = str("native hit-test node");
     send(inspect, "setRepresentedObject:", void, .{clicked_node});
-    const page = broder_test_context_menu(web, proposed, null, false);
+    const page = origami_test_context_menu(web, proposed, null, false);
     defer o.release(page);
     try std.testing.expectEqual(@as(usize, 5), send(page, "numberOfItems", usize, .{}));
     try std.testing.expect(send(page, "itemAtIndex:", Id, .{@as(usize, 3)}) == copy);
@@ -3980,7 +3980,7 @@ fn testWebMenus(w: *Window) !void {
 
     const duplicate_window = menuItem(proposed, "Neues Fenster", null, "", 0, 0);
     send(duplicate_window, "setIdentifier:", void, .{str("WKMenuItemIdentifierOpenLinkInNewWindow")});
-    const link = broder_test_context_menu(web, proposed, a.url("about:blank#clicked-link"), false);
+    const link = origami_test_context_menu(web, proposed, a.url("about:blank#clicked-link"), false);
     defer o.release(link);
     try std.testing.expect(send(link, "numberOfItems", usize, .{}) >= 5);
     const link_inspect = send(link, "itemWithTitle:", Id, .{str("Inspect Element")});
@@ -3991,7 +3991,7 @@ fn testWebMenus(w: *Window) !void {
     try std.testing.expectEqualStrings("Open Link in New Tab", o.text(send(send(link, "itemAtIndex:", Id, .{@as(usize, 0)}), "title", Id, .{})));
     try std.testing.expectEqualStrings("Open Link in New Window", o.text(send(send(link, "itemAtIndex:", Id, .{@as(usize, 1)}), "title", Id, .{})));
     try std.testing.expect(!send(link, "allowsContextMenuPlugIns", bool, .{}));
-    const later_link = broder_test_context_menu(web, null, a.url("about:blank#other-link"), false);
+    const later_link = origami_test_context_menu(web, null, a.url("about:blank#other-link"), false);
     defer o.release(later_link);
     const before_tabs = w.tabs.items.len;
     send(link, "performActionForItemAtIndex:", void, .{@as(usize, 0)});
@@ -4003,32 +4003,32 @@ fn testWebMenus(w: *Window) !void {
     try std.testing.expectEqual(before_windows + 1, app.windows.items.len);
     const new_window = app.windows.items[app.windows.items.len - 1];
     try std.testing.expectEqualStrings("about:blank#clicked-link", o.text(new_window.selected().?.url));
-    const other_window_link = broder_test_context_menu(new_window.web(), null, a.url("about:blank#owning-window"), false);
+    const other_window_link = origami_test_context_menu(new_window.web(), null, a.url("about:blank#owning-window"), false);
     defer o.release(other_window_link);
     send(other_window_link, "performActionForItemAtIndex:", void, .{@as(usize, 0)});
     try std.testing.expectEqual(@as(usize, 2), new_window.tabs.items.len);
     try std.testing.expectEqualStrings("about:blank#owning-window", o.text(new_window.tabs.items[1].url));
     try std.testing.expectEqual(before_tabs + 1, w.tabs.items.len);
     send(new_window.native, "performClose:", void, .{@as(Id, null)});
-    const editable = broder_test_context_menu(web, proposed, a.url("https://broder.test/editable-link"), true);
+    const editable = origami_test_context_menu(web, proposed, a.url("https://origami.test/editable-link"), true);
     defer o.release(editable);
     try std.testing.expectEqual(@as(usize, 5), send(editable, "numberOfItems", usize, .{}));
     try std.testing.expect(send(editable, "itemAtIndex:", Id, .{@as(usize, 3)}) == copy);
 
-    broder_test_clipboard_install(true);
-    defer broder_test_clipboard_install(false);
+    origami_test_clipboard_install(true);
+    defer origami_test_clipboard_install(false);
     const pasteboard = send(o.cls("NSPasteboard"), "generalPasteboard", Id, .{});
     const media_cases = .{
-        .{ "Copy Image URL", "https://broder.test/image%20one.png?size=2#image", @as(isize, 0) },
-        .{ "Copy Video URL", "https://broder.test/movie.mp4?token=123#t=2", @as(isize, 2) },
-        .{ "Copy Audio URL", "https://broder.test/sound.ogg?token=456#audio", @as(isize, 1) },
+        .{ "Copy Image URL", "https://origami.test/image%20one.png?size=2#image", @as(isize, 0) },
+        .{ "Copy Video URL", "https://origami.test/movie.mp4?token=123#t=2", @as(isize, 2) },
+        .{ "Copy Audio URL", "https://origami.test/sound.ogg?token=456#audio", @as(isize, 1) },
     };
     inline for (media_cases) |case| {
         const url = a.url(case[1]);
         const image = if (case[2] == 0) url else null;
         const media = if (case[2] != 0) url else null;
         for ([_]bool{ false, true }) |linked| {
-            const menu = broder_test_context_media_menu(web, if (linked) null else proposed, if (linked) a.url("about:blank#media-link") else null, image, media, case[2], false);
+            const menu = origami_test_context_media_menu(web, if (linked) null else proposed, if (linked) a.url("about:blank#media-link") else null, image, media, case[2], false);
             defer o.release(menu);
             send(menu, "update", void, .{});
             const item = send(menu, "itemWithTitle:", Id, .{str(case[0])});
@@ -4045,7 +4045,7 @@ fn testWebMenus(w: *Window) !void {
                 try std.testing.expect(send(menu, "itemAtIndex:", Id, .{@as(usize, 4)}) == inspect);
             }
             // A later hit and another selected tab must not change this URL.
-            const later = broder_test_context_media_menu(web, null, null, a.url("https://broder.test/later.png"), null, 0, false);
+            const later = origami_test_context_media_menu(web, null, null, a.url("https://origami.test/later.png"), null, 0, false);
             o.release(later);
             try w.store.select(w.tabs.items[w.tabs.items.len - 1].id);
             try w.sync();
@@ -4104,7 +4104,7 @@ fn testWebMenus(w: *Window) !void {
     const time_origin = try testJavaScript(web, "String(performance.timeOrigin)");
     defer o.release(time_origin);
     // Refuse to exercise show unless the native window suppression is active.
-    try std.testing.expect(broder_test_inspector_guard_ready());
+    try std.testing.expect(origami_test_inspector_guard_ready());
     const inspector = o.retain(web_inspector.get(web));
     defer o.release(inspector);
     try std.testing.expect(inspector != null);
@@ -4119,7 +4119,7 @@ fn testWebMenus(w: *Window) !void {
     try std.testing.expect(frontend != null and send(inspector, "isConnected", bool, .{}));
     try std.testing.expectEqualStrings("Main.html", o.text(send(send(frontend, "URL", Id, .{}), "lastPathComponent", Id, .{})));
     try std.testing.expect(send(frontend, "window", Id, .{}) != null and send(frontend, "window", Id, .{}) != w.native);
-    try std.testing.expect(broder_test_inspector_presentation_attempted());
+    try std.testing.expect(origami_test_inspector_presentation_attempted());
     try std.testing.expectEqual(viewport, native_ui.bounds(web));
     try std.testing.expect(send(web, "window", Id, .{}) == w.native);
     const after_origin = try testJavaScript(web, "String(performance.timeOrigin)");
@@ -4136,7 +4136,7 @@ fn testWebMenus(w: *Window) !void {
     try std.testing.expectEqualStrings("about:blank#inspector-resource", o.text(inspector_window.selected().?.url));
     try std.testing.expectEqual(w.mode, inspector_window.mode);
     send(inspector_window.native, "performClose:", void, .{@as(Id, null)});
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
     try w.store.close(tab.id);
     try w.sync();
     const closed = model.now() + 8;
@@ -4168,37 +4168,37 @@ fn snapshotRegion(view: Id, rect: o.Rect, path: []const u8) !void {
     try std.testing.expect(send(data, "writeToFile:atomically:", bool, .{ str(path), true }));
 }
 
-extern "c" fn broder_test_icon_fetch(Id, ?*anyopaque, *const fn (?*anyopaque, Id) callconv(.c) void) Id;
-extern "c" fn broder_test_icons_start(Id) void;
-extern "c" fn broder_test_icons_stop() void;
-extern "c" fn broder_test_icon_requests() c_int;
-extern "c" fn broder_test_prepare(Id, bool) void;
-extern "c" fn broder_test_desktop_isolated() bool;
-extern "c" fn broder_test_click(Id, f64, f64, Id, usize) bool;
-extern "c" fn broder_sidebar_resize(Id, f64, bool) void;
-extern "c" fn broder_test_key(Id, [*:0]const u8, usize, u16) bool;
+extern "c" fn origami_test_icon_fetch(Id, ?*anyopaque, *const fn (?*anyopaque, Id) callconv(.c) void) Id;
+extern "c" fn origami_test_icons_start(Id) void;
+extern "c" fn origami_test_icons_stop() void;
+extern "c" fn origami_test_icon_requests() c_int;
+extern "c" fn origami_test_prepare(Id, bool) void;
+extern "c" fn origami_test_desktop_isolated() bool;
+extern "c" fn origami_test_click(Id, f64, f64, Id, usize) bool;
+extern "c" fn origami_sidebar_resize(Id, f64, bool) void;
+extern "c" fn origami_test_key(Id, [*:0]const u8, usize, u16) bool;
 fn testClick(control_: Id) !void {
     const bounds = native_ui.bounds(control_);
-    try std.testing.expect(broder_test_click(control_, bounds.origin.x + bounds.size.width / 2, bounds.origin.y + bounds.size.height / 2, control_, 0));
+    try std.testing.expect(origami_test_click(control_, bounds.origin.x + bounds.size.width / 2, bounds.origin.y + bounds.size.height / 2, control_, 0));
 }
 /// Close shows only while the pointer is over the tab, which comes first.
 fn testCloseClick(cell: tab_cell.Cell) !void {
     send(ui.native.id(cell.root), "mouseEntered:", void, .{@as(Id, null)});
     try testClick(ui.native.id(cell.close));
 }
-extern "c" fn broder_test_wait_keys(Id) bool;
-extern "c" fn broder_test_key_event(Id, [*:0]const u8, usize, u16) Id;
+extern "c" fn origami_test_wait_keys(Id) bool;
+extern "c" fn origami_test_key_event(Id, [*:0]const u8, usize, u16) Id;
 fn testShortcut(w: *Window, chars: [*:0]const u8, modifiers: usize, code: u16) !bool {
-    const event = broder_test_key_event(w.native, chars, modifiers, code);
+    const event = origami_test_key_event(w.native, chars, modifiers, code);
     defer o.release(event);
     return send(w.native, "performKeyEquivalent:", bool, .{event});
 }
 fn testUnhandledZoomShortcut(w: *Window, chars: [*:0]const u8, code: u16) !void {
     const level = send(w.web(), "pageZoom", f64, .{});
     const expected = if (std.mem.eql(u8, std.mem.span(chars), "0")) 1 else level + @as(f64, if (std.mem.eql(u8, std.mem.span(chars), "-")) -0.1 else 0.1);
-    try std.testing.expect(broder_test_key(w.native, chars, command, code));
-    try std.testing.expect(broder_test_key_up(w.native, chars, command, code));
-    try std.testing.expect(broder_test_wait_keys(w.web()));
+    try std.testing.expect(origami_test_key(w.native, chars, command, code));
+    try std.testing.expect(origami_test_key_up(w.native, chars, command, code));
+    try std.testing.expect(origami_test_wait_keys(w.web()));
     try expectPageZoom(w.web(), expected);
     // Reset can leave pageZoom unchanged while magnification commits.
     if (std.mem.eql(u8, std.mem.span(chars), "0")) try expectMagnification(w.web(), 1);
@@ -4221,17 +4221,17 @@ fn pump() void {
     _ = send(runloop, "runMode:beforeDate:", bool, .{ str("kCFRunLoopDefaultMode"), until });
 }
 
-extern "c" fn broder_test_cookie_set(Id, [*:0]const u8) bool;
-extern "c" fn broder_test_cookie_has(Id, [*:0]const u8) c_int;
-extern "c" fn broder_test_remove_data_store(Id) void;
-extern "c" fn broder_test_private_download() Id;
+extern "c" fn origami_test_cookie_set(Id, [*:0]const u8) bool;
+extern "c" fn origami_test_cookie_has(Id, [*:0]const u8) c_int;
+extern "c" fn origami_test_remove_data_store(Id) void;
+extern "c" fn origami_test_private_download() Id;
 fn websiteData(web: Id) Id {
     return send(send(web, "configuration", Id, .{}), "websiteDataStore", Id, .{});
 }
 fn testPrivateWindows() !void {
     const icon_bytes = @embedFile("fixtures/favicon.png");
-    broder_test_icons_start(send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ icon_bytes.ptr, icon_bytes.len }));
-    defer broder_test_icons_stop();
+    origami_test_icons_start(send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ icon_bytes.ptr, icon_bytes.len }));
+    defer origami_test_icons_stop();
     const store_id = o.retain(send(o.cls("NSUUID"), "UUID", Id, .{}));
     defer o.release(store_id);
     const previous_data = app.website_data;
@@ -4239,7 +4239,7 @@ fn testPrivateWindows() !void {
     defer {
         o.release(app.website_data);
         app.website_data = previous_data;
-        broder_test_remove_data_store(store_id);
+        origami_test_remove_data_store(store_id);
     }
     const regular = try makeWindow(null, null);
     defer if (!regular.closed) closeWindow(regular);
@@ -4254,7 +4254,7 @@ fn testPrivateWindows() !void {
     try std.testing.expectEqual(before_private + 1, app.windows.items.len);
     const private = app.windows.items[app.windows.items.len - 1];
     try std.testing.expectEqual(Window.Mode.private, private.mode);
-    try std.testing.expectEqualStrings("New Tab — Broder — Private Browsing", o.text(send(private.native, "title", Id, .{})));
+    try std.testing.expectEqualStrings("New Tab — Origami — Private Browsing", o.text(send(private.native, "title", Id, .{})));
     defer if (!private.closed) send(private.native, "performClose:", void, .{@as(Id, null)});
     const separate = try makeWindowMode(null, null, true, .private, null);
     defer if (!separate.closed) send(separate.native, "performClose:", void, .{@as(Id, null)});
@@ -4270,16 +4270,16 @@ fn testPrivateWindows() !void {
         while (try files.next()) try std.testing.expectEqualStrings("", files.text(2));
     }
     try std.testing.expectEqual(@as(i64, 2), try private.store.db.scalar("PRAGMA temp_store", &.{}));
-    try std.testing.expect(broder_test_cookie_set(private.session.?.website_data, "private-secret"));
-    try std.testing.expectEqual(@as(c_int, 1), broder_test_cookie_has(private.session.?.website_data, "private-secret"));
-    try std.testing.expectEqual(@as(c_int, 0), broder_test_cookie_has(separate.session.?.website_data, "private-secret"));
-    try std.testing.expectEqual(@as(c_int, 0), broder_test_cookie_has(websiteData(regular.web()), "private-secret"));
+    try std.testing.expect(origami_test_cookie_set(private.session.?.website_data, "private-secret"));
+    try std.testing.expectEqual(@as(c_int, 1), origami_test_cookie_has(private.session.?.website_data, "private-secret"));
+    try std.testing.expectEqual(@as(c_int, 0), origami_test_cookie_has(separate.session.?.website_data, "private-secret"));
+    try std.testing.expectEqual(@as(c_int, 0), origami_test_cookie_has(websiteData(regular.web()), "private-secret"));
 
-    private.session.?.icons.fetch = broder_test_icon_fetch;
+    private.session.?.icons.fetch = origami_test_icon_fetch;
     const source = private.selected().?;
     try std.testing.expect(source.web == null and private.palette_embedded);
     try load(private, source, a.url("about:blank"));
-    _ = send(source.web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Private sentinel</title><link rel=icon href=https://broder.test/private-only.png><h1>Private fixture</h1>"), a.url("https://private.broder.test/sentinel") });
+    _ = send(source.web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Private sentinel</title><link rel=icon href=https://origami.test/private-only.png><h1>Private fixture</h1>"), a.url("https://private.origami.test/sentinel") });
     const deadline = model.now() + 8;
     while ((!eqText(send(source.web, "title", Id, .{}), "Private sentinel") or send(source.web, "isLoading", bool, .{})) and model.now() < deadline) pump();
     try std.testing.expectEqualStrings("Private sentinel", o.text(send(source.web, "title", Id, .{})));
@@ -4294,10 +4294,10 @@ fn testPrivateWindows() !void {
     try std.testing.expect(source.favicon != null);
     try std.testing.expect(private.session.?.icons.entries.items.len > 0);
     try std.testing.expectEqual(@as(usize, 0), separate.session.?.icons.entries.items.len);
-    for (app.icon_cache.entries.items) |entry| try std.testing.expect(!eqText(entry.key, "https://broder.test/private-only.png"));
-    separate.session.?.icons.fetch = broder_test_icon_fetch;
+    for (app.icon_cache.entries.items) |entry| try std.testing.expect(!eqText(entry.key, "https://origami.test/private-only.png"));
+    separate.session.?.icons.fetch = origami_test_icon_fetch;
     try load(separate, separate.selected().?, a.url("about:blank"));
-    _ = send(separate.web(), "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Separate private root</title><link rel=icon href=https://broder.test/private-only.png>"), a.url("https://private.broder.test/other") });
+    _ = send(separate.web(), "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Separate private root</title><link rel=icon href=https://origami.test/private-only.png>"), a.url("https://private.origami.test/other") });
     const separate_deadline = model.now() + 8;
     while ((!eqText(send(separate.web(), "title", Id, .{}), "Separate private root") or send(separate.web(), "isLoading", bool, .{})) and model.now() < separate_deadline) pump();
     try std.testing.expectEqualStrings("Separate private root", o.text(send(separate.web(), "title", Id, .{})));
@@ -4309,22 +4309,22 @@ fn testPrivateWindows() !void {
     try std.testing.expect(separate.selected().?.favicon != null);
     // Identical icon URLs in independent groups are fetched and decoded separately.
     try std.testing.expect(separate.selected().?.favicon != source.favicon);
-    for (app.icon_cache.entries.items) |entry| try std.testing.expect(!eqText(entry.key, "https://broder.test/private-only.png"));
+    for (app.icon_cache.entries.items) |entry| try std.testing.expect(!eqText(entry.key, "https://origami.test/private-only.png"));
 
     const closed = try private.store.add(.web, null, true);
-    try private.store.db.execute("UPDATE tabs SET url='https://private.broder.test/closed',title='Closed private sentinel' WHERE id=?", &.{value(closed)});
+    try private.store.db.execute("UPDATE tabs SET url='https://private.origami.test/closed',title='Closed private sentinel' WHERE id=?", &.{value(closed)});
     try private.store.close(closed);
     const reopened_tab = try private.store.reopen();
     try std.testing.expect(reopened_tab != null);
-    try std.testing.expectEqualStrings("https://private.broder.test/closed", o.text(try private.store.db.string("SELECT url FROM tabs WHERE id=?", &.{value(reopened_tab)})));
+    try std.testing.expectEqualStrings("https://private.origami.test/closed", o.text(try private.store.db.string("SELECT url FROM tabs WHERE id=?", &.{value(reopened_tab)})));
     // Remove the fixture before sync to avoid contacting any external server.
     try private.store.close(reopened_tab);
     try private.store.select(source.id);
     try private.sync();
-    try policies.set(private.store.db, .camera, "https://private.broder.test", .allow);
-    try model.setZoom(private.store.db, a.url("https://private.broder.test"), 1.5);
-    try std.testing.expectEqual(policies.Decision.ask, try policies.get(disk, .camera, "https://private.broder.test"));
-    try std.testing.expectEqual(@as(f64, 1), try model.zoom(separate.store.db, a.url("https://private.broder.test")));
+    try policies.set(private.store.db, .camera, "https://private.origami.test", .allow);
+    try model.setZoom(private.store.db, a.url("https://private.origami.test"), 1.5);
+    try std.testing.expectEqual(policies.Decision.ask, try policies.get(disk, .camera, "https://private.origami.test"));
+    try std.testing.expectEqual(@as(f64, 1), try model.zoom(separate.store.db, a.url("https://private.origami.test")));
     const results = try regular.store.search("Private sentinel");
     {
         defer results.deinit();
@@ -4332,7 +4332,7 @@ fn testPrivateWindows() !void {
     }
 
     // Context-menu child window retains private storage and survives its parent.
-    const menu = broder_test_context_menu(source.web, null, a.url("about:blank#private-child"), false);
+    const menu = origami_test_context_menu(source.web, null, a.url("about:blank#private-child"), false);
     defer o.release(menu);
     send(menu, "performActionForItemAtIndex:", void, .{@as(usize, 1)});
     const child = app.windows.items[app.windows.items.len - 1];
@@ -4376,7 +4376,7 @@ fn testPrivateWindows() !void {
     const still_stored = try testJavaScript(moved.web(), "localStorage.getItem('private-sentinel')");
     defer o.release(still_stored);
     try std.testing.expectEqualStrings("secret", o.text(still_stored));
-    const download = broder_test_private_download();
+    const download = origami_test_private_download();
     defer o.release(download);
     becameDownload(app.delegate, o.sel("webView:navigationAction:didBecomeDownload:"), moved.web(), null, download);
     try std.testing.expectEqual(@as(i64, 1), try moved.store.db.scalar("SELECT count(*) FROM downloads WHERE source LIKE '%secret-download'", &.{}));
@@ -4387,21 +4387,21 @@ fn testPrivateWindows() !void {
 
     send(private.native, "performClose:", void, .{@as(Id, null)});
     try std.testing.expect(private.downloadManager() == null);
-    try std.testing.expectEqual(@as(c_int, 1), broder_test_cookie_has(websiteData(child.web()), "private-secret"));
+    try std.testing.expectEqual(@as(c_int, 1), origami_test_cookie_has(websiteData(child.web()), "private-secret"));
     try std.testing.expect(try child.store.db.scalar("SELECT count(*) FROM visits", &.{}) > 0);
     try std.testing.expectEqual(regular_windows, try disk.scalar("SELECT count(*) FROM windows", &.{}));
     try std.testing.expectEqual(regular_visits, try disk.scalar("SELECT count(*) FROM visits", &.{}));
-    try std.testing.expectEqual(@as(i64, 0), try disk.scalar("SELECT count(*) FROM tabs WHERE url LIKE '%private.broder.test%'", &.{}));
+    try std.testing.expectEqual(@as(i64, 0), try disk.scalar("SELECT count(*) FROM tabs WHERE url LIKE '%private.origami.test%'", &.{}));
     send(child.native, "performClose:", void, .{@as(Id, null)});
     try testPrivateDownload(moved, disk);
     try std.testing.expect(private.session == null and child.session == null and moved.session == null);
     try std.testing.expectError(error.InvalidParentWindow, makeWindowMode(null, null, true, .private, private));
     const fresh = try makeWindowMode(null, null, true, .private, null);
     defer send(fresh.native, "performClose:", void, .{@as(Id, null)});
-    try std.testing.expectEqual(@as(c_int, 0), broder_test_cookie_has(fresh.session.?.website_data, "private-secret"));
+    try std.testing.expectEqual(@as(c_int, 0), origami_test_cookie_has(fresh.session.?.website_data, "private-secret"));
     try std.testing.expectEqual(@as(i64, 0), try fresh.store.db.scalar("SELECT count(*) FROM visits", &.{}));
     try std.testing.expect(try fresh.store.reopen() == null);
-    if (getenv("BRODER_SNAPSHOT")) |path| {
+    if (getenv("ORIGAMI_SNAPSHOT")) |path| {
         var screenshot_path: [4096]u8 = undefined;
         try snapshot(fresh, try std.fmt.bufPrint(&screenshot_path, "{s}.private.png", .{std.mem.span(path)}));
         try fresh.presentPalette(false);
@@ -4419,18 +4419,18 @@ fn testPrivateWindows() !void {
             }
         }
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
-extern "c" fn broder_test_private_server_start(*c_int) Id;
-extern "c" fn broder_test_private_server_stop(Id) void;
-extern "c" fn broder_test_context_download(Id, Id) bool;
+extern "c" fn origami_test_private_server_start(*c_int) Id;
+extern "c" fn origami_test_private_server_stop(Id) void;
+extern "c" fn origami_test_context_download(Id, Id) bool;
 fn testPrivateDownload(w: *Window, regular: sql.Database) !void {
     const source_web = w.web();
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
     const directory = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
     try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
@@ -4443,13 +4443,13 @@ fn testPrivateDownload(w: *Window, regular: sql.Database) !void {
     while (try w.store.db.scalar("SELECT count(*) FROM downloads WHERE source=? AND status='completed'", &.{value(str(a.absolute(url)))}) == 0 and model.now() < deadline) pump();
     const destination = try w.store.db.string("SELECT destination FROM downloads WHERE source=? AND status='completed'", &.{value(str(a.absolute(url)))});
     try std.testing.expect(destination != null);
-    try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT received_bytes=21 AND total_bytes=21 AND fraction=1 FROM downloads WHERE source=? AND status='completed'", &.{value(str(a.absolute(url)))}));
+    try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT received_bytes=22 AND total_bytes=22 AND fraction=1 FROM downloads WHERE source=? AND status='completed'", &.{value(str(a.absolute(url)))}));
     const saved = o.retain(a.url(o.text(destination)));
     defer o.release(saved);
     const data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{saved});
     const content = send(send(o.cls("NSString"), "alloc", Id, .{}), "initWithData:encoding:", Id, .{ data, @as(usize, 4) });
     defer o.release(content);
-    try std.testing.expectEqualStrings("Broder download test\n", o.text(content));
+    try std.testing.expectEqualStrings("Origami download test\n", o.text(content));
     try std.testing.expectEqual(@as(i64, 0), try regular.scalar("SELECT count(*) FROM downloads WHERE source=?", &.{value(str(a.absolute(url)))}));
     try w.store.db.execute("INSERT INTO downloads(id,source,name,status,started_at) VALUES ('retry-private',?,'report','failed',0)", &.{value(str(a.absolute(url)))});
     app.retryDownloadById(w, "retry-private");
@@ -4470,9 +4470,9 @@ fn testDownloadInitiation() !void {
         app.download_manager = null;
     }
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
     const directory = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
     try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
@@ -4497,7 +4497,7 @@ fn testDownloadInitiation() !void {
             try w.store.select(source.id);
             try w.sync();
             const before = try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{});
-            try std.testing.expect(broder_test_context_download(web, image_url));
+            try std.testing.expect(origami_test_context_download(web, image_url));
             const deadline = model.now() + 8;
             while (try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{}) == before and model.now() < deadline) pump();
             try std.testing.expectEqual(before + 1, try w.store.db.scalar("SELECT count(*) FROM downloads WHERE status='completed'", &.{}));
@@ -4512,11 +4512,11 @@ fn testDownloadInitiation() !void {
             try std.testing.expectEqualStrings("/download-page", o.text(send(send(web, "URL", Id, .{}), "path", Id, .{})));
         }
         const cases = .{
-            .{ "document.getElementById('attachment').click(); true", "Broder attachment test\n", "attachment.txt" },
-            .{ "save('/inline-download', 'javascript.txt'); true", "Broder attachment test\n", "javascript.txt" },
-            .{ "saveBlob(); true", "Broder blob test\n", "blob.txt" },
-            .{ "fetch('/inline-download').then(r => r.blob()).then(b => save(URL.createObjectURL(b), 'fetch.txt')); true", "Broder attachment test\n", "fetch.txt" },
-            .{ "save('data:text/plain,Broder%20data%20test%0A', 'data.txt'); true", "Broder data test\n", "data.txt" },
+            .{ "document.getElementById('attachment').click(); true", "Origami attachment test\n", "attachment.txt" },
+            .{ "save('/inline-download', 'javascript.txt'); true", "Origami attachment test\n", "javascript.txt" },
+            .{ "saveBlob(); true", "Origami blob test\n", "blob.txt" },
+            .{ "fetch('/inline-download').then(r => r.blob()).then(b => save(URL.createObjectURL(b), 'fetch.txt')); true", "Origami attachment test\n", "fetch.txt" },
+            .{ "save('data:text/plain,Origami%20data%20test%0A', 'data.txt'); true", "Origami data test\n", "data.txt" },
         };
         inline for (cases) |case| {
             errdefer std.debug.print("Download fixture failed ({s}): {s}; status={s}; error={s}\n", .{ @tagName(mode), case[0], o.text(w.store.db.string("SELECT status FROM downloads ORDER BY started_at DESC LIMIT 1", &.{}) catch null), o.text(w.store.db.string("SELECT error FROM downloads ORDER BY started_at DESC LIMIT 1", &.{}) catch null) });
@@ -4569,9 +4569,9 @@ fn testDownloadProgressEvents() !void {
         app.download_manager = null;
     }
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
     const directory = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
     try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
@@ -4627,7 +4627,7 @@ fn testDownloadProgressEvents() !void {
     try app.database.?.execute("DELETE FROM settings WHERE key='downloads.directory'", &.{});
 }
 
-test "rui downloads page and notice dialog work live in Broder" {
+test "rui downloads page and notice dialog work live in Origami" {
     const p = o.pool();
     defer o.release(p);
     try prepareTestApplication();
@@ -4644,19 +4644,19 @@ test "rui downloads page and notice dialog work live in Broder" {
     try std.testing.expect(w.dialog_ui == null);
 }
 
-extern "c" fn broder_test_drag_create(Id, Id, Id, f64) Id;
-extern "c" fn broder_test_drag_dispose(Id) void;
-extern "c" fn broder_test_drag_location(Id, Id, f64, f64) void;
-extern "c" fn broder_test_drag_file_urls_only(Id, Id) void;
-extern "c" fn broder_test_drag_target(Id) Id;
-extern "c" fn broder_test_drag_images(Id) bool;
-extern "c" fn broder_test_tab_drag_start(Id) bool;
-extern "c" fn broder_test_tab_ghost_pixels(Id) bool;
-extern "c" fn broder_test_tab_drag_fixed_size(Id, bool) bool;
-extern "c" fn broder_test_tab_drag_end(Id, bool) void;
-extern "c" fn broder_test_tab_drag_release(Id, f64, f64, bool) void;
-extern "c" fn broder_test_tab_preview_contents(Id) bool;
-extern "c" fn broder_test_tab_drag_move(Id, Id, f64, f64) void;
+extern "c" fn origami_test_drag_create(Id, Id, Id, f64) Id;
+extern "c" fn origami_test_drag_dispose(Id) void;
+extern "c" fn origami_test_drag_location(Id, Id, f64, f64) void;
+extern "c" fn origami_test_drag_file_urls_only(Id, Id) void;
+extern "c" fn origami_test_drag_target(Id) Id;
+extern "c" fn origami_test_drag_images(Id) bool;
+extern "c" fn origami_test_tab_drag_start(Id) bool;
+extern "c" fn origami_test_tab_ghost_pixels(Id) bool;
+extern "c" fn origami_test_tab_drag_fixed_size(Id, bool) bool;
+extern "c" fn origami_test_tab_drag_end(Id, bool) void;
+extern "c" fn origami_test_tab_drag_release(Id, f64, f64, bool) void;
+extern "c" fn origami_test_tab_preview_contents(Id) bool;
+extern "c" fn origami_test_tab_drag_move(Id, Id, f64, f64) void;
 
 fn testTabDragAppearances() !void {
     const old_appearance = o.retain(send(app.application, "appearance", Id, .{}));
@@ -4694,15 +4694,15 @@ fn testTabGhostAppearance() !void {
         send(w.native, "setAppearance:", void, .{appearance});
         cell.selected = null;
         cell.update(0, "Glass tab drag", true, favicon, "globe");
-        try std.testing.expect(broder_test_tab_drag_start(button));
-        defer broder_test_tab_drag_end(button, false);
-        if (cell.glass != null) try std.testing.expect(broder_test_tab_ghost_pixels(button));
+        try std.testing.expect(origami_test_tab_drag_start(button));
+        defer origami_test_tab_drag_end(button, false);
+        if (cell.glass != null) try std.testing.expect(origami_test_tab_ghost_pixels(button));
         // Render the production ghost panel itself, including its clear
         // background, without ever ordering it onto the desktop.
         const image = send(button, "dragTabImage", Id, .{});
         const size = send(image, "size", o.Size, .{});
         const rect = o.rect(0, 0, size.width, size.height);
-        const overlay = @import("tab_drag.zig").broder_tab_overlay_create(rect, image, rect);
+        const overlay = @import("tab_drag.zig").origami_tab_overlay_create(rect, image, rect);
         defer o.release(overlay);
         send(overlay, "setAppearance:", void, .{appearance});
         try tabGoldenView(send(overlay, "contentView", Id, .{}), name, "tab-drag-ghost");
@@ -4732,39 +4732,39 @@ fn testTabDragging() !void {
     const web = first.web;
     const cell = ui.native.id(first.cell.?.root);
     const indicator = send(w.strip_doc, "insertion", Id, .{});
-    try std.testing.expect(broder_test_tab_drag_start(button));
-    try std.testing.expect(broder_test_tab_drag_fixed_size(button, false));
+    try std.testing.expect(origami_test_tab_drag_start(button));
+    try std.testing.expect(origami_test_tab_drag_fixed_size(button, false));
     try std.testing.expect(w.palette_embedded and w.input != null and w.selected() == first);
     try std.testing.expect(send(cell, "isHidden", bool, .{}));
     // Hovering anywhere in the source's gap keeps its current position.
     for ([_]f64{ 0.25, 0.75 }) |fraction| {
-        const unchanged = broder_test_drag_create(w.strip_doc, button, null, w.tabLayout().x(0) + w.tabLayout().width * fraction);
-        defer broder_test_drag_dispose(unchanged);
+        const unchanged = origami_test_drag_create(w.strip_doc, button, null, w.tabLayout().x(0) + w.tabLayout().width * fraction);
+        defer origami_test_drag_dispose(unchanged);
         try std.testing.expectEqual(@as(usize, 16), send(w.strip_doc, "draggingUpdated:", usize, .{unchanged}));
         try std.testing.expect(send(indicator, "isHidden", bool, .{}));
     }
     // Entering the next tab's leading edge swaps immediately and holds the
     // preview steady through repeated updates.
-    const boundary = broder_test_drag_create(w.strip_doc, button, null, w.tabLayout().x(1) - 0.1);
-    defer broder_test_drag_dispose(boundary);
-    broder_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(1) - 0.1, 20);
+    const boundary = origami_test_drag_create(w.strip_doc, button, null, w.tabLayout().x(1) - 0.1);
+    defer origami_test_drag_dispose(boundary);
+    origami_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(1) - 0.1, 20);
     _ = send(w.strip_doc, "draggingUpdated:", usize, .{boundary});
     try std.testing.expectEqual(@as(?usize, 0), first.cell.?.drag_index);
-    broder_test_drag_location(boundary, w.strip_doc, w.tabLayout().x(1), 20);
-    broder_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(1), 20);
+    origami_test_drag_location(boundary, w.strip_doc, w.tabLayout().x(1), 20);
+    origami_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(1), 20);
     for (0..3) |_| {
         _ = send(w.strip_doc, "draggingUpdated:", usize, .{boundary});
         try std.testing.expectEqual(@as(?usize, 1), first.cell.?.drag_index);
         try std.testing.expectEqual(w.tabLayout().x(0), second.cell.?.root.frame().origin.x);
     }
     // Horizontal tabs touch, so just before that edge is the left tab again.
-    broder_test_drag_location(boundary, w.strip_doc, w.tabLayout().x(1) - 0.1, 20);
-    broder_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(1) - 0.1, 20);
+    origami_test_drag_location(boundary, w.strip_doc, w.tabLayout().x(1) - 0.1, 20);
+    origami_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(1) - 0.1, 20);
     _ = send(w.strip_doc, "draggingUpdated:", usize, .{boundary});
     try std.testing.expectEqual(@as(?usize, 0), first.cell.?.drag_index);
-    const moving = broder_test_drag_create(w.strip_doc, button, null, w.tabLayout().x(2));
-    defer broder_test_drag_dispose(moving);
-    broder_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(2), 20);
+    const moving = origami_test_drag_create(w.strip_doc, button, null, w.tabLayout().x(2));
+    defer origami_test_drag_dispose(moving);
+    origami_test_tab_drag_move(button, w.strip_doc, w.tabLayout().x(2), 20);
     try std.testing.expectEqual(@as(usize, 16), send(w.strip_doc, "draggingEntered:", usize, .{moving}));
     try std.testing.expectEqual(@as(usize, 3), w.tab_drop_slot);
     try std.testing.expect(send(indicator, "isHidden", bool, .{}));
@@ -4783,19 +4783,19 @@ fn testTabDragging() !void {
     try std.testing.expect(w.selected() == first and first.web == web and ui.native.id(first.cell.?.button) == button);
     try std.testing.expect(!w.tab_drag_active and send(indicator, "isHidden", bool, .{}));
     try std.testing.expect(send(cell, "isHidden", bool, .{}));
-    broder_test_tab_drag_end(button, true);
+    origami_test_tab_drag_end(button, true);
     try std.testing.expect(!send(cell, "isHidden", bool, .{}));
     // Cancelling and incompatible-window drops cannot change either order.
-    try std.testing.expect(broder_test_tab_drag_start(button));
-    const cancelled = broder_test_drag_create(w.strip_doc, button, null, 30);
-    defer broder_test_drag_dispose(cancelled);
-    broder_test_tab_drag_move(button, w.strip_doc, 30, 20);
+    try std.testing.expect(origami_test_tab_drag_start(button));
+    const cancelled = origami_test_drag_create(w.strip_doc, button, null, 30);
+    defer origami_test_drag_dispose(cancelled);
+    origami_test_tab_drag_move(button, w.strip_doc, 30, 20);
     _ = send(w.strip_doc, "draggingEntered:", usize, .{cancelled});
     try std.testing.expectEqual(w.tabLayout().x(0), first.cell.?.root.frame().origin.x);
     try std.testing.expectEqual(w.tabLayout().x(1), second.cell.?.root.frame().origin.x);
     try std.testing.expectEqual(w.tabLayout().x(2), third.cell.?.root.frame().origin.x);
     send(w.strip_doc, "draggingExited:", void, .{cancelled});
-    broder_test_tab_drag_move(button, w.root, 400, 200);
+    origami_test_tab_drag_move(button, w.root, 400, 200);
     try std.testing.expect(w.tabs.items[2] == first and !w.tab_drag_active);
     try std.testing.expectEqual(w.tabLayout().x(0), second.cell.?.root.frame().origin.x);
     try std.testing.expectEqual(w.tabLayout().x(1), third.cell.?.root.frame().origin.x);
@@ -4806,8 +4806,8 @@ fn testTabDragging() !void {
     for ([_]f64{ 0.25, 0.75 }) |fraction| {
         _ = send(w.strip_doc, "draggingEntered:", usize, .{cancelled});
         try std.testing.expectEqual(w.tabLayout().x(0), first.cell.?.root.frame().origin.x);
-        const unchanged = broder_test_drag_create(w.strip_doc, button, null, w.tabLayout().x(2) + w.tabLayout().width * fraction);
-        defer broder_test_drag_dispose(unchanged);
+        const unchanged = origami_test_drag_create(w.strip_doc, button, null, w.tabLayout().x(2) + w.tabLayout().width * fraction);
+        defer origami_test_drag_dispose(unchanged);
         _ = send(w.strip_doc, "draggingUpdated:", usize, .{unchanged});
         try std.testing.expect(send(indicator, "isHidden", bool, .{}));
         try std.testing.expectEqual(w.tabLayout().x(0), second.cell.?.root.frame().origin.x);
@@ -4816,15 +4816,15 @@ fn testTabDragging() !void {
         try std.testing.expect(send(w.strip_doc, "performDragOperation:", bool, .{unchanged}));
         try std.testing.expect(w.tabs.items[2] == first and send(cell, "isHidden", bool, .{}));
     }
-    broder_test_tab_drag_end(button, false);
+    origami_test_tab_drag_end(button, false);
     try std.testing.expect(!send(cell, "isHidden", bool, .{}));
     // Escape can end the source while the destination still has a live preview.
     // Restore its final frame while hidden, before handing back the real cell.
-    try std.testing.expect(broder_test_tab_drag_start(button));
-    broder_test_tab_drag_move(button, w.strip_doc, 30, 20);
+    try std.testing.expect(origami_test_tab_drag_start(button));
+    origami_test_tab_drag_move(button, w.strip_doc, 30, 20);
     _ = send(w.strip_doc, "draggingEntered:", usize, .{cancelled});
     try std.testing.expectEqual(w.tabLayout().x(0), first.cell.?.root.frame().origin.x);
-    broder_test_tab_drag_end(button, false);
+    origami_test_tab_drag_end(button, false);
     try std.testing.expect(!w.tab_drag_active and !send(cell, "isHidden", bool, .{}));
     try std.testing.expect(w.tabs.items[2] == first and first.cell.?.drag_index == null);
     try std.testing.expectEqual(w.tabLayout().x(2), first.cell.?.root.frame().origin.x);
@@ -4836,13 +4836,13 @@ fn testTabDragging() !void {
     try std.testing.expect(!send(other.strip_doc, "performDragOperation:", bool, .{moving}));
     try std.testing.expectEqual(@as(usize, 0), other.tabs.items.len);
     // Both edges reorder directly, with every cell inside the fixed strip.
-    const edge = broder_test_drag_create(w.strip_doc, button, null, 2);
-    defer broder_test_drag_dispose(edge);
+    const edge = origami_test_drag_create(w.strip_doc, button, null, 2);
+    defer origami_test_drag_dispose(edge);
     _ = send(w.strip_doc, "draggingUpdated:", usize, .{edge});
     try std.testing.expectEqual(@as(?usize, 0), first.cell.?.drag_index);
     send(w.strip_doc, "draggingExited:", void, .{edge});
-    const right_edge = broder_test_drag_create(w.strip_doc, button, null, native_ui.bounds(w.strip).size.width - 2);
-    defer broder_test_drag_dispose(right_edge);
+    const right_edge = origami_test_drag_create(w.strip_doc, button, null, native_ui.bounds(w.strip).size.width - 2);
+    defer origami_test_drag_dispose(right_edge);
     _ = send(w.strip_doc, "draggingUpdated:", usize, .{right_edge});
     try std.testing.expectEqual(@as(?usize, 7), first.cell.?.drag_index);
     try std.testing.expectEqual(native_ui.bounds(w.strip).size.width, native_ui.bounds(w.strip_doc).size.width);
@@ -4860,13 +4860,13 @@ fn testTabDragging() !void {
     try std.testing.expect(send(str("Dropped plain text"), "writeToURL:atomically:encoding:error:", bool, .{ text, true, @as(usize, 4), @as(Id, null) }));
     const urls = [_]Id{ html, text };
     const files = send(o.cls("NSArray"), "arrayWithObjects:count:", Id, .{ &urls, @as(usize, urls.len) });
-    const incoming = broder_test_drag_create(w.strip_doc, null, files, w.tabLayout().x(1) - 5);
-    defer broder_test_drag_dispose(incoming);
+    const incoming = origami_test_drag_create(w.strip_doc, null, files, w.tabLayout().x(1) - 5);
+    defer origami_test_drag_dispose(incoming);
     const count = w.tabs.items.len;
     try std.testing.expectEqual(@as(usize, 1), send(w.strip_doc, "draggingEntered:", usize, .{incoming}));
     try std.testing.expectEqual(@as(usize, 2), send(incoming, "numberOfValidItemsForDrop", usize, .{}));
     send(w.strip_doc, "updateDraggingItemsForDrag:", void, .{incoming});
-    try std.testing.expect(broder_test_drag_images(incoming));
+    try std.testing.expect(origami_test_drag_images(incoming));
     try tabSnapshot(w, "light", "file-drop-insertion");
     try std.testing.expect(send(w.strip_doc, "performDragOperation:", bool, .{incoming}));
     try std.testing.expectEqual(count + 2, w.tabs.items.len);
@@ -4889,8 +4889,8 @@ fn testTabDragging() !void {
     const data = send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ &bytes, @as(usize, bytes.len) });
     try std.testing.expect(send(data, "writeToURL:atomically:", bool, .{ binary, true }));
     const unsupported_files = send(o.cls("NSArray"), "arrayWithObject:", Id, .{binary});
-    const unsupported = broder_test_drag_create(other.strip_doc, null, unsupported_files, 30);
-    defer broder_test_drag_dispose(unsupported);
+    const unsupported = origami_test_drag_create(other.strip_doc, null, unsupported_files, 30);
+    defer origami_test_drag_dispose(unsupported);
     try std.testing.expect(send(other.strip_doc, "performDragOperation:", bool, .{unsupported}));
     const unsupported_web = other.selected().?.web;
     const deadline = model.now() + 8;
@@ -4900,8 +4900,8 @@ fn testTabDragging() !void {
     // Missing files and directories do not manufacture empty tabs.
     const invalid_urls = [_]Id{ directory, send(directory, "URLByAppendingPathComponent:", Id, .{str("missing.html")}) };
     const invalid_files = send(o.cls("NSArray"), "arrayWithObjects:count:", Id, .{ &invalid_urls, @as(usize, 2) });
-    const invalid = broder_test_drag_create(w.strip_doc, null, invalid_files, 20);
-    defer broder_test_drag_dispose(invalid);
+    const invalid = origami_test_drag_create(w.strip_doc, null, invalid_files, 20);
+    defer origami_test_drag_dispose(invalid);
     try std.testing.expectEqual(@as(usize, 0), send(w.strip_doc, "draggingEntered:", usize, .{invalid}));
     try std.testing.expect(!send(w.strip_doc, "performDragOperation:", bool, .{invalid}));
     try std.testing.expectEqual(count + 2, w.tabs.items.len);
@@ -4913,7 +4913,7 @@ fn testTabDragging() !void {
     w.dismissPalette();
     try testCloseClick(first.cell.?);
     try std.testing.expectEqual(count + 1, w.tabs.items.len);
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 const TestFiles = struct {
@@ -4947,7 +4947,7 @@ fn testFilePage(web: Id) !void {
     const html = try std.fmt.bufPrint(&html_buffer, "{s}<script>document.title='{s}'</script>", .{ @embedFile("fixtures/files.html"), title });
     // A reused title can describe the previous document before navigation
     // starts. Wait for a unique marker from this document's script instead.
-    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(html), a.url("https://broder.test/files") });
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(html), a.url("https://origami.test/files") });
     const deadline = model.now() + 8;
     while ((!eqText(send(web, "title", Id, .{}), title) or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
     try std.testing.expectEqualStrings(title, o.text(send(web, "title", Id, .{})));
@@ -4972,7 +4972,7 @@ fn testFileResult(web: Id, multiple: bool) !void {
 fn testDragFixturePage(w: *Window) !void {
     try load(w, w.selected().?, a.url("about:blank"));
     const web = w.selected().?.web;
-    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Tab drag preview</title><body style='margin:0;background:#176bc0;color:white;height:100vh;font:18px system-ui'><main style='padding:48px'><h1>Live contents</h1><p>This page stays alive while its tab moves between windows.</p><p>The drag preview shows these page pixels, without a title bar.</p></main><script>window.dragSentinel='preserved'</script>"), a.url("https://tab-drag.broder.test/preview") });
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Tab drag preview</title><body style='margin:0;background:#176bc0;color:white;height:100vh;font:18px system-ui'><main style='padding:48px'><h1>Live contents</h1><p>This page stays alive while its tab moves between windows.</p><p>The drag preview shows these page pixels, without a title bar.</p></main><script>window.dragSentinel='preserved'</script>"), a.url("https://tab-drag.origami.test/preview") });
     const loaded_deadline = model.now() + 8;
     while ((!eqText(send(web, "title", Id, .{}), "Tab drag preview") or send(web, "isLoading", bool, .{})) and model.now() < loaded_deadline) pump();
     try std.testing.expectEqualStrings("Tab drag preview", o.text(send(web, "title", Id, .{})));
@@ -4998,7 +4998,7 @@ fn testMultiWindowTabDragging() !void {
     const preview_deadline = model.now() + 8;
     while (!send(button, "previewReady", bool, .{}) and model.now() < preview_deadline) pump();
     try std.testing.expect(send(button, "previewReady", bool, .{}));
-    try std.testing.expect(broder_test_tab_preview_contents(button));
+    try std.testing.expect(origami_test_tab_preview_contents(button));
     send(button, "mouseExited:", void, .{@as(Id, null)});
     const destination = try makeWindowWithInitial(null, null, false);
     defer if (!destination.closed) send(destination.native, "performClose:", void, .{@as(Id, null)});
@@ -5007,29 +5007,29 @@ fn testMultiWindowTabDragging() !void {
     dragFixtureWindow(destination, 1100, 200);
     const before = destination.tabs.items[0];
     const after = destination.tabs.items[1];
-    try std.testing.expect(broder_test_tab_drag_start(button));
-    try std.testing.expect(broder_test_tab_drag_fixed_size(button, true));
-    broder_test_tab_drag_move(button, source.root, 450, 220);
-    const drop = broder_test_drag_create(destination.strip_doc, button, null, destination.tabLayout().x(1));
-    defer broder_test_drag_dispose(drop);
-    broder_test_tab_drag_move(button, destination.strip_doc, destination.tabLayout().x(1), 20);
+    try std.testing.expect(origami_test_tab_drag_start(button));
+    try std.testing.expect(origami_test_tab_drag_fixed_size(button, true));
+    origami_test_tab_drag_move(button, source.root, 450, 220);
+    const drop = origami_test_drag_create(destination.strip_doc, button, null, destination.tabLayout().x(1));
+    defer origami_test_drag_dispose(drop);
+    origami_test_tab_drag_move(button, destination.strip_doc, destination.tabLayout().x(1), 20);
     try std.testing.expectEqual(@as(usize, 16), send(destination.strip_doc, "draggingEntered:", usize, .{drop}));
     try std.testing.expect(destination.tab_drag_external);
     try std.testing.expectEqual(destination.tabLayout().x(2), after.cell.?.root.frame().origin.x);
     try std.testing.expectEqual(@as(usize, 2), destination.tabs.items.len);
     try std.testing.expect(!send(button, "dragShowingContents", bool, .{}));
     send(destination.strip_doc, "draggingExited:", void, .{drop});
-    broder_test_tab_drag_move(button, destination.root, 450, 220);
+    origami_test_tab_drag_move(button, destination.root, 450, 220);
     try std.testing.expect(send(button, "dragShowingContents", bool, .{}));
     try std.testing.expectEqual(destination.tabLayout().x(1), after.cell.?.root.frame().origin.x);
-    broder_test_tab_drag_move(button, destination.strip_doc, destination.tabLayout().x(1), 20);
+    origami_test_tab_drag_move(button, destination.strip_doc, destination.tabLayout().x(1), 20);
     _ = send(destination.strip_doc, "draggingEntered:", usize, .{drop});
     try std.testing.expect(send(destination.strip_doc, "performDragOperation:", bool, .{drop}));
     try std.testing.expectEqual(@as(usize, 1), source.tabs.items.len);
     try std.testing.expect(destination.tabs.items[0] == before and destination.tabs.items[1] == page and destination.tabs.items[2] == after);
     try std.testing.expect(destination.selected() == page and page.web == web);
     try std.testing.expect(send(ui.native.id(page.cell.?.root), "isHidden", bool, .{}));
-    broder_test_tab_drag_end(button, true);
+    origami_test_tab_drag_end(button, true);
     try std.testing.expect(!send(ui.native.id(page.cell.?.root), "isHidden", bool, .{}));
     const state = try testJavaScript(web, "window.dragSentinel");
     defer o.release(state);
@@ -5046,16 +5046,16 @@ fn testMultiWindowTabDragging() !void {
         dragFixtureWindow(native, 100, 300);
         if (native.web() != null) try testWaitScript(native.web(), "document.readyState === 'complete'");
         const native_button = ui.native.id(native.selected().?.cell.?.button);
-        try std.testing.expect(broder_test_tab_drag_start(native_button));
-        try std.testing.expect(broder_test_tab_drag_fixed_size(native_button, kind != .downloads));
+        try std.testing.expect(origami_test_tab_drag_start(native_button));
+        try std.testing.expect(origami_test_tab_drag_fixed_size(native_button, kind != .downloads));
         // The size helper visits outside coordinates; end that session before
         // checking an inside-to-outside sequence with a fresh visibility latch.
-        broder_test_tab_drag_end(native_button, false);
-        try std.testing.expect(broder_test_tab_drag_start(native_button));
-        broder_test_tab_drag_move(native_button, native.root, 450, 220);
+        origami_test_tab_drag_end(native_button, false);
+        try std.testing.expect(origami_test_tab_drag_start(native_button));
+        origami_test_tab_drag_move(native_button, native.root, 450, 220);
         const native_frame = v(native.native).frame();
-        broder_test_tab_drag_move(native_button, null, native_frame.origin.x - 80, native_frame.origin.y - 80);
-        broder_test_tab_drag_end(native_button, false);
+        origami_test_tab_drag_move(native_button, null, native_frame.origin.x - 80, native_frame.origin.y - 80);
+        origami_test_tab_drag_end(native_button, false);
         try std.testing.expect(!native.tab_drag_window_hidden);
     }
     // A one-tab source hides as the cursor exits; Escape restores it. Releasing
@@ -5071,29 +5071,29 @@ fn testMultiWindowTabDragging() !void {
     const frame = v(solo.native).frame();
     const x = frame.origin.x - 80;
     const y = frame.origin.y - 80;
-    try std.testing.expect(broder_test_tab_drag_start(single_button));
-    broder_test_tab_drag_move(single_button, solo.root, 450, 220);
-    broder_test_tab_drag_move(single_button, null, x, y);
+    try std.testing.expect(origami_test_tab_drag_start(single_button));
+    origami_test_tab_drag_move(single_button, solo.root, 450, 220);
+    origami_test_tab_drag_move(single_button, null, x, y);
     try std.testing.expect(solo.tab_drag_window_hidden and !solo.closed);
     // Passing through either the old content area or its former tab strip must
     // not make the source reappear while the ghost is still being dragged.
-    broder_test_tab_drag_move(single_button, null, frame.origin.x + frame.size.width / 2, frame.origin.y + frame.size.height / 2);
+    origami_test_tab_drag_move(single_button, null, frame.origin.x + frame.size.width / 2, frame.origin.y + frame.size.height / 2);
     try std.testing.expect(solo.tab_drag_window_hidden);
-    broder_test_tab_drag_move(single_button, null, frame.origin.x + 200, frame.origin.y + frame.size.height - 20);
+    origami_test_tab_drag_move(single_button, null, frame.origin.x + 200, frame.origin.y + frame.size.height - 20);
     try std.testing.expect(solo.tab_drag_window_hidden);
-    broder_test_tab_drag_move(single_button, null, x, y);
+    origami_test_tab_drag_move(single_button, null, x, y);
     try std.testing.expect(solo.tab_drag_window_hidden);
     try std.testing.expect(solo.selected() == single_tab);
     const window_count = app.windows.items.len;
-    broder_test_tab_drag_release(single_button, x, y, true);
+    origami_test_tab_drag_release(single_button, x, y, true);
     try std.testing.expect(!solo.tab_drag_window_hidden and !solo.closed);
     try std.testing.expectEqual(window_count, app.windows.items.len);
-    try std.testing.expect(broder_test_tab_drag_start(single_button));
-    broder_test_tab_drag_move(single_button, null, frame.origin.x + 200, frame.origin.y + frame.size.height - 20);
+    try std.testing.expect(origami_test_tab_drag_start(single_button));
+    origami_test_tab_drag_move(single_button, null, frame.origin.x + 200, frame.origin.y + frame.size.height - 20);
     try std.testing.expect(!solo.tab_drag_window_hidden);
-    broder_test_tab_drag_move(single_button, null, x, y);
+    origami_test_tab_drag_move(single_button, null, x, y);
     try std.testing.expect(solo.tab_drag_window_hidden);
-    broder_test_tab_drag_release(single_button, x, y, false);
+    origami_test_tab_drag_release(single_button, x, y, false);
     try std.testing.expect(solo.closed and solo.tabs.items.len == 0);
     const detached = app.windows.items[app.windows.items.len - 1];
     defer if (!detached.closed) send(detached.native, "performClose:", void, .{@as(Id, null)});
@@ -5115,24 +5115,24 @@ fn testMultiWindowTabDragging() !void {
     const private_tab = private.selected().?;
     const private_web = private_tab.web;
     const private_data = websiteData(private_web);
-    try std.testing.expect(!broder_tab_drag_accept(private.strip_doc, destination.strip_doc, page.id));
-    try std.testing.expect(!broder_tab_drag_accept(destination.strip_doc, private.strip_doc, private_tab.id));
-    try std.testing.expect(!broder_tab_drag_accept(independent.strip_doc, private.strip_doc, private_tab.id));
-    try std.testing.expect(broder_tab_drag_accept(related.strip_doc, private.strip_doc, private_tab.id));
+    try std.testing.expect(!origami_tab_drag_accept(private.strip_doc, destination.strip_doc, page.id));
+    try std.testing.expect(!origami_tab_drag_accept(destination.strip_doc, private.strip_doc, private_tab.id));
+    try std.testing.expect(!origami_tab_drag_accept(independent.strip_doc, private.strip_doc, private_tab.id));
+    try std.testing.expect(origami_tab_drag_accept(related.strip_doc, private.strip_doc, private_tab.id));
     const private_button = ui.native.id(private_tab.cell.?.button);
-    try std.testing.expect(broder_test_tab_drag_start(private_button));
-    const private_drop = broder_test_drag_create(related.strip_doc, private_button, null, 30);
-    defer broder_test_drag_dispose(private_drop);
-    broder_test_tab_drag_move(private_button, related.strip_doc, 30, 20);
+    try std.testing.expect(origami_test_tab_drag_start(private_button));
+    const private_drop = origami_test_drag_create(related.strip_doc, private_button, null, 30);
+    defer origami_test_drag_dispose(private_drop);
+    origami_test_tab_drag_move(private_button, related.strip_doc, 30, 20);
     try std.testing.expectEqual(@as(usize, 16), send(related.strip_doc, "draggingEntered:", usize, .{private_drop}));
     try std.testing.expect(send(related.strip_doc, "performDragOperation:", bool, .{private_drop}));
-    broder_test_tab_drag_end(private_button, true);
+    origami_test_tab_drag_end(private_button, true);
     try std.testing.expect(private.closed and related.selected() == private_tab);
     try std.testing.expect(private_tab.web == private_web and websiteData(private_web) == private_data);
     try std.testing.expect(private.session == null);
     try std.testing.expectEqual(@as(usize, 1), related.session.?.users);
     try std.testing.expectEqual(@as(usize, 1), try related.store.count());
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 fn testWebFileDrops() !void {
@@ -5145,9 +5145,9 @@ fn testWebFileDrops() !void {
         const web = w.web();
         try testFilePage(web);
         try std.testing.expectEqual(@as(usize, 3), send(app.delegate, "_webView:dragDestinationActionMaskForDraggingInfo:", usize, .{ web, @as(Id, null) }));
-        const drag = broder_test_drag_create(web, null, files.urls, 30);
-        defer broder_test_drag_dispose(drag);
-        broder_test_drag_file_urls_only(drag, files.urls);
+        const drag = origami_test_drag_create(web, null, files.urls, 30);
+        defer origami_test_drag_dispose(drag);
+        origami_test_drag_file_urls_only(drag, files.urls);
         // A cancelled native drag never exposes files to the website.
         _ = send(web, "draggingEntered:", usize, .{drag});
         _ = send(web, "draggingUpdated:", usize, .{drag});
@@ -5167,7 +5167,7 @@ fn testWebFileDrops() !void {
         // A drop outside the website's upload target must not replace the page
         // with a local file. WebKit's default varies with the linked SDK.
         o.release(try testJavaScript(web, "window.result = ''; 'reset'"));
-        broder_test_drag_location(drag, web, 30, 300);
+        origami_test_drag_location(drag, web, 30, 300);
         _ = send(web, "draggingEntered:", usize, .{drag});
         _ = send(web, "draggingUpdated:", usize, .{drag});
         o.release(try testJavaScript(web, "'flush drag IPC'"));
@@ -5175,9 +5175,9 @@ fn testWebFileDrops() !void {
         send(web, "draggingExited:", void, .{drag});
         // Use the original NSURL pasteboard representation for native inputs.
         const single = send(o.cls("NSArray"), "arrayWithObject:", Id, .{send(files.urls, "firstObject", Id, .{})});
-        const input_drag = broder_test_drag_create(web, null, single, 30);
-        defer broder_test_drag_dispose(input_drag);
-        broder_test_drag_location(input_drag, web, 30, 100);
+        const input_drag = origami_test_drag_create(web, null, single, 30);
+        defer origami_test_drag_dispose(input_drag);
+        origami_test_drag_location(input_drag, web, 30, 100);
         _ = send(web, "draggingEntered:", usize, .{input_drag});
         const input_deadline = model.now() + 3;
         while (send(web, "draggingUpdated:", usize, .{input_drag}) == 0 and model.now() < input_deadline) pump();
@@ -5190,13 +5190,13 @@ fn testWebFileDrops() !void {
         try w.presentPalette(false);
         try std.testing.expectEqual(@as(usize, 0), send(app.delegate, "_webView:dragDestinationActionMaskForDraggingInfo:", usize, .{ w.web(), @as(Id, null) }));
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
-extern "c" fn broder_test_open_panel_install(bool) void;
-extern "c" fn broder_test_open_panel() Id;
-extern "c" fn broder_test_open_panel_parent() Id;
-extern "c" fn broder_test_open_panel_complete(Id, bool) void;
+extern "c" fn origami_test_open_panel_install(bool) void;
+extern "c" fn origami_test_open_panel() Id;
+extern "c" fn origami_test_open_panel_parent() Id;
+extern "c" fn origami_test_open_panel_complete(Id, bool) void;
 fn testOpenFilePanel(w: *Window, input: enum { single, multiple, directory }, multiple: bool, directories: bool) !void {
     // Hidden WebKit views do not receive WindowServer mouse dispatch. Ask the
     // real HTML input to activate; WebKit must invoke the production delegate.
@@ -5208,18 +5208,18 @@ fn testOpenFilePanel(w: *Window, input: enum { single, multiple, directory }, mu
     const deadline = model.now() + 8;
     while (w.file_panel == null and model.now() < deadline) pump();
     try std.testing.expect(w.file_panel != null);
-    const panel = broder_test_open_panel();
-    try std.testing.expect(panel != null and broder_test_open_panel_parent() == w.native);
+    const panel = origami_test_open_panel();
+    try std.testing.expect(panel != null and origami_test_open_panel_parent() == w.native);
     try std.testing.expectEqual(multiple, send(panel, "allowsMultipleSelection", bool, .{}));
     try std.testing.expectEqual(directories, send(panel, "canChooseDirectories", bool, .{}));
     try std.testing.expectEqual(!directories, send(panel, "canChooseFiles", bool, .{}));
     try std.testing.expect(!send(panel, "canCreateDirectories", bool, .{}));
 }
 fn testWebFilePanels() !void {
-    broder_test_open_panel_install(true);
+    origami_test_open_panel_install(true);
     defer {
-        if (broder_test_open_panel() != null) broder_test_open_panel_complete(null, false);
-        broder_test_open_panel_install(false);
+        if (origami_test_open_panel() != null) origami_test_open_panel_complete(null, false);
+        origami_test_open_panel_install(false);
     }
     const files = try TestFiles.init();
     defer files.deinit();
@@ -5231,44 +5231,44 @@ fn testWebFilePanels() !void {
         try testFilePage(web);
         o.release(try testJavaScript(web, "single.accept='.txt,image/*,application/pdf'; 'accept filter'"));
         try testOpenFilePanel(w, .single, false, false);
-        const content_types = send(broder_test_open_panel(), "allowedContentTypes", Id, .{});
+        const content_types = send(origami_test_open_panel(), "allowedContentTypes", Id, .{});
         try std.testing.expectEqual(@as(usize, 3), send(content_types, "count", usize, .{}));
         inline for (.{ "public.plain-text", "public.image", "com.adobe.pdf" }) |identifier| {
             const type_ = send(o.cls("UTType"), "typeWithIdentifier:", Id, .{str(identifier)});
             try std.testing.expect(send(content_types, "containsObject:", bool, .{type_}));
         }
         const single = send(o.cls("NSArray"), "arrayWithObject:", Id, .{send(files.urls, "firstObject", Id, .{})});
-        broder_test_open_panel_complete(single, true);
+        origami_test_open_panel_complete(single, true);
         try std.testing.expect(w.file_panel == null);
         try testFileResult(web, false);
         o.release(try testJavaScript(web, "window.result=''; 'reset'"));
         try testOpenFilePanel(w, .multiple, true, false);
-        try std.testing.expectEqual(@as(usize, 0), send(send(broder_test_open_panel(), "allowedContentTypes", Id, .{}), "count", usize, .{}));
-        broder_test_open_panel_complete(files.urls, true);
+        try std.testing.expectEqual(@as(usize, 0), send(send(origami_test_open_panel(), "allowedContentTypes", Id, .{}), "count", usize, .{}));
+        origami_test_open_panel_complete(files.urls, true);
         try testFileResult(web, true);
         o.release(try testJavaScript(web, "window.result=''; 'reset'"));
         try testOpenFilePanel(w, .single, false, false);
-        broder_test_open_panel_complete(null, false);
+        origami_test_open_panel_complete(null, false);
         const cancelled = try testJavaScript(web, "window.result");
         defer o.release(cancelled);
         try std.testing.expectEqualStrings("", o.text(cancelled));
         inline for (.{
             .{ "single.accept='audio/*,video/*'; 'accept filter'", @as(usize, 2) },
             .{ "single.accept='.txt,text/plain,.txt'; 'accept filter'", @as(usize, 1) },
-            .{ "single.accept='application/x-broder-unknown'; 'accept filter'", @as(usize, 0) },
-            .{ "single.accept='.broder-test-ext'; 'accept filter'", @as(usize, 1) },
+            .{ "single.accept='application/x-origami-unknown'; 'accept filter'", @as(usize, 0) },
+            .{ "single.accept='.origami-test-ext'; 'accept filter'", @as(usize, 1) },
         }) |filter| {
             o.release(try testJavaScript(web, filter[0]));
             try testOpenFilePanel(w, .single, false, false);
-            try std.testing.expectEqual(filter[1], send(send(broder_test_open_panel(), "allowedContentTypes", Id, .{}), "count", usize, .{}));
-            broder_test_open_panel_complete(null, false);
+            try std.testing.expectEqual(filter[1], send(send(origami_test_open_panel(), "allowedContentTypes", Id, .{}), "count", usize, .{}));
+            origami_test_open_panel_complete(null, false);
         }
         o.release(try testJavaScript(web, "directory.accept='.txt'; 'directory filter'"));
         // Selecting a directory is handed to WebKit for recursive enumeration.
         try testOpenFilePanel(w, .directory, false, true);
-        try std.testing.expectEqual(@as(usize, 0), send(send(broder_test_open_panel(), "allowedContentTypes", Id, .{}), "count", usize, .{}));
+        try std.testing.expectEqual(@as(usize, 0), send(send(origami_test_open_panel(), "allowedContentTypes", Id, .{}), "count", usize, .{}));
         const directory = send(o.cls("NSArray"), "arrayWithObject:", Id, .{files.directory});
-        broder_test_open_panel_complete(directory, true);
+        origami_test_open_panel_complete(directory, true);
         const directory_deadline = model.now() + 8;
         var enumerated = false;
         while (!enumerated and model.now() < directory_deadline) {
@@ -5305,11 +5305,11 @@ fn testWebFilePanels() !void {
                 else => unreachable,
             }
             try std.testing.expect(w.file_panel == null);
-            broder_test_open_panel_complete(files.urls, true);
+            origami_test_open_panel_complete(files.urls, true);
             pump();
         }
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "WebKit popup windows honor features preserve opener sessions and restore presentation" {
@@ -5318,9 +5318,9 @@ test "WebKit popup windows honor features preserve opener sessions and restore p
     try prepareTestApplication();
     defer finishTestApplication();
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     var buffer: [256]u8 = undefined;
     const url = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/target", .{port}));
     for ([_]Window.Mode{ .regular, .private }) |mode| {
@@ -5334,7 +5334,7 @@ test "WebKit popup windows honor features preserve opener sessions and restore p
         try source.setVerticalTabs(true);
         const before = app.windows.items.len;
         o.release(try testJavaScript(opener.web, "sessionStorage.setItem('popup-test','inherited'); window.received=''; addEventListener('message', e => window.received=e.data);" ++
-            "window.popup=window.open('about:blank','broder-popup','popup,width=420,height=300,left=120,top=80'); !!popup"));
+            "window.popup=window.open('about:blank','origami-popup','popup,width=420,height=300,left=120,top=80'); !!popup"));
         try std.testing.expectEqual(before + 1, app.windows.items.len);
         const popup = app.windows.items[before];
         defer if (!popup.closed) closeWindow(popup);
@@ -5358,7 +5358,7 @@ test "WebKit popup windows honor features preserve opener sessions and restore p
         while (!eqText(popup.selected().?.title, "Popup title") and model.now() < title_deadline) pump();
         try std.testing.expectEqualStrings("Popup title", o.text(popup.selected().?.title));
         // WebKit must reuse the existing named browsing context.
-        const reused = try testJavaScript(opener.web, "window.open('', 'broder-popup', 'popup') === popup");
+        const reused = try testJavaScript(opener.web, "window.open('', 'origami-popup', 'popup') === popup");
         defer o.release(reused);
         try std.testing.expect(send(reused, "boolValue", bool, .{}));
         try std.testing.expectEqual(before + 1, app.windows.items.len);
@@ -5449,7 +5449,7 @@ test "WebKit popup windows honor features preserve opener sessions and restore p
             }
         }
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "popup tab actions are disabled without opening or retargeting another window" {
@@ -5457,9 +5457,9 @@ test "popup tab actions are disabled without opening or retargeting another wind
     defer o.release(pool);
     try prepareTestApplication();
     defer finishTestApplication();
-    defer broder_test_activity_reset();
-    broder_test_open_panel_install(true);
-    defer broder_test_open_panel_install(false);
+    defer origami_test_activity_reset();
+    origami_test_open_panel_install(true);
+    defer origami_test_open_panel_install(false);
     for ([_]Window.Mode{ .regular, .private }) |mode| {
         const source = try makeWindowMode(null, a.url("about:blank#source"), true, mode, null);
         defer if (!source.closed) closeWindow(source);
@@ -5471,11 +5471,11 @@ test "popup tab actions are disabled without opening or retargeting another wind
         try testWaitScript(page.web, "document.readyState === 'complete'");
         const frame = send(popup.native, "frame", o.Rect, .{});
         const before = app.windows.items.len;
-        const presentations = broder_test_window_presentation_count();
+        const presentations = origami_test_window_presentation_count();
         const source_page = source.selected().?;
         // Even with a normal window focused, keyboard events belong to their
         // popup and must not fall through to global menu dispatch.
-        broder_test_activity_state(source.native, true, true);
+        origami_test_activity_state(source.native, true, true);
         try std.testing.expect(try testShortcut(popup, "t", command, 17));
         try std.testing.expect(try testShortcut(popup, "T", command | shift, 17));
         try std.testing.expect(try testShortcut(popup, "o", command, 31));
@@ -5484,8 +5484,8 @@ test "popup tab actions are disabled without opening or retargeting another wind
         try std.testing.expect(try testShortcut(popup, "L", command, 37));
         try std.testing.expect(try testShortcut(popup, "K", command, 40));
         try std.testing.expect(source.input == null);
-        try std.testing.expect(broder_test_open_panel_parent() == null);
-        broder_test_activity_state(popup.native, true, true);
+        try std.testing.expect(origami_test_open_panel_parent() == null);
+        origami_test_activity_state(popup.native, true, true);
         const menu = o.new("NSMenu");
         defer o.release(menu);
         for ([_]Action{ .address, .palette, .new_tab, .reopen, .reopen_tab, .open_file, .history, .downloads, .settings, .extensions, .toggle_tab_orientation, .next_tab, .previous_tab, .close_others }) |action| {
@@ -5494,19 +5494,19 @@ test "popup tab actions are disabled without opening or retargeting another wind
             try perform(popup, action);
         }
         const link = a.url("about:blank#link");
-        const link_menu = broder_test_context_menu(page.web, null, link, false);
+        const link_menu = origami_test_context_menu(page.web, null, link, false);
         defer o.release(link_menu);
         const tab_item = send(link_menu, "itemAtIndex:", Id, .{@as(usize, 0)});
         try std.testing.expect(!send(tab_item, "isEnabled", bool, .{}));
         openLinkTab(app.delegate, o.sel("openLinkTab:"), tab_item);
-        try std.testing.expect(broder_test_link_policy(page.web, link, command));
-        try std.testing.expect(broder_test_link_policy(page.web, link, command | shift));
+        try std.testing.expect(origami_test_link_policy(page.web, link, command));
+        try std.testing.expect(origami_test_link_policy(page.web, link, command | shift));
         try std.testing.expectError(error.PopupWindowFull, popup.addLinkTab(page.id, link, false));
         const urls = send(o.cls("NSArray"), "arrayWithObject:", Id, .{omnibox.resolve("/tmp/popup-file.html")});
         documentFilesChosen(popup.native, urls);
-        try std.testing.expect(!broder_tab_drag_accept(popup.strip_doc, source.strip_doc, source_page.id));
-        try std.testing.expect(!broder_tab_drag_drop(popup.strip_doc, source_page.id, null));
-        try std.testing.expect(!broder_tab_drag_drop(popup.strip_doc, null, urls));
+        try std.testing.expect(!origami_tab_drag_accept(popup.strip_doc, source.strip_doc, source_page.id));
+        try std.testing.expect(!origami_tab_drag_drop(popup.strip_doc, source_page.id, null));
+        try std.testing.expect(!origami_tab_drag_drop(popup.strip_doc, null, urls));
         if (mode == .regular) for ([_]c_int{ 1, 5, 6 }) |op| {
             try std.testing.expectError(error.PopupWindowFull, performExtensionNavigation(op, popup.native, null, link));
         };
@@ -5517,13 +5517,13 @@ test "popup tab actions are disabled without opening or retargeting another wind
         try popup.webSuggestion(0, "different address", a.url("https://example.test/popup-link"), null);
         try popup.activateResult(0);
         try popup.activateResult(command);
-        broder_test_activity_reset();
+        origami_test_activity_reset();
         try testClick(ui.native.id(popup.popup_header.?.root));
         try std.testing.expect(popup.input == null and popup.overlay == null and !popup.store.palette);
         try std.testing.expectEqualStrings("about:blank#popup", o.text(page.url));
         try std.testing.expectEqual(frame, send(popup.native, "frame", o.Rect, .{}));
         try std.testing.expectEqual(before, app.windows.items.len);
-        try std.testing.expectEqual(presentations, broder_test_window_presentation_count());
+        try std.testing.expectEqual(presentations, origami_test_window_presentation_count());
         try std.testing.expectEqual(@as(usize, 1), popup.tabs.items.len);
         try std.testing.expectEqual(@as(usize, 1), try popup.store.count());
         try std.testing.expectEqual(@as(usize, 1), source.tabs.items.len);
@@ -5538,8 +5538,8 @@ test "popup tab actions are disabled without opening or retargeting another wind
         try std.testing.expectEqual(before, app.windows.items.len);
         try std.testing.expect(popup.selected() == page and !popup.closed);
     }
-    broder_test_activity_reset();
-    try std.testing.expect(broder_test_desktop_isolated());
+    origami_test_activity_reset();
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "popup headers share only page contents without capsules or location editing" {
@@ -5548,9 +5548,9 @@ test "popup headers share only page contents without capsules or location editin
     try prepareTestApplication();
     defer finishTestApplication();
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     for ([_]Window.Mode{ .regular, .private }) |mode| {
         const source = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
         defer closeWindow(source);
@@ -5565,7 +5565,7 @@ test "popup headers share only page contents without capsules or location editin
         try std.testing.expect(!send(body, "isKindOfClass:", bool, .{o.cls("NSControl")}));
         try std.testing.expect(!send(body, "acceptsFirstResponder", bool, .{}));
         try std.testing.expect(!send(body, "respondsToSelector:", bool, .{o.sel("performClick:")}));
-        try std.testing.expect(!send(body, "isKindOfClass:", bool, .{o.cls("BroderTabButton")}));
+        try std.testing.expect(!send(body, "isKindOfClass:", bool, .{o.cls("OrigamiTabButton")}));
         try std.testing.expectEqualStrings("AXStaticText", o.text(send(body, "accessibilityRole", Id, .{})));
         try std.testing.expect(!send(ui.native.id(header.title), "isEditable", bool, .{}));
         const layer = send(body, "layer", Id, .{});
@@ -5616,7 +5616,7 @@ test "popup headers share only page contents without capsules or location editin
         }
         try std.testing.expect(header.title.view().frame().origin.x + header.title.view().frame().size.width < header.audio.frame().origin.x);
         try std.testing.expect(header.audio.frame().origin.x + header.audio.frame().size.width <= header.root.frame().size.width);
-        if (getenv("BRODER_SNAPSHOT")) |path| {
+        if (getenv("ORIGAMI_SNAPSHOT")) |path| {
             var output: [1024]u8 = undefined;
             try snapshotRegion(popup.root, o.rect(0, 0, native_ui.bounds(popup.root).size.width, 50), try std.fmt.bufPrint(&output, "{s}.{s}-popup-header.png", .{ std.mem.span(path), @tagName(mode) }));
         }
@@ -5635,14 +5635,14 @@ test "popup headers share only page contents without capsules or location editin
         closeWindow(popup);
         try std.testing.expect(popup.popup_header == null);
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 fn alertTexts(panel: Id) struct { message: []const u8, detail: []const u8 } {
     return .{ .message = o.text(send(panel, "messageText", Id, .{})), .detail = o.text(send(panel, "informativeText", Id, .{})) };
 }
 
-test "startup alert for a newer profile tells the user to update Broder" {
+test "startup alert for a newer profile tells the user to update Origami" {
     const pool = o.pool();
     defer o.release(pool);
     try prepareTestApplication();
@@ -5650,8 +5650,8 @@ test "startup alert for a newer profile tells the user to update Broder" {
     const panel = app.startupAlert(error.NewerProfileVersion);
     defer o.release(panel);
     const texts = alertTexts(panel);
-    try std.testing.expectEqualStrings("Broder could not start", texts.message);
-    try std.testing.expect(std.mem.startsWith(u8, texts.detail, "This profile was last used by a newer version of Broder. Update Broder to open it."));
+    try std.testing.expectEqualStrings("Origami could not start", texts.message);
+    try std.testing.expect(std.mem.startsWith(u8, texts.detail, "This profile was last used by a newer version of Origami. Update Origami to open it."));
     try std.testing.expect(std.mem.indexOf(u8, texts.detail, "\n\nProfile folder: /") != null);
     try std.testing.expect(std.mem.endsWith(u8, texts.detail, "\n\nError: NewerProfileVersion"));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, texts.detail, "NewerProfileVersion"));
@@ -5665,8 +5665,8 @@ test "startup alert names unexpected errors and passes on SQLite's message" {
     const generic_panel = app.startupAlert(error.ExtensionRuntimeUnavailable);
     defer o.release(generic_panel);
     const generic = alertTexts(generic_panel);
-    try std.testing.expectEqualStrings("Broder could not start", generic.message);
-    try std.testing.expect(std.mem.startsWith(u8, generic.detail, "An unexpected problem stopped Broder from starting.\n\nProfile folder: /"));
+    try std.testing.expectEqualStrings("Origami could not start", generic.message);
+    try std.testing.expect(std.mem.startsWith(u8, generic.detail, "An unexpected problem stopped Origami from starting.\n\nProfile folder: /"));
     try std.testing.expect(std.mem.endsWith(u8, generic.detail, "\n\nError: ExtensionRuntimeUnavailable"));
     try std.testing.expectError(error.SQLite, app.database.?.exec("SELECT * FROM startup_alert_missing_table"));
     const database_panel = app.startupAlert(error.SQLite);
@@ -5752,7 +5752,7 @@ test "popup restore constrains stale frames before creating native windows" {
             try std.testing.expectEqual(frame, NSRectFromString(try store.db.string("SELECT frame FROM windows WHERE id=?", &.{value(store.window)})));
         }
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "popup policy blocks unsolicited page scripts while user gestures can open windows" {
@@ -5767,7 +5767,7 @@ test "popup policy blocks unsolicited page scripts while user gestures can open 
         const preferences = send(send(web, "configuration", Id, .{}), "preferences", Id, .{});
         try std.testing.expect(send(preferences, "javaScriptCanOpenWindowsAutomatically", bool, .{}));
         const before = app.windows.items.len;
-        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><script>window.blocked = window.open('about:blank', '_blank', 'popup,width=10000,height=10000') === null;</script>"), a.url("https://popup-policy.broder.test/") });
+        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><script>window.blocked = window.open('about:blank', '_blank', 'popup,width=10000,height=10000') === null;</script>"), a.url("https://popup-policy.origami.test/") });
         try testWaitScript(web, "window.blocked === true");
         try std.testing.expectEqual(before, app.windows.items.len);
         try std.testing.expectEqual(@as(usize, 1), source.tabs.items.len);
@@ -5779,12 +5779,12 @@ test "popup policy blocks unsolicited page scripts while user gestures can open 
         try std.testing.expect(child.popup);
         try std.testing.expect(send(send(send(child.web(), "configuration", Id, .{}), "preferences", Id, .{}), "javaScriptCanOpenWindowsAutomatically", bool, .{}));
         // Child pages must also route unsolicited requests through our blocker.
-        _ = send(child.web(), "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><script>window.blocked = window.open('about:blank') === null;</script>"), a.url("https://popup-policy.broder.test/child") });
+        _ = send(child.web(), "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><script>window.blocked = window.open('about:blank') === null;</script>"), a.url("https://popup-policy.origami.test/child") });
         try testWaitScript(child.web(), "window.blocked === true");
         try std.testing.expectEqual(before + 1, app.windows.items.len);
         send(child.native, "performClose:", void, .{@as(Id, null)});
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "blocked popup notice opens downloads once and follows its source tab" {
@@ -5798,9 +5798,9 @@ test "blocked popup notice opens downloads once and follows its source tab" {
         app.download_manager = null;
     }
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
     const directory = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
     try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
@@ -5823,7 +5823,7 @@ test "blocked popup notice opens downloads once and follows its source tab" {
         try std.testing.expectEqualStrings("Pop-up Window Blocked", source.cell.?.contents.title.text());
         const button = source.cell.?.contents.popup_button.?;
         try std.testing.expect(!send(ui.native.id(button), "isHidden", bool, .{}));
-        if (mode == .regular) if (getenv("BRODER_SNAPSHOT")) |path| {
+        if (mode == .regular) if (getenv("ORIGAMI_SNAPSHOT")) |path| {
             try snapshotRegion(ui.native.id(source.cell.?.root), native_ui.bounds(ui.native.id(source.cell.?.root)), std.mem.span(path));
             send(ui.native.id(button), "mouseEntered:", void, .{@as(Id, null)});
             var hover_path: [4096]u8 = undefined;
@@ -5857,7 +5857,7 @@ test "blocked popup notice opens downloads once and follows its source tab" {
         try std.testing.expectEqualStrings("/popup-source", o.text(send(send(web, "URL", Id, .{}), "path", Id, .{})));
         const destination = try w.store.db.string("SELECT destination FROM downloads WHERE status='completed' ORDER BY started_at DESC LIMIT 1", &.{});
         const data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{a.url(o.text(destination))});
-        const expected = "Broder attachment test\n";
+        const expected = "Origami attachment test\n";
         try std.testing.expectEqualSlices(u8, expected, send(data, "bytes", [*]const u8, .{})[0..send(data, "length", usize, .{})]);
         // A repeated action cannot create another request or child.
         const tabs_after = w.tabs.items.len;
@@ -5885,7 +5885,7 @@ test "blocked popup notice opens downloads once and follows its source tab" {
         try std.testing.expect(source.blocked_popup == null);
         try std.testing.expect(send(ui.native.id(moved_button), "isHidden", bool, .{}));
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 fn testPopupClosure() !void {
@@ -5901,7 +5901,7 @@ fn testPopupClosure() !void {
         // Allow the test script to open a popup without WindowServer input.
         send(preferences, "setJavaScriptCanOpenWindowsAutomatically:", void, .{true});
         for (0..3) |scenario| {
-            const opened = try testJavaScript(source.web, "window.popup=window.open('about:blank', 'broder-test-popup'); String(!!popup)");
+            const opened = try testJavaScript(source.web, "window.popup=window.open('about:blank', 'origami-test-popup'); String(!!popup)");
             defer o.release(opened);
             try std.testing.expectEqualStrings("true", o.text(opened));
             const opened_deadline = model.now() + 8;
@@ -5936,14 +5936,14 @@ fn testPopupClosure() !void {
         const alive = try testJavaScript(source.web, "document.title");
         defer o.release(alive);
         try std.testing.expectEqualStrings("File integration test", o.text(alive));
-        const drag = broder_test_drag_create(source.web, null, files.urls, 30);
-        defer broder_test_drag_dispose(drag);
-        try std.testing.expect(broder_test_drag_target(drag) == source.web);
+        const drag = origami_test_drag_create(source.web, null, files.urls, 30);
+        defer origami_test_drag_dispose(drag);
+        try std.testing.expect(origami_test_drag_target(drag) == source.web);
     }
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
-extern "c" fn broder_test_web_fullscreen_state(Id, isize) void;
+extern "c" fn origami_test_web_fullscreen_state(Id, isize) void;
 fn testMetadataObservations() !void {
     for ([_]Window.Mode{ .regular, .private }) |mode| {
         const w = try makeWindowMode(null, a.url("about:blank"), true, mode, null);
@@ -5952,7 +5952,7 @@ fn testMetadataObservations() !void {
         const tab = w.selected().?;
         const web = o.retain(tab.web);
         defer o.release(web);
-        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Initial event title</title>"), a.url("https://events.broder.test/page") });
+        _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Initial event title</title>"), a.url("https://events.origami.test/page") });
         const deadline = model.now() + 8;
         while ((tab.visit == null or !eqText(tab.title, "Initial event title")) and model.now() < deadline) pump();
         try std.testing.expect(tab.visit != null);
@@ -5961,13 +5961,13 @@ fn testMetadataObservations() !void {
         try w.sync();
         o.release(try testJavaScript(web, "document.title='Title after loading'; history.replaceState({}, '', '/replaced'); 'done'"));
         const changed_deadline = model.now() + 8;
-        while ((!eqText(tab.title, "Title after loading") or !eqText(tab.url, "https://events.broder.test/replaced")) and model.now() < changed_deadline) pump();
+        while ((!eqText(tab.title, "Title after loading") or !eqText(tab.url, "https://events.origami.test/replaced")) and model.now() < changed_deadline) pump();
         try std.testing.expectEqualStrings("Title after loading", o.text(tab.title));
         try std.testing.expectEqualStrings("Title after loading", tab.cell.?.contents.title.text());
         try w.store.select(tab.id);
         try w.sync();
         try std.testing.expectEqualStrings("Title after loading", tab.cell.?.contents.title.text());
-        try std.testing.expectEqualStrings("https://events.broder.test/replaced", o.text(try w.store.db.string("SELECT url FROM tabs WHERE id=?", &.{value(tab.id)})));
+        try std.testing.expectEqualStrings("https://events.origami.test/replaced", o.text(try w.store.db.string("SELECT url FROM tabs WHERE id=?", &.{value(tab.id)})));
         try std.testing.expectEqualStrings("Title after loading", o.text(try w.store.db.string("SELECT title FROM visits WHERE id=?", &.{.{ .integer = visit }})));
         // Repeated KVO notifications must not write the same metadata again.
         try w.store.db.exec("CREATE TEMP TABLE metadata_writes(n); CREATE TEMP TRIGGER metadata_write AFTER UPDATE OF url,title ON tabs BEGIN INSERT INTO metadata_writes VALUES (1); END");
@@ -5981,16 +5981,16 @@ fn testMetadataObservations() !void {
         tab.stopObserving();
         o.release(try testJavaScript(web, "document.title='Recovered metadata'; history.replaceState({}, '', '/recovered'); 'done'"));
         const native_deadline = model.now() + 8;
-        while ((!eqText(send(web, "title", Id, .{}), "Recovered metadata") or !std.mem.eql(u8, a.absolute(send(web, "URL", Id, .{})), "https://events.broder.test/recovered")) and model.now() < native_deadline) pump();
+        while ((!eqText(send(web, "title", Id, .{}), "Recovered metadata") or !std.mem.eql(u8, a.absolute(send(web, "URL", Id, .{})), "https://events.origami.test/recovered")) and model.now() < native_deadline) pump();
         try std.testing.expectEqualStrings("Recovered metadata", o.text(send(web, "title", Id, .{})));
-        try std.testing.expectEqualStrings("https://events.broder.test/recovered", a.absolute(send(web, "URL", Id, .{})));
+        try std.testing.expectEqualStrings("https://events.origami.test/recovered", a.absolute(send(web, "URL", Id, .{})));
         const generation = tab.icon_generation;
         {
             try w.store.db.exec("CREATE TEMP TRIGGER reject_history BEFORE UPDATE ON visits BEGIN SELECT RAISE(ABORT,'metadata failure fixture'); END");
             defer w.store.db.exec("DROP TRIGGER reject_history") catch {};
             try std.testing.expectError(error.SQLite, updateMetadata(w, tab));
             try std.testing.expectEqualStrings("Title after loading", o.text(tab.title));
-            try std.testing.expectEqualStrings("https://events.broder.test/replaced", o.text(tab.url));
+            try std.testing.expectEqualStrings("https://events.origami.test/replaced", o.text(tab.url));
             try std.testing.expectEqual(generation, tab.icon_generation);
             try std.testing.expectEqualStrings("Title after loading", o.text(try w.store.db.string("SELECT title FROM tabs WHERE id=?", &.{value(tab.id)})));
             try std.testing.expectEqualStrings("Title after loading", o.text(try w.store.db.string("SELECT title FROM visits WHERE id=?", &.{.{ .integer = visit }})));
@@ -6005,8 +6005,8 @@ fn testMetadataObservations() !void {
             defer w.store.db.exec("DROP TRIGGER history_write; DROP TABLE history_writes") catch {};
             o.release(try testJavaScript(web, "history.replaceState({}, '', '/url-only'); 'done'"));
             const url_deadline = model.now() + 8;
-            while (!eqText(tab.url, "https://events.broder.test/url-only") and model.now() < url_deadline) pump();
-            try std.testing.expectEqualStrings("https://events.broder.test/url-only", o.text(tab.url));
+            while (!eqText(tab.url, "https://events.origami.test/url-only") and model.now() < url_deadline) pump();
+            try std.testing.expectEqualStrings("https://events.origami.test/url-only", o.text(tab.url));
             try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM history_writes", &.{}));
         }
         // Moving preserves the registration; callback ownership follows the view.
@@ -6016,9 +6016,9 @@ fn testMetadataObservations() !void {
         try std.testing.expect(moved.web() == web and tab.observation != null);
         o.release(try testJavaScript(web, "document.title='Moved title'; history.pushState({}, '', '/pushed#hash'); 'done'"));
         const moved_deadline = model.now() + 8;
-        while ((!eqText(tab.title, "Moved title") or !eqText(tab.url, "https://events.broder.test/pushed#hash")) and model.now() < moved_deadline) pump();
+        while ((!eqText(tab.title, "Moved title") or !eqText(tab.url, "https://events.origami.test/pushed#hash")) and model.now() < moved_deadline) pump();
         try std.testing.expectEqualStrings("Moved title", o.text(try moved.store.db.string("SELECT title FROM tabs WHERE id=?", &.{value(tab.id)})));
-        try std.testing.expectEqualStrings("https://events.broder.test/pushed#hash", o.text(tab.url));
+        try std.testing.expectEqualStrings("https://events.origami.test/pushed#hash", o.text(tab.url));
         try std.testing.expectEqualStrings("Moved title", tab.cell.?.contents.title.text());
         // Popup creation replaces the provisional WebView; the replacement must
         // receive its own metadata observer even before its first navigation.
@@ -6147,21 +6147,21 @@ fn testPageFullscreenOwnership() !void {
         const enabled = try testJavaScript(web, "String(document.fullscreenEnabled)");
         defer o.release(enabled);
         try std.testing.expectEqualStrings("true", o.text(enabled));
-        const host = native_ui.view("BroderView", o.rect(0, 0, 1920, 1080));
+        const host = native_ui.view("OrigamiView", o.rect(0, 0, 1920, 1080));
         defer o.release(host);
         const fullscreen_frame = o.rect(0, 0, 1920, 1080);
         native_ui.add(host, web);
         native_ui.frame(web, fullscreen_frame);
-        defer broder_test_web_fullscreen_state(web, 0);
+        defer origami_test_web_fullscreen_state(web, 0);
         for ([_]isize{ 1, 2, 3 }) |state| {
-            broder_test_web_fullscreen_state(web, state);
+            origami_test_web_fullscreen_state(web, state);
             try w.sync(); // Includes attach, layout and focus restoration.
             pump();
             try std.testing.expect(send(web, "superview", Id, .{}) == host);
             try std.testing.expectEqual(fullscreen_frame, send(web, "frame", o.Rect, .{}));
             try std.testing.expect(!send(web, "isHidden", bool, .{}));
         }
-        broder_test_web_fullscreen_state(web, 0);
+        origami_test_web_fullscreen_state(web, 0);
         // Fullscreen KVO alone must restore the normal hierarchy.
         const exit_deadline = model.now() + 2;
         while (send(web, "superview", Id, .{}) != w.content and model.now() < exit_deadline) pump();
@@ -6170,7 +6170,7 @@ fn testPageFullscreenOwnership() !void {
         try std.testing.expect(w.web() == web);
         // Expiry/selection can happen while WebKit owns the view. Even an
         // expired background page remains untouched until the exit callback.
-        broder_test_web_fullscreen_state(web, 1);
+        origami_test_web_fullscreen_state(web, 1);
         native_ui.add(host, web);
         native_ui.frame(web, fullscreen_frame);
         _ = try w.store.add(.web, null, true);
@@ -6178,26 +6178,26 @@ fn testPageFullscreenOwnership() !void {
         const fullscreen_tab = w.tabs.items[0];
         try w.store.db.execute("UPDATE tab_focus SET last_active_at=? WHERE tab_id=?", &.{ .{ .real = model.now() - 59.9 }, value(fullscreen_tab.id) });
         try w.attach();
-        broder_test_web_fullscreen_state(web, 2);
+        origami_test_web_fullscreen_state(web, 2);
         const expiry_deadline = model.now() + 2;
         while (w.attachment_timer != null and model.now() < expiry_deadline) pump();
         try std.testing.expect(w.attachment_timer == null);
         try std.testing.expect(send(web, "superview", Id, .{}) == host);
         try std.testing.expectEqual(fullscreen_frame, send(web, "frame", o.Rect, .{}));
         try std.testing.expect(!send(web, "isHidden", bool, .{}));
-        broder_test_web_fullscreen_state(web, 3);
+        origami_test_web_fullscreen_state(web, 3);
         try w.attach();
         try std.testing.expect(send(web, "superview", Id, .{}) == host);
-        broder_test_web_fullscreen_state(web, 0);
+        origami_test_web_fullscreen_state(web, 0);
         const detached_deadline = model.now() + 2;
         while (send(web, "superview", Id, .{}) != null and model.now() < detached_deadline) pump();
         try std.testing.expect(send(web, "superview", Id, .{}) == null);
     }
 }
 
-extern "c" fn broder_test_activity_state(Id, bool, bool) void;
-extern "c" fn broder_test_activity_reset() void;
-extern "c" fn broder_test_activity_input(Id) void;
+extern "c" fn origami_test_activity_state(Id, bool, bool) void;
+extern "c" fn origami_test_activity_reset() void;
+extern "c" fn origami_test_activity_input(Id) void;
 fn waitForVisit(tab: *Tab, previous: ?i64) !i64 {
     const deadline = model.now() + 8;
     while ((tab.visit == null or tab.visit == previous or send(tab.web, "isLoading", bool, .{})) and model.now() < deadline) pump();
@@ -6224,15 +6224,15 @@ test "AppKit visit events native activation idle navigation origins and private 
     const db = w.store.db;
     startActivity();
     defer stopActivity();
-    broder_test_activity_state(w.native, true, true);
-    defer broder_test_activity_reset();
+    origami_test_activity_state(w.native, true, true);
+    defer origami_test_activity_reset();
     postActivityNotification("NSApplicationDidBecomeActiveNotification");
     try std.testing.expectEqual(original, app.activity_tracker.?.active.?.visit);
-    broder_test_activity_state(w.native, false, true);
+    origami_test_activity_state(w.native, false, true);
     postActivityNotification("NSApplicationDidResignActiveNotification");
     postActivityNotification("NSApplicationDidResignActiveNotification");
     try std.testing.expect(app.activity_tracker.?.active == null);
-    broder_test_activity_state(w.native, true, true);
+    origami_test_activity_state(w.native, true, true);
     postActivityNotification("NSApplicationDidBecomeActiveNotification");
     try std.testing.expectEqual(@as(i64, 3), try db.scalar("SELECT count(*) FROM visit_events", &.{}));
     var expired = activityClock();
@@ -6241,14 +6241,14 @@ test "AppKit visit events native activation idle navigation origins and private 
     app.activity_tracker.?.last_input = expired;
     activityChanged(0);
     try std.testing.expectEqualStrings("idle", o.text(try db.string("SELECT reason FROM visit_events ORDER BY id DESC LIMIT 1", &.{})));
-    broder_test_activity_input(w.native);
+    origami_test_activity_input(w.native);
     try std.testing.expect(app.activity_tracker.?.active != null);
     try std.testing.expectEqual(@as(i64, 5), try db.scalar("SELECT count(*) FROM visit_events", &.{}));
     activityChanged(4); // sleep
     activityChanged(5); // wake
     postActivityNotification("NSApplicationDidBecomeActiveNotification");
     try std.testing.expect(app.activity_tracker.?.active == null);
-    broder_test_activity_input(w.native);
+    origami_test_activity_input(w.native);
     try std.testing.expect(app.activity_tracker.?.active != null);
     // A background child carries the original visit even if the opener navigates.
     const child_id = try w.addLinkTab(first.id, url, false);
@@ -6309,7 +6309,7 @@ test "AppKit visit events native activation idle navigation origins and private 
     const private = try makeWindowMode(null, url, true, .private, null);
     defer if (!private.closed) closeWindow(private);
     const private_visit = try waitForVisit(private.selected().?, null);
-    broder_test_activity_state(private.native, true, true);
+    origami_test_activity_state(private.native, true, true);
     postActivityNotification("NSWindowDidBecomeKeyNotification");
     try std.testing.expectEqual(private_visit, app.activity_tracker.?.active.?.visit);
     try std.testing.expect(app.activity_tracker.?.active.?.db.handle != db.handle);
@@ -6317,13 +6317,13 @@ test "AppKit visit events native activation idle navigation origins and private 
     try std.testing.expect(app.activity_tracker.?.active == null);
     // Observation callbacks after private teardown cannot use its closed database.
     activityChanged(0);
-    broder_test_activity_state(w.native, true, false);
+    origami_test_activity_state(w.native, true, false);
     activityChanged(1);
     try std.testing.expect(app.activity_tracker.?.active == null);
-    broder_test_activity_reset();
+    origami_test_activity_reset();
     stopActivity();
     try testMetadataObservations();
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "AppKit upgrade restores saved tabs and can open legacy history" {
@@ -6363,7 +6363,7 @@ test "AppKit upgrade restores saved tabs and can open legacy history" {
     const visit = try waitForVisit(restored.selected().?, null);
     try std.testing.expectEqual(@as(i64, 42), try db.scalar("SELECT source_visit_id FROM visits WHERE id=?", &.{.{ .integer = visit }}));
     try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM visits WHERE id=42 AND tab_id IS NULL AND source_visit_id IS NULL", &.{}));
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "settings page resets to four points of padding and continuous glass around a painted page" {
@@ -6424,7 +6424,7 @@ test "settings page switches vertical tabs and trails in every window of its pro
     o.release(try testJavaScript(web, "document.getElementById('vertical-tabs').click();true"));
     try testWaitScript(web, "document.getElementById('vertical-tabs').disabled === false && document.getElementById('vertical-tabs').checked === false");
     try std.testing.expect(!w.vertical_tabs and !other.vertical_tabs and !w.trails);
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "internal pages preserve session scope tab identity restore and website isolation" {
@@ -6455,13 +6455,13 @@ test "internal pages preserve session scope tab identity restore and website iso
     const website = try regular.store.add(.web, a.url("about:blank"), true);
     try regular.sync();
     try testWaitScript(regular.web(), "document.readyState === 'complete'");
-    const ordinary_bridge = try testJavaScript(regular.web(), "Boolean(window.webkit?.messageHandlers?.broder)");
+    const ordinary_bridge = try testJavaScript(regular.web(), "Boolean(window.webkit?.messageHandlers?.origami)");
     defer o.release(ordinary_bridge);
     try std.testing.expect(!send(ordinary_bridge, "boolValue", bool, .{}));
     const ordinary_web = regular.web();
     // Real bridge validation rejects the whole patch before DB or live-view effects.
     o.release(try testJavaScript(regular_settings.web,
-        \\webkit.messageHandlers.broder.postMessage({version:1,id:'invalid-patch',document:__broderDocument,method:'settings.patch',params:{'zoom.default':2,'permissions.camera':'invalid'}}).then(r=>window.invalidPatchRejected=!!r.error);true
+        \\webkit.messageHandlers.origami.postMessage({version:1,id:'invalid-patch',document:__origamiDocument,method:'settings.patch',params:{'zoom.default':2,'permissions.camera':'invalid'}}).then(r=>window.invalidPatchRejected=!!r.error);true
     ));
     try testWaitScript(regular_settings.web, "window.invalidPatchRejected === true");
     try std.testing.expectEqual(@as(f64, 1.25), try model.zoom(regular.store.db, null));
@@ -6478,7 +6478,7 @@ test "internal pages preserve session scope tab identity restore and website iso
     try std.testing.expect(regular.web() == regular_settings.web);
     // Typed addresses take the same browser command, keeping one Settings tab.
     try regular.presentPalette(true);
-    ui.native.textField(regular.input).setText("broder://settings/");
+    ui.native.textField(regular.input).setText("origami://settings/");
     try regular.search();
     try regular.activateResult(0);
     try std.testing.expect(regular.selected() == regular_settings);
@@ -6501,7 +6501,7 @@ test "internal pages preserve session scope tab identity restore and website iso
     defer o.release(related_snapshot);
     try std.testing.expectEqual(@as(f64, 1.5), try j.numeric(j.get(j.get(related_snapshot, "values"), "zoom.default")));
     try std.testing.expectEqual(@as(i64, 0), try related.store.db.scalar("SELECT count(*) FROM visits", &.{}));
-    try std.testing.expectEqual(@as(i64, 0), try app.database.?.scalar("SELECT count(*) FROM visits WHERE url LIKE 'broder:%'", &.{}));
+    try std.testing.expectEqual(@as(i64, 0), try app.database.?.scalar("SELECT count(*) FROM visits WHERE url LIKE 'origami:%'", &.{}));
     // Old persisted kinds reopen as internal views without changing their IDs/schema.
     const saved_window = o.retain(target.store.window);
     defer o.release(saved_window);
@@ -6514,12 +6514,12 @@ test "internal pages preserve session scope tab identity restore and website iso
     try std.testing.expect(eq(restored.selected().?.id, saved_tab));
     try std.testing.expectEqual(model.Kind.settings, restored.selected().?.kind);
     o.release(try testInternalRequest(restored.web(), "settings.get", "{}"));
-    const previous_document = try testJavaScript(restored.web(), "window.__broderDocument");
+    const previous_document = try testJavaScript(restored.web(), "window.__origamiDocument");
     defer o.release(previous_document);
     try perform(restored, .reload);
     const reload_deadline = model.now() + 10;
     while (model.now() < reload_deadline) {
-        const document = testJavaScript(restored.web(), "window.__broderDocument || ''") catch {
+        const document = testJavaScript(restored.web(), "window.__origamiDocument || ''") catch {
             pump();
             continue;
         };
@@ -6530,7 +6530,7 @@ test "internal pages preserve session scope tab identity restore and website iso
     o.release(try testInternalRequest(restored.web(), "settings.get", "{}"));
     try std.testing.expectEqual(@as(i64, 10), try app.database.?.scalar("PRAGMA user_version", &.{}));
     _ = website;
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "internal pages extensions runtime stays outside private sessions and privileged pages" {
@@ -6541,13 +6541,13 @@ test "internal pages extensions runtime stays outside private sessions and privi
     defer files.deinit();
     defer finishTestApplication();
     const data_store = send(o.cls("WKWebsiteDataStore"), "nonPersistentDataStore", Id, .{});
-    app.extension_manager = broder_extensions_create(files.directory, data_store, extensionsChanged, extensionNavigate);
+    app.extension_manager = origami_extensions_create(files.directory, data_store, extensionsChanged, extensionNavigate);
     try std.testing.expect(app.extension_manager != null);
     const regular = try makeWindow(null, a.url("about:blank"));
     const website = regular.web();
     const website_id = regular.selected().?.id;
     try testWaitScript(website, "document.readyState === 'complete'");
-    try std.testing.expect(send(send(website, "configuration", Id, .{}), "webExtensionController", Id, .{}) == broder_extensions_controller(app.extension_manager));
+    try std.testing.expect(send(send(website, "configuration", Id, .{}), "webExtensionController", Id, .{}) == origami_extensions_controller(app.extension_manager));
     try std.testing.expect(regular.extension_toolbar != null);
     const private = try makeWindowMode(null, a.url("about:blank"), true, .private, null);
     try std.testing.expect(private.extension_toolbar == null);
@@ -6555,7 +6555,7 @@ test "internal pages extensions runtime stays outside private sessions and privi
     // Reused configurations must not carry a regular extension controller into private popups.
     const config = o.new("WKWebViewConfiguration");
     defer o.release(config);
-    send(config, "setWebExtensionController:", void, .{broder_extensions_controller(app.extension_manager)});
+    send(config, "setWebExtensionController:", void, .{origami_extensions_controller(app.extension_manager)});
     private.configureWeb(config);
     try std.testing.expect(send(config, "webExtensionController", Id, .{}) == null);
     try perform(regular, .extensions);
@@ -6583,7 +6583,7 @@ test "internal pages extensions runtime stays outside private sessions and privi
     defer o.release(private_snapshot);
     try std.testing.expect(try j.boolValue(j.get(private_snapshot, "private")));
     try std.testing.expectEqual(@as(usize, 0), send(j.get(private_snapshot, "items"), "count", usize, .{}));
-    try std.testing.expectError(error.InvalidParameters, performExtensionNavigation(0, regular.native, website_id, a.url("broder://settings/")));
+    try std.testing.expectError(error.InvalidParameters, performExtensionNavigation(0, regular.native, website_id, a.url("origami://settings/")));
     try std.testing.expectError(error.InvalidParameters, performExtensionNavigation(1, regular.native, null, a.url("file:///etc/hosts")));
     try std.testing.expectError(error.NotAvailable, performExtensionNavigation(1, private.native, null, a.url("https://example.test/")));
     try std.testing.expectError(error.NotAvailable, performExtensionNavigation(2, regular.native, regular.selected().?.id, null));
@@ -6598,19 +6598,19 @@ test "internal pages extensions runtime stays outside private sessions and privi
     const background = try performExtensionNavigation(6, regular.native, null, a.url("about:blank#background"));
     try std.testing.expect(background != null);
     try std.testing.expect(eq(regular.selected().?.id, blank_id));
-    try std.testing.expect(send(send(background, "configuration", Id, .{}), "webExtensionController", Id, .{}) == broder_extensions_controller(app.extension_manager));
+    try std.testing.expect(send(send(background, "configuration", Id, .{}), "webExtensionController", Id, .{}) == origami_extensions_controller(app.extension_manager));
     const FramePolicy = struct {
-        extern "c" fn broder_test_frame_policy(Id, Id, bool) isize;
+        extern "c" fn origami_test_frame_policy(Id, Id, bool) isize;
     };
     for ([_][]const u8{ "webkit-extension", "chrome-extension" }) |scheme| {
         const address = try std.fmt.allocPrint(std.testing.allocator, "{s}://abcdefghijklmnopabcdefghijklmnop/popup.html", .{scheme});
         defer std.testing.allocator.free(address);
         const extension_resource = a.url(address);
-        try std.testing.expectEqual(@as(isize, 0), FramePolicy.broder_test_frame_policy(background, extension_resource, true));
-        try std.testing.expectEqual(@as(isize, 0), FramePolicy.broder_test_frame_policy(background, extension_resource, false));
+        try std.testing.expectEqual(@as(isize, 0), FramePolicy.origami_test_frame_policy(background, extension_resource, true));
+        try std.testing.expectEqual(@as(isize, 0), FramePolicy.origami_test_frame_policy(background, extension_resource, false));
     }
     try std.testing.expect(try performExtensionNavigation(3, regular.native, blank_id, null) != null);
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "internal pages extension sign-in window ends at its redirect address" {
@@ -6621,17 +6621,17 @@ test "internal pages extension sign-in window ends at its redirect address" {
     defer files.deinit();
     defer finishTestApplication();
     const SignIn = struct {
-        extern "c" fn broder_test_extension_sign_in(Id, Id) bool;
-        extern "c" fn broder_test_extension_sign_in_result() Id;
+        extern "c" fn origami_test_extension_sign_in(Id, Id) bool;
+        extern "c" fn origami_test_extension_sign_in_result() Id;
     };
-    app.extension_manager = broder_extensions_create(files.directory, app.website_data, extensionsChanged, extensionNavigate);
+    app.extension_manager = origami_extensions_create(files.directory, app.website_data, extensionsChanged, extensionNavigate);
     try std.testing.expect(app.extension_manager != null);
     const regular = try makeWindow(null, a.url("about:blank"));
     const redirect = a.url("https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/oauth2?code=fixture");
     // Nothing is waiting for a sign-in yet, so the address is an ordinary one.
-    try std.testing.expect(broder_test_navigation_policy(regular.web(), redirect, true, false) != 0);
+    try std.testing.expect(origami_test_navigation_policy(regular.web(), redirect, true, false) != 0);
     const open_windows = openWindowCount();
-    try std.testing.expect(SignIn.broder_test_extension_sign_in(app.extension_manager, a.url("http://127.0.0.1:9/authorize")));
+    try std.testing.expect(SignIn.origami_test_extension_sign_in(app.extension_manager, a.url("http://127.0.0.1:9/authorize")));
     try std.testing.expectEqual(open_windows + 1, openWindowCount());
     const sign_in = app.windows.items[app.windows.items.len - 1];
     const page = sign_in.web();
@@ -6642,23 +6642,23 @@ test "internal pages extension sign-in window ends at its redirect address" {
     try std.testing.expectEqual(@as(usize, 1), sign_in.tabs.items.len);
     // The page's own navigations go ahead; another tab reaching the address,
     // or a frame inside the page, does not end the sign-in.
-    try std.testing.expect(broder_test_navigation_policy(page, a.url("https://accounts.example.test/consent"), true, false) != 0);
-    try std.testing.expect(broder_test_navigation_policy(regular.web(), redirect, true, false) != 0);
-    try std.testing.expect(broder_test_navigation_policy(page, redirect, false, false) != 0);
-    try std.testing.expect(SignIn.broder_test_extension_sign_in_result() == null);
-    try std.testing.expectEqual(@as(isize, 0), broder_test_navigation_policy(page, redirect, true, false));
-    try std.testing.expectEqualStrings("https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/oauth2?code=fixture", o.text(SignIn.broder_test_extension_sign_in_result()));
+    try std.testing.expect(origami_test_navigation_policy(page, a.url("https://accounts.example.test/consent"), true, false) != 0);
+    try std.testing.expect(origami_test_navigation_policy(regular.web(), redirect, true, false) != 0);
+    try std.testing.expect(origami_test_navigation_policy(page, redirect, false, false) != 0);
+    try std.testing.expect(SignIn.origami_test_extension_sign_in_result() == null);
+    try std.testing.expectEqual(@as(isize, 0), origami_test_navigation_policy(page, redirect, true, false));
+    try std.testing.expectEqualStrings("https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/oauth2?code=fixture", o.text(SignIn.origami_test_extension_sign_in_result()));
     // The window was opened for the sign-in alone and closes with it.
     var turns: usize = 0;
     while (openWindowCount() != open_windows and turns < 200) : (turns += 1) pump();
     try std.testing.expectEqual(open_windows, openWindowCount());
     // Closing the window instead is how the user declines.
-    try std.testing.expect(SignIn.broder_test_extension_sign_in(app.extension_manager, a.url("http://127.0.0.1:9/authorize")));
+    try std.testing.expect(SignIn.origami_test_extension_sign_in(app.extension_manager, a.url("http://127.0.0.1:9/authorize")));
     const declined = app.windows.items[app.windows.items.len - 1];
     try std.testing.expect(declined != regular and !declined.closed);
     closeWindow(declined);
-    try std.testing.expectEqualStrings("error: The user did not approve access.", o.text(SignIn.broder_test_extension_sign_in_result()));
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expectEqualStrings("error: The user did not approve access.", o.text(SignIn.origami_test_extension_sign_in_result()));
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "internal pages native blocker updates preserve extension owned content rules" {
@@ -6682,10 +6682,10 @@ test "internal pages native blocker updates preserve extension owned content rul
     while ((own.updating or foreign.updating) and model.now() < deadline) pump();
     try std.testing.expect(own.list != null and foreign.list != null);
     const Cleanup = struct {
-        extern "c" fn broder_remove_rules(Id) void;
+        extern "c" fn origami_remove_rules(Id) void;
     };
-    defer Cleanup.broder_remove_rules(own_db.setting("adblock.identifier") catch null);
-    defer Cleanup.broder_remove_rules(foreign_db.setting("adblock.identifier") catch null);
+    defer Cleanup.origami_remove_rules(own_db.setting("adblock.identifier") catch null);
+    defer Cleanup.origami_remove_rules(foreign_db.setting("adblock.identifier") catch null);
     const w = try makeWindow(null, a.url("about:blank"));
     const web = w.web();
     const controller = send(send(web, "configuration", Id, .{}), "userContentController", Id, .{});
@@ -6711,9 +6711,9 @@ test "internal pages history checkbox ranges delete only selected session visits
         try db.exec("INSERT INTO visits(id,url,title,visited_at) VALUES(1,'https://example.test/one','One',1),(2,'https://example.test/two','Two',2),(3,'https://example.test/three','Three',3),(4,'https://example.test/four','Four',4)");
     }
     try perform(regular, .settings);
-    try testWaitScript(regular.web(), "typeof window.__broderDocument === 'string'");
+    try testWaitScript(regular.web(), "typeof window.__origamiDocument === 'string'");
     o.release(try testJavaScript(regular.web(),
-        \\webkit.messageHandlers.broder.postMessage({version:1,id:'forbidden-delete',document:__broderDocument,method:'history.delete',params:{ids:['1']}}).then(r=>window.deleteDenied=!!r.error); true
+        \\webkit.messageHandlers.origami.postMessage({version:1,id:'forbidden-delete',document:__origamiDocument,method:'history.delete',params:{ids:['1']}}).then(r=>window.deleteDenied=!!r.error); true
     ));
     try testWaitScript(regular.web(), "window.deleteDenied === true");
     try perform(private, .history);
@@ -6866,15 +6866,15 @@ test "agent search asks the chosen agent in a chat tab and streams its answer" {
     try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ profile, true, @as(Id, null), @as(Id, null) }));
     defer _ = send(files, "removeItemAtURL:error:", bool, .{ profile, @as(Id, null) });
     // A stand-in for `codex app-server`, selected the way an install is overridden.
-    const fake = str(std.mem.span(@import("tests.zig").broder_test_fixture()));
-    try std.testing.expectEqual(@as(c_int, 0), setenv("BRODER_CODEX_PATH", send(fake, "UTF8String", [*:0]const u8, .{}), 1));
-    defer _ = unsetenv("BRODER_CODEX_PATH");
+    const fake = str(std.mem.span(@import("tests.zig").origami_test_fixture()));
+    try std.testing.expectEqual(@as(c_int, 0), setenv("ORIGAMI_CODEX_PATH", send(fake, "UTF8String", [*:0]const u8, .{}), 1));
+    defer _ = unsetenv("ORIGAMI_CODEX_PATH");
     // Nothing below may reach a real Codex install and the developer's account.
     try std.testing.expectEqualStrings(o.text(fake), o.text(agent.locate(.codex)));
     try std.testing.expect(agent.installed(.codex) and !agent.ready(.codex));
     // The agent's process is kept for half an hour after its last use; here, for a moment.
-    try std.testing.expectEqual(@as(c_int, 0), setenv("BRODER_AGENT_IDLE", "0.2", 1));
-    defer _ = unsetenv("BRODER_AGENT_IDLE");
+    try std.testing.expectEqual(@as(c_int, 0), setenv("ORIGAMI_AGENT_IDLE", "0.2", 1));
+    defer _ = unsetenv("ORIGAMI_AGENT_IDLE");
     agent.start(app.database.?, send(profile, "path", Id, .{}));
     defer agent.stop();
     try std.testing.expect(agent.ready(.codex));
@@ -6909,7 +6909,7 @@ test "agent search asks the chosen agent in a chat tab and streams its answer" {
     try testTypeText(w, "!gh example.com");
     try std.testing.expectEqualStrings("Search GitHub", w.palette_ui.?.primaryTitle());
     try std.testing.expectEqualStrings("https://github.com/search?q=example.com", o.text(w.results.items[0].address));
-    try std.testing.expect(broder_test_key(w.native, "\x1b", 0, 53));
+    try std.testing.expect(origami_test_key(w.native, "\x1b", 0, 53));
     // A command that matches comes first, with the question below it: nothing is started for that.
     ui.native.textField(w.input).setText("settings");
     try w.search();
@@ -7073,10 +7073,10 @@ test "agent search asks the chosen agent in a chat tab and streams its answer" {
     try std.testing.expect(interrupted);
     send(other.web, "loadRequest:", void, .{send(o.cls("NSURLRequest"), "requestWithURL:", Id, .{a.url(o.text(unread_address))})});
     try testWaitScript(other.web, try std.fmt.bufPrint(&buffer, "{s} && document.getElementById('notice').hidden && document.querySelector('.user .bubble')?.textContent === 'a slow one, left unread' && /^(tick ?)+$/.test([...document.querySelectorAll('.assistant')].at(-1)?.textContent ?? '')", .{settled}));
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 
     // -Dsnapshot=<path> saves the palette row and the chat page, light and dark.
-    if (getenv("BRODER_SNAPSHOT")) |path| {
+    if (getenv("ORIGAMI_SNAPSHOT")) |path| {
         send(w.native, "setContentSize:", void, .{o.Size{ .width = 1180, .height = 800 }});
         w.layout();
         try perform(w, .palette);
@@ -7094,24 +7094,24 @@ test "agent search asks the chosen agent in a chat tab and streams its answer" {
             for ([_][2][]const u8{ .{ "0", "top" }, .{ "end", "bottom" } }) |position| {
                 o.release(try testJavaScript(tab.web, try std.fmt.bufPrint(&buffer, "document.getElementById('scroller').scrollTop = {s}; true", .{if (std.mem.eql(u8, position[1], "top")) "0" else "document.getElementById('scroller').scrollHeight"})));
                 for (0..20) |_| pump();
-                try std.testing.expect(broder_test_web_png(tab.web, str(try std.fmt.bufPrint(&buffer, "{s}.agent-chat-{s}-{s}.png", .{ std.mem.span(path), look_[1], position[1] }))));
+                try std.testing.expect(origami_test_web_png(tab.web, str(try std.fmt.bufPrint(&buffer, "{s}.agent-chat-{s}-{s}.png", .{ std.mem.span(path), look_[1], position[1] }))));
             }
         }
         // The model picker, open.
         o.release(try testJavaScript(tab.web, "document.getElementById('model').click(); true"));
         try testWaitScript(tab.web, "document.getElementById('models').matches(':popover-open')");
         for (0..20) |_| pump();
-        try std.testing.expect(broder_test_web_png(tab.web, str(try std.fmt.bufPrint(&buffer, "{s}.agent-chat-picker.png", .{std.mem.span(path)}))));
+        try std.testing.expect(origami_test_web_png(tab.web, str(try std.fmt.bufPrint(&buffer, "{s}.agent-chat-picker.png", .{std.mem.span(path)}))));
         o.release(try testJavaScript(tab.web, "document.getElementById('models').hidePopover(); true"));
         // Mid-answer: the stop button, the streaming dot and work in progress.
         o.release(try testJavaScript(tab.web, "document.getElementById('input').value = 'a slow one'; document.getElementById('input').dispatchEvent(new Event('input')); document.getElementById('composer').requestSubmit(); true"));
         try testWaitScript(tab.web, "document.getElementById('send').classList.contains('stop') && [...document.querySelectorAll('.assistant')].at(-1).textContent.includes('tick tick')");
-        try std.testing.expect(broder_test_web_png(tab.web, str(try std.fmt.bufPrint(&buffer, "{s}.agent-chat-streaming.png", .{std.mem.span(path)}))));
+        try std.testing.expect(origami_test_web_png(tab.web, str(try std.fmt.bufPrint(&buffer, "{s}.agent-chat-streaming.png", .{std.mem.span(path)}))));
         o.release(try testJavaScript(tab.web, "document.getElementById('composer').requestSubmit(); true"));
         try testWaitScript(tab.web, settled);
     }
 }
-extern "c" fn broder_test_web_png(Id, Id) bool;
+extern "c" fn origami_test_web_png(Id, Id) bool;
 test "vertical tabs header shares the selected tab menu and palette switches both orientations" {
     const pool = o.pool();
     defer o.release(pool);
@@ -7178,7 +7178,7 @@ test "vertical tabs header shares the selected tab menu and palette switches bot
         found = true;
     };
     try std.testing.expect(found);
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "cutting unused sidebar space is off until chosen, then leaves it out of the window" {
@@ -7267,7 +7267,7 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
     const files = try TestFiles.init();
     defer files.deinit();
     defer finishTestApplication();
-    app.extension_manager = broder_extensions_create(files.directory, app.website_data, extensionsChanged, extensionNavigate);
+    app.extension_manager = origami_extensions_create(files.directory, app.website_data, extensionsChanged, extensionNavigate);
     try std.testing.expect(app.extension_manager != null);
     const w = try makeWindow(null, null);
     const tab = w.selected().?;
@@ -7306,17 +7306,17 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
     const resizer = v(w.sidebar_resizer);
     try std.testing.expect(!send(w.sidebar_resizer, "isHidden", bool, .{}));
     try std.testing.expectEqual(v(w.strip).frame().origin.x + tab_strip.sidebar_width - 3, resizer.frame().origin.x);
-    broder_sidebar_resize(w.native, app.content_inset + 320, false);
+    origami_sidebar_resize(w.native, app.content_inset + 320, false);
     try std.testing.expectEqual(@as(f64, 320), v(w.strip).frame().size.width);
     try std.testing.expectEqual(app.content_inset * 2 + 320, v(w.content).frame().origin.x);
     try std.testing.expect(try app.database.?.setting("tabs.sidebarWidth") == null);
-    broder_sidebar_resize(w.native, 10, true);
+    origami_sidebar_resize(w.native, 10, true);
     try std.testing.expectEqual(app.sidebar_min, v(w.strip).frame().size.width);
     try std.testing.expectEqual(app.sidebar_min, v(other.strip).frame().size.width);
     try std.testing.expectEqualStrings("140", o.text(try app.database.?.setting("tabs.sidebarWidth")));
     loadLook();
     try std.testing.expectEqual(app.sidebar_min, app.sidebar_width);
-    broder_sidebar_resize(w.native, std.math.nan(f64), true);
+    origami_sidebar_resize(w.native, std.math.nan(f64), true);
     try std.testing.expectEqual(@as(f64, tab_strip.sidebar_width), v(w.strip).frame().size.width);
     try std.testing.expect(send(w.strip, "clipsToBounds", bool, .{}));
     try std.testing.expect(v(w.content).frame().origin.x >= v(w.strip).frame().origin.x + v(w.strip).frame().size.width);
@@ -7358,7 +7358,7 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
     try std.testing.expectEqual(favicon_slot.origin.x + favicon_slot.size.width / 2, plus_icon.origin.x + plus_icon.size.width / 2);
     try std.testing.expectEqual(tab.cell.?.contents.title.view().frame().origin.x, w.new_tab_title.?.view().frame().origin.x);
     try std.testing.expectEqual(native_ui.bounds(ui.native.id(tab.cell.?.root)).size, v(w.new_tab_hover).frame().size);
-    if (getenv("BRODER_SNAPSHOT")) |path| {
+    if (getenv("ORIGAMI_SNAPSHOT")) |path| {
         var filename: [4096]u8 = undefined;
         try snapshot(w, try std.fmt.bufPrint(&filename, "{s}.new-tab.png", .{std.mem.span(path)}));
         send(ui.native.id(w.new_tab_button.?), "mouseEntered:", void, .{@as(Id, null)});
@@ -7378,32 +7378,32 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
     const resized_selected = w.selected().?.cell.?.root.frame();
     try std.testing.expect(resized_selected.origin.y >= resized_visible.origin.y);
     try std.testing.expect(resized_selected.origin.y + resized_selected.size.height <= resized_visible.origin.y + resized_visible.size.height);
-    if (getenv("BRODER_SNAPSHOT")) |path| try snapshot(w, std.mem.span(path));
+    if (getenv("ORIGAMI_SNAPSHOT")) |path| try snapshot(w, std.mem.span(path));
     send(w.native, "setContentSize:", void, .{o.Size{ .width = 1180, .height = 800 }});
     w.layout();
 
     try w.store.select(tab.id);
     try w.sync();
     // Native drag coordinates must use y, including after scrolling the list.
-    const drag = broder_test_drag_create(w.strip_doc, ui.native.id(tab.cell.?.button), null, 10);
-    defer broder_test_drag_dispose(drag);
-    broder_test_drag_location(drag, w.strip_doc, 10, w.tabLayout().x(2) + 1);
+    const drag = origami_test_drag_create(w.strip_doc, ui.native.id(tab.cell.?.button), null, 10);
+    defer origami_test_drag_dispose(drag);
+    origami_test_drag_location(drag, w.strip_doc, 10, w.tabLayout().x(2) + 1);
     try std.testing.expectEqual(@as(usize, 16), send(w.strip_doc, "draggingUpdated:", usize, .{drag}));
     try std.testing.expectEqual(@as(usize, 3), w.tab_drop_slot);
-    try std.testing.expect(broder_tab_drag_drop(w.strip_doc, tab.id, null));
+    try std.testing.expect(origami_tab_drag_drop(w.strip_doc, tab.id, null));
     try std.testing.expect(w.tabs.items[2] == tab and tab.web == web);
-    broder_tab_drag_hover(w.strip_doc, null, w.tabLayout().x(1));
+    origami_tab_drag_hover(w.strip_doc, null, w.tabLayout().x(1));
     const indicator = send(send(w.strip_doc, "insertion", Id, .{}), "frame", o.Rect, .{});
     try std.testing.expectEqual(@as(f64, 3), indicator.size.height);
     try std.testing.expect(indicator.size.width > indicator.size.height);
-    broder_tab_drag_exit(w.strip_doc);
+    origami_tab_drag_exit(w.strip_doc);
     // Moving a live page between vertical strips preserves its WebView.
-    try std.testing.expect(broder_tab_drag_accept(other.strip_doc, w.strip_doc, tab.id));
-    broder_tab_drag_hover(other.strip_doc, tab.id, other.tabLayout().x(0));
-    try std.testing.expect(broder_tab_drag_drop(other.strip_doc, tab.id, null));
+    try std.testing.expect(origami_tab_drag_accept(other.strip_doc, w.strip_doc, tab.id));
+    origami_tab_drag_hover(other.strip_doc, tab.id, other.tabLayout().x(0));
+    try std.testing.expect(origami_tab_drag_drop(other.strip_doc, tab.id, null));
     try std.testing.expect(other.selected() == tab and tab.web == web);
-    broder_tab_drag_hover(w.strip_doc, tab.id, w.tabLayout().x(2));
-    try std.testing.expect(broder_tab_drag_drop(w.strip_doc, tab.id, null));
+    origami_tab_drag_hover(w.strip_doc, tab.id, w.tabLayout().x(2));
+    try std.testing.expect(origami_tab_drag_drop(w.strip_doc, tab.id, null));
     try std.testing.expect(w.selected() == tab and tab.web == web);
 
     const private = try makeWindowMode(null, null, true, .private, null);
@@ -7428,7 +7428,7 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
     closeWindow(initial_private_child);
     closeWindow(initial_private);
     try std.testing.expect(!validateMenuItem(app.delegate, o.sel("validateMenuItem:"), private_toggle));
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "browser menus track live tab identities titles and windows" {
@@ -7485,7 +7485,7 @@ test "browser menus track live tab identities titles and windows" {
     try std.testing.expectEqual(count, w.tabs.items.len);
     menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), tabs);
     try std.testing.expectEqual(w.tabs.items.len + 3, send(tabs, "numberOfItems", usize, .{}));
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 test "browser menus open files through the native shortcut without retargeting windows" {
@@ -7495,34 +7495,34 @@ test "browser menus open files through the native shortcut without retargeting w
     defer finishTestApplication();
     const files = try TestFiles.init();
     defer files.deinit();
-    broder_test_open_panel_install(true);
-    defer broder_test_open_panel_install(false);
+    origami_test_open_panel_install(true);
+    defer origami_test_open_panel_install(false);
     const w = try makeWindow(null, null);
     const other = try makeWindow(null, null);
     const count = w.tabs.items.len;
     const other_count = other.tabs.items.len;
     try std.testing.expect(try testShortcut(w, "o", command, 31));
-    try std.testing.expect(broder_test_open_panel_parent() == w.native);
-    try std.testing.expect(send(broder_test_open_panel(), "allowsMultipleSelection", bool, .{}));
-    broder_test_open_panel_complete(files.urls, true);
+    try std.testing.expect(origami_test_open_panel_parent() == w.native);
+    try std.testing.expect(send(origami_test_open_panel(), "allowsMultipleSelection", bool, .{}));
+    origami_test_open_panel_complete(files.urls, true);
     try std.testing.expectEqual(count + 2, w.tabs.items.len);
     try std.testing.expectEqual(other_count, other.tabs.items.len);
     try std.testing.expect(eq(a.url(o.text(w.selected().?.url)), send(files.urls, "objectAtIndex:", Id, .{@as(usize, 0)})));
     try std.testing.expect(try testShortcut(w, "o", command, 31));
-    broder_test_open_panel_complete(files.urls, false);
+    origami_test_open_panel_complete(files.urls, false);
     try std.testing.expectEqual(count + 2, w.tabs.items.len);
     try std.testing.expect(try testShortcut(w, "o", command, 31));
     closeWindow(w);
-    broder_test_open_panel_complete(files.urls, true);
+    origami_test_open_panel_complete(files.urls, true);
     try std.testing.expectEqual(other_count, other.tabs.items.len);
-    try std.testing.expect(broder_test_desktop_isolated());
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
-extern "c" fn broder_test_documents_install(Id, bool) void;
-extern "c" fn broder_test_document_save_panel() Id;
-extern "c" fn broder_test_document_save_complete(Id, bool) void;
-extern "c" fn broder_test_document_print_window() Id;
-extern "c" fn broder_test_document_print_panel() bool;
+extern "c" fn origami_test_documents_install(Id, bool) void;
+extern "c" fn origami_test_document_save_panel() Id;
+extern "c" fn origami_test_document_save_complete(Id, bool) void;
+extern "c" fn origami_test_document_print_window() Id;
+extern "c" fn origami_test_document_print_panel() bool;
 
 test "browser menus save a captured archive or PDF and construct a native print operation" {
     const pool = o.pool();
@@ -7532,24 +7532,24 @@ test "browser menus save a captured archive or PDF and construct a native print 
     const files = try TestFiles.init();
     defer files.deinit();
     const w = try makeWindow(null, a.url("about:blank"));
-    broder_test_activity_state(w.native, true, true);
-    defer broder_test_activity_reset();
+    origami_test_activity_state(w.native, true, true);
+    defer origami_test_activity_reset();
     const web = w.web();
     _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<!doctype html><title>Archive fixture</title><p>Captured original document</p>"), a.url("about:blank") });
     const deadline = model.now() + 8;
     while ((!eqText(send(web, "title", Id, .{}), "Archive fixture") or send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
     try std.testing.expectEqualStrings("Archive fixture", o.text(send(web, "title", Id, .{})));
-    broder_test_documents_install(web, true);
-    defer broder_test_documents_install(web, false);
+    origami_test_documents_install(web, true);
+    defer origami_test_documents_install(web, false);
     try std.testing.expect(try testShortcut(w, "s", command, 1));
-    while (broder_test_document_save_panel() == null and model.now() < deadline) pump();
-    try std.testing.expect(broder_test_document_save_panel() != null);
-    try std.testing.expectEqualStrings("Archive fixture.webarchive", o.text(send(broder_test_document_save_panel(), "nameFieldStringValue", Id, .{})));
+    while (origami_test_document_save_panel() == null and model.now() < deadline) pump();
+    try std.testing.expect(origami_test_document_save_panel() != null);
+    try std.testing.expectEqualStrings("Archive fixture.webarchive", o.text(send(origami_test_document_save_panel(), "nameFieldStringValue", Id, .{})));
     const destination = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("saved.webarchive")});
     // The pending Save panel belongs to its captured page, even if that page
     // changes before the user chooses a filename.
     o.release(try testJavaScript(web, "document.body.textContent='Changed after capture'; true"));
-    broder_test_document_save_complete(destination, true);
+    origami_test_document_save_complete(destination, true);
     const data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{destination});
     try std.testing.expect(data != null);
     const archive = send(o.cls("NSPropertyListSerialization"), "propertyListWithData:options:format:error:", Id, .{ data, @as(usize, 0), @as(Id, null), @as(Id, null) });
@@ -7561,15 +7561,15 @@ test "browser menus save a captured archive or PDF and construct a native print 
     try std.testing.expect(std.mem.indexOf(u8, o.text(html), "Changed after capture") == null);
     try std.testing.expect(try testShortcut(w, "p", command, 35));
     const print_deadline = model.now() + 8;
-    while (broder_test_document_print_window() == null and model.now() < print_deadline) pump();
-    try std.testing.expect(broder_test_document_print_window() == w.native);
-    try std.testing.expect(broder_test_document_print_panel());
+    while (origami_test_document_print_window() == null and model.now() < print_deadline) pump();
+    try std.testing.expect(origami_test_document_print_window() == w.native);
+    try std.testing.expect(origami_test_document_print_panel());
     // Cancelling a second save does not overwrite the earlier archive.
     try std.testing.expect(try testShortcut(w, "s", command, 1));
     const cancel_deadline = model.now() + 8;
-    while (broder_test_document_save_panel() == null and model.now() < cancel_deadline) pump();
-    try std.testing.expect(broder_test_document_save_panel() != null);
-    broder_test_document_save_complete(destination, false);
+    while (origami_test_document_save_panel() == null and model.now() < cancel_deadline) pump();
+    try std.testing.expect(origami_test_document_save_panel() != null);
+    origami_test_document_save_complete(destination, false);
     try std.testing.expect(send(data, "isEqualToData:", bool, .{send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{destination})}));
     // A displayed PDF saves its original bytes as a PDF, not as a web archive
     // of WebKit's plugin wrapper page.
@@ -7584,26 +7584,26 @@ test "browser menus save a captured archive or PDF and construct a native print 
     while ((!send(web, "_isDisplayingPDF", bool, .{}) or send(web, "isLoading", bool, .{})) and model.now() < pdf_deadline) pump();
     try std.testing.expect(send(web, "_isDisplayingPDF", bool, .{}));
     try std.testing.expect(try testShortcut(w, "s", command, 1));
-    while (broder_test_document_save_panel() == null and model.now() < pdf_deadline) pump();
-    try std.testing.expect(broder_test_document_save_panel() != null);
-    try std.testing.expectEqualStrings("Quarterly report.pdf", o.text(send(broder_test_document_save_panel(), "nameFieldStringValue", Id, .{})));
+    while (origami_test_document_save_panel() == null and model.now() < pdf_deadline) pump();
+    try std.testing.expect(origami_test_document_save_panel() != null);
+    try std.testing.expectEqualStrings("Quarterly report.pdf", o.text(send(origami_test_document_save_panel(), "nameFieldStringValue", Id, .{})));
     const pdf_destination = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("saved.pdf")});
-    broder_test_document_save_complete(pdf_destination, true);
+    origami_test_document_save_complete(pdf_destination, true);
     try std.testing.expect(send(pdf_data, "isEqualToData:", bool, .{send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{pdf_destination})}));
     try testUnfinishedPDFSave(w, files);
-    broder_test_activity_reset();
-    try std.testing.expect(broder_test_desktop_isolated());
+    origami_test_activity_reset();
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
-extern "c" fn broder_test_document_alert() Id;
+extern "c" fn origami_test_document_alert() Id;
 
 // WebKit's copy of a PDF is incomplete while it loads and empty after the load
 // is stopped, so saving is refused until a complete PDF is there.
 fn testUnfinishedPDFSave(w: *Window, files: TestFiles) !void {
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     var buffer: [128]u8 = undefined;
     const held = o.retain(a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/held.pdf", .{port})));
     defer o.release(held);
@@ -7625,11 +7625,11 @@ fn testUnfinishedPDFSave(w: *Window, files: TestFiles) !void {
         while (!(send(web, "_isDisplayingPDF", bool, .{}) and send(web, "isLoading", bool, .{})) and model.now() < deadline) pump();
         try std.testing.expect(send(web, "_isDisplayingPDF", bool, .{}) and send(web, "isLoading", bool, .{}));
         try std.testing.expect(try testShortcut(w, "s", command, 1));
-        const loading = broder_test_document_alert();
+        const loading = origami_test_document_alert();
         defer o.release(loading);
         try std.testing.expect(loading != null);
         try std.testing.expectEqualStrings("The PDF can't be saved while the page is loading.", o.text(loading));
-        try std.testing.expect(broder_test_document_save_panel() == null);
+        try std.testing.expect(origami_test_document_save_panel() == null);
         if (comptime std.mem.eql(u8, outcome, "stop")) send(web, "stopLoading", void, .{});
         _ = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{finish});
         while (send(web, "isLoading", bool, .{}) and model.now() < deadline) pump();
@@ -7637,22 +7637,22 @@ fn testUnfinishedPDFSave(w: *Window, files: TestFiles) !void {
         try std.testing.expect(send(web, "_isDisplayingPDF", bool, .{}) and !send(web, "isLoading", bool, .{}));
         try std.testing.expect(try testShortcut(w, "s", command, 1));
         if (comptime std.mem.eql(u8, outcome, "finish")) {
-            while (broder_test_document_save_panel() == null and model.now() < deadline) pump();
-            try std.testing.expect(broder_test_document_save_panel() != null);
-            try std.testing.expectEqualStrings("held.pdf", o.text(send(broder_test_document_save_panel(), "nameFieldStringValue", Id, .{})));
+            while (origami_test_document_save_panel() == null and model.now() < deadline) pump();
+            try std.testing.expect(origami_test_document_save_panel() != null);
+            try std.testing.expectEqualStrings("held.pdf", o.text(send(origami_test_document_save_panel(), "nameFieldStringValue", Id, .{})));
             const destination = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("held.pdf")});
-            broder_test_document_save_complete(destination, true);
+            origami_test_document_save_complete(destination, true);
             try std.testing.expect(send(expected, "isEqualToData:", bool, .{send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{destination})}));
-            const message = broder_test_document_alert();
+            const message = origami_test_document_alert();
             defer o.release(message);
             try std.testing.expect(message == null);
         } else {
             var message: Id = null;
             defer o.release(message);
-            while (message == null and model.now() < deadline) : (pump()) message = broder_test_document_alert();
+            while (message == null and model.now() < deadline) : (pump()) message = origami_test_document_alert();
             try std.testing.expect(message != null);
             try std.testing.expectEqualStrings("The PDF wasn't saved because it didn't finish loading.", o.text(message));
-            try std.testing.expect(broder_test_document_save_panel() == null);
+            try std.testing.expect(origami_test_document_save_panel() == null);
         }
     }
 }
@@ -7663,8 +7663,8 @@ test "browser menus route redo and selected text into page find" {
     try prepareTestApplication();
     defer finishTestApplication();
     const w = try makeWindow(null, a.url("about:blank"));
-    broder_test_activity_state(w.native, true, true);
-    defer broder_test_activity_reset();
+    origami_test_activity_state(w.native, true, true);
+    defer origami_test_activity_reset();
     const web = w.web();
     try testFilePage(web);
     w.dismissPalette();
@@ -7703,8 +7703,8 @@ test "browser menus route redo and selected text into page find" {
     while (w.find_input == null and model.now() < find_deadline) pump();
     try std.testing.expect(w.find_input != null);
     try std.testing.expectEqualStrings("Replacement", ui.native.textField(w.find_input).text());
-    broder_test_activity_reset();
-    try std.testing.expect(broder_test_desktop_isolated());
+    origami_test_activity_reset();
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 fn dialogButton(view: Id, title: []const u8) Id {
@@ -7725,7 +7725,7 @@ test "bookmark dialog names groups edits and removes the selected page" {
     try prepareTestApplication();
     defer finishTestApplication();
     const w = try makeWindow(null, null);
-    const url = "file:///tmp/broder-bookmark-dialog.html";
+    const url = "file:///tmp/origami-bookmark-dialog.html";
     const id = try w.store.add(.web, a.url(url), true);
     try w.store.db.execute("UPDATE tabs SET title='Saved page' WHERE id=?", &.{value(id)});
     try w.sync();
@@ -7733,7 +7733,7 @@ test "bookmark dialog names groups edits and removes the selected page" {
     try std.testing.expect(w.dialog != null and w.dialog.?.kind == .bookmark);
     try std.testing.expectEqualStrings("Saved page", ui.native.textField(w.dialog_input).text());
     try std.testing.expect(dialogButton(w.surface, "Remove") == null);
-    if (getenv("BRODER_SNAPSHOT")) |path| try snapshotRegion(w.surface, native_ui.bounds(w.surface), std.mem.span(path));
+    if (getenv("ORIGAMI_SNAPSHOT")) |path| try snapshotRegion(w.surface, native_ui.bounds(w.surface), std.mem.span(path));
     ui.native.textField(w.dialog_input).setText("My page");
     send(bookmarkGroup(w), "setStringValue:", void, .{str("Reading")});
     send(dialogButton(w.surface, "Add"), "performClick:", void, .{@as(Id, null)});
@@ -7744,7 +7744,7 @@ test "bookmark dialog names groups edits and removes the selected page" {
     try std.testing.expectEqualStrings("My page", ui.native.textField(w.dialog_input).text());
     try std.testing.expectEqualStrings("Reading", o.text(send(bookmarkGroup(w), "stringValue", Id, .{})));
     try std.testing.expectEqual(@as(isize, 1), send(bookmarkGroup(w), "numberOfItems", isize, .{}));
-    if (getenv("BRODER_SNAPSHOT")) |path| {
+    if (getenv("ORIGAMI_SNAPSHOT")) |path| {
         var edit_path: [4096]u8 = undefined;
         try snapshotRegion(w.surface, native_ui.bounds(w.surface), try std.fmt.bufPrint(&edit_path, "{s}.edit.png", .{std.mem.span(path)}));
     }
@@ -7768,9 +7768,9 @@ test "a response WebKit loses in a process swap reloads the page instead of down
         app.download_manager = null;
     }
     var port: c_int = 0;
-    const server = broder_test_private_server_start(&port);
+    const server = origami_test_private_server_start(&port);
     try std.testing.expect(server != null);
-    defer broder_test_private_server_stop(server);
+    defer origami_test_private_server_stop(server);
     const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
     const directory = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
     try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(Id, null), @as(Id, null) }));
@@ -7828,8 +7828,8 @@ test "a response WebKit loses in a process swap reloads the page instead of down
     try std.testing.expectEqual(@as(usize, 1), send(send(send(leaving.web, "backForwardList", Id, .{}), "backList", Id, .{}), "count", usize, .{}));
 }
 
-extern "c" fn broder_test_lost_response([*:0]const u8) Id;
-extern "c" fn broder_test_response_policy(*isize) Id;
+extern "c" fn origami_test_lost_response([*:0]const u8) Id;
+extern "c" fn origami_test_response_policy(*isize) Id;
 test "a lost response to a form submission is cancelled without submitting the form again" {
     const pool = o.pool();
     defer o.release(pool);
@@ -7841,9 +7841,9 @@ test "a lost response to a form submission is cancelled without submitting the f
     try testWaitScript(tab.web, "document.readyState === 'complete'");
     for ([_][*:0]const u8{ "POST", "GET" }) |method| {
         var policy: isize = -1;
-        const response = broder_test_lost_response(method);
+        const response = origami_test_lost_response(method);
         defer o.release(response);
-        const handler = broder_test_response_policy(&policy);
+        const handler = origami_test_response_policy(&policy);
         defer o.release(handler);
         navigation.responsePolicy(null, o.sel("webView:decidePolicyForNavigationResponse:decisionHandler:"), tab.web, response, handler);
         // Neither is downloaded; only the request that is safe to repeat loads again.

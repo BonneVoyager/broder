@@ -224,7 +224,7 @@ test "bookmark save names regroups and removes the page and refuses privileged p
     const long: [max_title_bytes + 10]u8 = @splat('a');
     try save(db, "https://long.test/", &long, "");
     try std.testing.expectEqual(@as(usize, max_title_bytes), o.text((try find(db, "https://long.test/")).?.title).len);
-    for ([_][]const u8{ "", "about:blank", "broder://history/", "javascript:alert(1)", "https://example.test/a b" }) |url| {
+    for ([_][]const u8{ "", "about:blank", "origami://history/", "javascript:alert(1)", "https://example.test/a b" }) |url| {
         try std.testing.expectEqual(State.unavailable, state(db, url));
         try std.testing.expectError(error.InvalidDestination, save(db, url, "Invalid", ""));
     }

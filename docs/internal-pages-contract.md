@@ -1,20 +1,20 @@
 # Internal pages protocol v1
 
-Settings, History, Bookmarks and Extensions use `broder://settings/`,
-`broder://history/`, `broder://bookmarks/` and `broder://extensions/`.
+Settings, History, Bookmarks and Extensions use `origami://settings/`,
+`origami://history/`, `origami://bookmarks/` and `origami://extensions/`.
 Assets are fixed bundled files, never arbitrary filesystem paths. Each page has
 `index.html`, `page.js`; shared files appear under `/shared/client.js` and
 `/shared/style.css` on either host. Production has no mock fallback.
 
-JavaScript calls `window.webkit.messageHandlers.broder.postMessage({version:1,
-id:"unique-string", document:globalThis.__broderDocument, method, params:{}})`, receiving a Promise of
+JavaScript calls `window.webkit.messageHandlers.origami.postMessage({version:1,
+id:"unique-string", document:globalThis.__origamiDocument, method, params:{}})`, receiving a Promise of
 `{id,result}` or `{id,error:{code,message}}`. Maximum serialized request size:
 64 KiB. IDs are strings of at most 128 characters. The host authorizes the
 registered view, live main document and page-specific methods before dispatch.
 The client unwraps result, throws structured errors, times out, and limits
 outstanding requests. Native cancellation settles pending replies once.
 
-`window.__broderChanged({kind:"settings"|"history"|"bookmarks"|"extensions"})` invalidates a snapshot.
+`window.__origamiChanged({kind:"settings"|"history"|"bookmarks"|"extensions"})` invalidates a snapshot.
 Native code passes data using structured JavaScript arguments. Clients also
 refresh on visibility/pageshow to recover missed changes.
 
@@ -64,7 +64,7 @@ The shared client exports `settings.get()` and `settings.patch({...})`.
 }
 ```
 
-`status.agents` lists every agent Broder can ask; `available` is true when
+`status.agents` lists every agent Origami can ask; `available` is true when
 a launched agent's executable is installed on this Mac, and always for a chat
 website such as Duck.ai.
 
@@ -191,7 +191,7 @@ changes notify `kind:"bookmarks"`.
 
 ## Extensions
 
-Installation starts from the **Add to Broder** native toolbar control on a Chrome
+Installation starts from the **Add to Origami** native toolbar control on a Chrome
 Web Store extension listing. Native code derives the source from the actual
 selected tab URL; the store page never receives an installation message handler.
 There is no paste form and no `extensions.prepare` method available to JavaScript.
@@ -218,7 +218,7 @@ disables Options. Setting `enabled:false` cancels pending activation. Initial
 installation remains immediate after consent. This deferral avoids immediate
 context reload, which repeats an install event and can clear extension data on
 the current engine. Startup restoration is also gated: after four seconds from
-controller creation, Broder refuses to load an existing context and keeps
+controller creation, Origami refuses to load an existing context and keeps
 `enabled:true`, `active:false`, `restartRequired:true` with a retry explanation in
 `error`. The gate leaves a margin before WebKit's five-second restoration cutoff;
 it preserves saved data by refusing unsafe restoration rather than risking a

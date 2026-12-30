@@ -2,21 +2,21 @@
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 
-typedef void (*BroderInternalDispatch)(void *, void *, void *, void *);
-typedef void *(*BroderInternalAsset)(void *);
-typedef void (*BroderDirectoryCompletion)(void *, void *, void *);
-extern void broder_present_page(WKWebView *web, WKNavigation *navigation);
+typedef void (*OrigamiInternalDispatch)(void *, void *, void *, void *);
+typedef void *(*OrigamiInternalAsset)(void *);
+typedef void (*OrigamiDirectoryCompletion)(void *, void *, void *);
+extern void origami_present_page(WKWebView *web, WKNavigation *navigation);
 static char hostKey;
 static NSString *const policy = @"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 static BOOL documentURL(NSURL *url) {
-    return [@[@"broder://settings/", @"broder://history/", @"broder://extensions/", @"broder://bookmarks/"] containsObject:url.absoluteString];
+    return [@[@"origami://settings/", @"origami://history/", @"origami://extensions/", @"origami://bookmarks/"] containsObject:url.absoluteString];
 }
 static NSString *assetKey(NSURL *url) {
     // Compare exact serialization, not decoded filesystem paths. Encodings, ports,
     // credentials, queries and fragments are deliberately outside the allowlist.
     for (NSString *host in @[@"settings", @"history", @"extensions", @"bookmarks"]) {
-        NSString *base = [NSString stringWithFormat:@"broder://%@/", host];
+        NSString *base = [NSString stringWithFormat:@"origami://%@/", host];
         if ([url.absoluteString isEqual:base]) return [host stringByAppendingString:@"/index.html"];
         for (NSString *path in @[@"page.js", @"shared/client.js", @"shared/style.css"]) {
             if ([url.absoluteString isEqual:[base stringByAppendingString:path]])
@@ -25,21 +25,21 @@ static NSString *assetKey(NSURL *url) {
     }
     return nil;
 }
-@class BroderInternalHost;
-@interface BroderInternalReply : NSObject
+@class OrigamiInternalHost;
+@interface OrigamiInternalReply : NSObject
 @property(copy) NSString *identifier;
 @property(copy) NSString *generation;
 @property(copy) void (^completion)(id, NSString *);
-@property(weak) BroderInternalHost *host;
+@property(weak) OrigamiInternalHost *host;
 @property(strong) NSTimer *timer;
 @end
-@implementation BroderInternalReply
+@implementation OrigamiInternalReply
 @end
 
-@interface BroderInternalHost : NSObject <WKURLSchemeHandler, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply>
+@interface OrigamiInternalHost : NSObject <WKURLSchemeHandler, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply>
 @property(weak) WKWebView *web;
-@property BroderInternalDispatch dispatch;
-@property BroderInternalAsset asset;
+@property OrigamiInternalDispatch dispatch;
+@property OrigamiInternalAsset asset;
 @property(copy) NSString *route;
 @property(copy) NSString *generation;
 @property(strong) WKNavigation *navigation;
@@ -49,16 +49,16 @@ static NSString *assetKey(NSURL *url) {
 @property BOOL notificationScheduled;
 @property NSUInteger notificationTicket;
 @property(copy) NSString *notificationKind;
-@property(strong) NSMutableSet<BroderInternalReply *> *pending;
+@property(strong) NSMutableSet<OrigamiInternalReply *> *pending;
 @property(strong) NSHashTable *tasks;
 @property(strong) NSOpenPanel *panel;
-@property(weak) BroderInternalReply *panelToken;
+@property(weak) OrigamiInternalReply *panelToken;
 - (void)loadRoute:(NSString *)route;
 - (void)cancel;
 - (void)notifyKind:(NSString *)kind;
-- (void)finish:(BroderInternalReply *)token result:(id)result code:(NSString *)code message:(NSString *)message;
+- (void)finish:(OrigamiInternalReply *)token result:(id)result code:(NSString *)code message:(NSString *)message;
 @end
-@implementation BroderInternalHost
+@implementation OrigamiInternalHost
 - (instancetype)init {
     if ((self = [super init])) {
         _pending = [NSMutableSet new];
@@ -74,7 +74,7 @@ static NSString *assetKey(NSURL *url) {
     NSOpenPanel *panel = self.panel;
     self.panel = nil;
     [panel cancel:nil];
-    for (BroderInternalReply *token in self.pending.allObjects)
+    for (OrigamiInternalReply *token in self.pending.allObjects)
         [self finish:token result:nil code:@"cancelled" message:@"The internal document closed or changed."];
 }
 - (void)notifyKind:(NSString *)kind {
@@ -84,9 +84,9 @@ static NSString *assetKey(NSURL *url) {
     self.notificationScheduled = YES;
     NSUInteger ticket = ++self.notificationTicket;
     NSString *generation = self.generation;
-    __weak BroderInternalHost *weakSelf = self;
+    __weak OrigamiInternalHost *weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
-        BroderInternalHost *host = weakSelf;
+        OrigamiInternalHost *host = weakSelf;
         if (!host || host.notificationTicket != ticket) return;
         host.notificationScheduled = NO;
         NSString *currentKind = host.notificationKind;
@@ -94,7 +94,7 @@ static NSString *assetKey(NSURL *url) {
         if (!host.active || host.disposed || ![host.generation isEqual:generation] || !currentKind) return;
         // Evaluation can itself cross a navigation boundary after queuing IPC;
         // check the destination document again inside the fixed script.
-        [host.web callAsyncJavaScript:@"if (globalThis.__broderDocument === generation && typeof window.__broderChanged === 'function') window.__broderChanged(change);" arguments:@{@"generation":generation, @"change":@{@"kind":currentKind}} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
+        [host.web callAsyncJavaScript:@"if (globalThis.__origamiDocument === generation && typeof window.__origamiChanged === 'function') window.__origamiChanged(change);" arguments:@{@"generation":generation, @"change":@{@"kind":currentKind}} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
     });
 }
 - (void)loadRoute:(NSString *)route {
@@ -106,27 +106,27 @@ static NSString *assetKey(NSURL *url) {
     [controller removeAllUserScripts];
     // A fresh token identifies the actual document, including queued messages
     // from an older load of the same URL. It contains only a native UUID.
-    NSString *source = [NSString stringWithFormat:@"Object.defineProperty(globalThis,'__broderDocument',{value:'%@',writable:false,configurable:false});", self.generation];
+    NSString *source = [NSString stringWithFormat:@"Object.defineProperty(globalThis,'__origamiDocument',{value:'%@',writable:false,configurable:false});", self.generation];
     [controller addUserScript:[[WKUserScript alloc] initWithSource:source injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     self.permitsNavigation = YES;
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:route]];
     // Navigation policy callbacks do not expose WKNavigation identity. Bind the
     // browser-created request as well, so an older same-URL action cannot consume
     // a newer load's one-shot navigation permission.
-    [request setValue:self.generation forHTTPHeaderField:@"X-Broder-Document"];
+    [request setValue:self.generation forHTTPHeaderField:@"X-Origami-Document"];
     self.navigation = [self.web loadRequest:request];
 }
 - (void)webView:(WKWebView *)web decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decision {
     BOOL same = [action.request.URL.absoluteString isEqual:self.route];
     BOOL main = action.targetFrame && action.targetFrame.mainFrame;
-    if (!self.disposed && main && same && self.permitsNavigation && [[action.request valueForHTTPHeaderField:@"X-Broder-Document"] isEqual:self.generation]) {
+    if (!self.disposed && main && same && self.permitsNavigation && [[action.request valueForHTTPHeaderField:@"X-Origami-Document"] isEqual:self.generation]) {
         self.permitsNavigation = NO;
         decision(WKNavigationActionPolicyAllow);
         return;
     }
     decision(WKNavigationActionPolicyCancel);
     if (!self.disposed && main && same && action.navigationType == WKNavigationTypeReload) {
-        __weak BroderInternalHost *weakSelf = self;
+        __weak OrigamiInternalHost *weakSelf = self;
         dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf loadRoute:weakSelf.route]; });
     }
 }
@@ -137,10 +137,10 @@ static NSString *assetKey(NSURL *url) {
     if (navigation == self.navigation) self.active = !self.disposed && [web.URL.absoluteString isEqual:self.route];
 }
 - (void)_webView:(WKWebView *)web renderingProgressDidChange:(NSUInteger)events {
-    broder_present_page(web, nil);
+    origami_present_page(web, nil);
 }
 - (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
-    if (navigation == self.navigation) broder_present_page(web, nil);
+    if (navigation == self.navigation) origami_present_page(web, nil);
 }
 - (void)webView:(WKWebView *)web didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     if (navigation == self.navigation) [self cancel];
@@ -179,7 +179,7 @@ static NSString *assetKey(NSURL *url) {
     void (^reject)(NSString *, NSString *) = ^(NSString *code, NSString *text) {
         replyHandler(@{@"id":identifier, @"error":@{@"code":code, @"message":text}}, nil);
     };
-    if (self.disposed || !self.active || message.webView != self.web || controller != self.web.configuration.userContentController || !message.frameInfo.mainFrame || ![message.frameInfo.securityOrigin.protocol isEqual:@"broder"] || ![message.frameInfo.securityOrigin.host isEqual:[NSURL URLWithString:self.route].host] || message.frameInfo.securityOrigin.port != 0 || ![message.frameInfo.request.URL.absoluteString isEqual:self.route] || ![self.web.URL.absoluteString isEqual:self.route] || ![body[@"document"] isKindOfClass:NSString.class] || ![body[@"document"] isEqual:self.generation]) {
+    if (self.disposed || !self.active || message.webView != self.web || controller != self.web.configuration.userContentController || !message.frameInfo.mainFrame || ![message.frameInfo.securityOrigin.protocol isEqual:@"origami"] || ![message.frameInfo.securityOrigin.host isEqual:[NSURL URLWithString:self.route].host] || message.frameInfo.securityOrigin.port != 0 || ![message.frameInfo.request.URL.absoluteString isEqual:self.route] || ![self.web.URL.absoluteString isEqual:self.route] || ![body[@"document"] isKindOfClass:NSString.class] || ![body[@"document"] isEqual:self.generation]) {
         reject(@"forbidden", @"This document is not authorized."); return;
     }
     NSData *json = body && [NSJSONSerialization isValidJSONObject:body] ? [NSJSONSerialization dataWithJSONObject:body options:0 error:nil] : nil;
@@ -188,30 +188,30 @@ static NSString *assetKey(NSURL *url) {
     if (!json || json.length > 65536 || !identifier.length || identifier.length > 128 || ![version isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)version) == CFBooleanGetTypeID() || [version doubleValue] != 1 || ![body[@"params"] isKindOfClass:NSDictionary.class] || !method) {
         reject(@"invalid_request", @"Malformed or oversized request."); return;
     }
-    NSArray *allowed = [self.route isEqual:@"broder://settings/"] ? @[@"settings.get", @"settings.patch", @"commands.execute"] :
-        [self.route isEqual:@"broder://extensions/"] ? @[@"extensions.get", @"extensions.install", @"extensions.cancel", @"extensions.setEnabled", @"extensions.remove", @"extensions.options", @"extensions.openStore", @"extensions.revealLog"] :
-        [self.route isEqual:@"broder://bookmarks/"] ? @[@"bookmarks.get", @"bookmarks.open", @"bookmarks.createGroup", @"bookmarks.update", @"bookmarks.delete"] : @[@"history.query", @"history.open", @"history.delete"];
+    NSArray *allowed = [self.route isEqual:@"origami://settings/"] ? @[@"settings.get", @"settings.patch", @"commands.execute"] :
+        [self.route isEqual:@"origami://extensions/"] ? @[@"extensions.get", @"extensions.install", @"extensions.cancel", @"extensions.setEnabled", @"extensions.remove", @"extensions.options", @"extensions.openStore", @"extensions.revealLog"] :
+        [self.route isEqual:@"origami://bookmarks/"] ? @[@"bookmarks.get", @"bookmarks.open", @"bookmarks.createGroup", @"bookmarks.update", @"bookmarks.delete"] : @[@"history.query", @"history.open", @"history.delete"];
     if (![allowed containsObject:method]) { reject(@"unknown_method", @"This method is not available on this page."); return; }
-    for (BroderInternalReply *pending in self.pending) {
+    for (OrigamiInternalReply *pending in self.pending) {
         if ([pending.identifier isEqual:identifier]) { reject(@"duplicate_id", @"Request ID is already pending."); return; }
     }
     if (self.pending.count >= 64) { reject(@"busy", @"Too many pending requests."); return; }
-    BroderInternalReply *token = [BroderInternalReply new];
+    OrigamiInternalReply *token = [OrigamiInternalReply new];
     token.identifier = identifier;
     token.generation = self.generation;
     token.completion = replyHandler;
     token.host = self;
     [self.pending addObject:token];
     // Weak timer does not keep completed requests or a closed host alive.
-    __weak BroderInternalReply *weakToken = token;
+    __weak OrigamiInternalReply *weakToken = token;
     token.timer = [NSTimer timerWithTimeInterval:120 repeats:NO block:^(NSTimer *timer) {
-        BroderInternalReply *pending = weakToken;
+        OrigamiInternalReply *pending = weakToken;
         [pending.host finish:pending result:nil code:@"timeout" message:@"The native request timed out."];
     }];
     [NSRunLoop.mainRunLoop addTimer:token.timer forMode:NSRunLoopCommonModes];
     self.dispatch((__bridge void *)self.web, (__bridge void *)method, (__bridge void *)body[@"params"], (__bridge void *)token);
 }
-- (void)finish:(BroderInternalReply *)token result:(id)result code:(NSString *)code message:(NSString *)message {
+- (void)finish:(OrigamiInternalReply *)token result:(id)result code:(NSString *)code message:(NSString *)message {
     if (!token || !token.completion || ![self.pending containsObject:token]) return;
     void (^completion)(id, NSString *) = token.completion;
     token.completion = nil;
@@ -230,17 +230,17 @@ static NSString *assetKey(NSURL *url) {
 }
 @end
 
-void *broder_internal_create(NSRect frame, const char *className, void *routeValue, BroderInternalDispatch dispatch, BroderInternalAsset asset) {
+void *origami_internal_create(NSRect frame, const char *className, void *routeValue, OrigamiInternalDispatch dispatch, OrigamiInternalAsset asset) {
     NSCAssert(NSThread.isMainThread, @"Internal pages are main-thread confined");
     NSString *route = (__bridge NSString *)routeValue;
     if (!documentURL([NSURL URLWithString:route]) || !dispatch || !asset) return NULL;
-    BroderInternalHost *host = [BroderInternalHost new];
+    OrigamiInternalHost *host = [OrigamiInternalHost new];
     host.dispatch = dispatch; host.asset = asset;
     WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
     configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     configuration.userContentController = [WKUserContentController new];
-    [configuration setURLSchemeHandler:host forURLScheme:@"broder"];
-    [configuration.userContentController addScriptMessageHandlerWithReply:host contentWorld:WKContentWorld.pageWorld name:@"broder"];
+    [configuration setURLSchemeHandler:host forURLScheme:@"origami"];
+    [configuration.userContentController addScriptMessageHandlerWithReply:host contentWorld:WKContentWorld.pageWorld name:@"origami"];
     Class cls = className ? NSClassFromString([NSString stringWithUTF8String:className]) : WKWebView.class;
     if (![cls isSubclassOfClass:WKWebView.class]) return NULL;
     WKWebView *web = [[cls alloc] initWithFrame:frame configuration:configuration];
@@ -250,38 +250,38 @@ void *broder_internal_create(NSRect frame, const char *className, void *routeVal
     [host loadRoute:route];
     return (__bridge_retained void *)web;
 }
-void broder_internal_dispose(void *value) {
+void origami_internal_dispose(void *value) {
     WKWebView *web = (__bridge WKWebView *)value;
-    BroderInternalHost *host = objc_getAssociatedObject(web, &hostKey);
+    OrigamiInternalHost *host = objc_getAssociatedObject(web, &hostKey);
     if (!host || host.disposed) return;
     host.disposed = YES;
     [host cancel];
     [host.tasks removeAllObjects];
     host.navigation = nil;
     [web stopLoading];
-    [web.configuration.userContentController removeScriptMessageHandlerForName:@"broder" contentWorld:WKContentWorld.pageWorld];
+    [web.configuration.userContentController removeScriptMessageHandlerForName:@"origami" contentWorld:WKContentWorld.pageWorld];
     [web.configuration.userContentController removeAllUserScripts];
     web.navigationDelegate = nil; web.UIDelegate = nil;
     objc_setAssociatedObject(web, &hostKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
-void broder_internal_load(void *value, void *route) { [objc_getAssociatedObject((__bridge id)value, &hostKey) loadRoute:(__bridge NSString *)route]; }
-void broder_internal_notify(void *value, void *kindValue) {
+void origami_internal_load(void *value, void *route) { [objc_getAssociatedObject((__bridge id)value, &hostKey) loadRoute:(__bridge NSString *)route]; }
+void origami_internal_notify(void *value, void *kindValue) {
     [objc_getAssociatedObject((__bridge id)value, &hostKey) notifyKind:(__bridge NSString *)kindValue];
 }
-bool broder_internal_token_valid(void *value) {
-    BroderInternalReply *token = (__bridge BroderInternalReply *)value;
-    BroderInternalHost *host = token.host;
+bool origami_internal_token_valid(void *value) {
+    OrigamiInternalReply *token = (__bridge OrigamiInternalReply *)value;
+    OrigamiInternalHost *host = token.host;
     return token && token.completion && host && host.active && !host.disposed && [token.generation isEqual:host.generation];
 }
-void broder_internal_reply(void *value, void *result, void *code, void *message) {
-    BroderInternalReply *token = (__bridge BroderInternalReply *)value;
+void origami_internal_reply(void *value, void *result, void *code, void *message) {
+    OrigamiInternalReply *token = (__bridge OrigamiInternalReply *)value;
     [token.host finish:token result:(__bridge id)result code:(__bridge NSString *)code message:(__bridge NSString *)message];
 }
-void broder_internal_choose_directory(void *value, void *tokenValue, void *initialValue, BroderDirectoryCompletion completion) {
+void origami_internal_choose_directory(void *value, void *tokenValue, void *initialValue, OrigamiDirectoryCompletion completion) {
     WKWebView *web = (__bridge WKWebView *)value;
-    BroderInternalReply *token = (__bridge BroderInternalReply *)tokenValue;
-    BroderInternalHost *host = objc_getAssociatedObject(web, &hostKey);
-    if (!broder_internal_token_valid(tokenValue) || token.host != host) return;
+    OrigamiInternalReply *token = (__bridge OrigamiInternalReply *)tokenValue;
+    OrigamiInternalHost *host = objc_getAssociatedObject(web, &hostKey);
+    if (!origami_internal_token_valid(tokenValue) || token.host != host) return;
     if (host.panel || !web.window) { [host finish:token result:nil code:@"unavailable" message:@"A folder picker cannot open in this window."]; return; }
     NSOpenPanel *panel = NSOpenPanel.openPanel;
     panel.canChooseDirectories = YES; panel.canChooseFiles = NO; panel.canCreateDirectories = YES; panel.allowsMultipleSelection = NO;
@@ -290,11 +290,11 @@ void broder_internal_choose_directory(void *value, void *tokenValue, void *initi
     host.panel = panel;
     host.panelToken = token;
     __weak WKWebView *weakWeb = web;
-    __weak BroderInternalHost *weakHost = host;
+    __weak OrigamiInternalHost *weakHost = host;
     [panel beginSheetModalForWindow:web.window completionHandler:^(NSModalResponse response) {
-        BroderInternalHost *current = weakHost;
+        OrigamiInternalHost *current = weakHost;
         if (current.panel == panel) { current.panel = nil; current.panelToken = nil; }
-        if (!broder_internal_token_valid((__bridge void *)token)) return;
+        if (!origami_internal_token_valid((__bridge void *)token)) return;
         completion((__bridge void *)weakWeb, (__bridge void *)token, response == NSModalResponseOK ? (__bridge void *)panel.URL : NULL);
     }];
 }

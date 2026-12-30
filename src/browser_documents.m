@@ -4,7 +4,7 @@
 
 // Blocks retain their native inputs, never a Zig Window/Tab pointer. Resolve
 // browser ownership again when an asynchronous file picker finishes.
-void broder_document_open(void *native, void (*done)(void *, void *)) {
+void origami_document_open(void *native, void (*done)(void *, void *)) {
     NSWindow *window = (__bridge NSWindow *)native;
     if (window.attachedSheet) return;
     NSOpenPanel *panel = [NSOpenPanel openPanel];
@@ -24,7 +24,7 @@ static void documentError(NSWindow *window, NSError *error) {
 
 // Private WebKit SPI, present on macOS: a displayed PDF's web archive holds
 // only the plugin's wrapper HTML, so save the main resource bytes instead.
-@interface WKWebView (BroderDocuments)
+@interface WKWebView (OrigamiDocuments)
 - (BOOL)_isDisplayingPDF;
 - (void)_getMainResourceDataWithCompletionHandler:(void (^)(NSData *, NSError *))completionHandler;
 @end
@@ -60,7 +60,7 @@ static void presentDocumentSave(NSWindow *window, NSString *extension, NSString 
 
 // Captures the document before presenting the panel: switching or navigating
 // the original tab must not save a different document under this filename.
-void broder_document_save(void *view, void *native) {
+void origami_document_save(void *view, void *native) {
     WKWebView *web = (__bridge WKWebView *)view;
     NSWindow *window = (__bridge NSWindow *)native;
     if (!web || window.attachedSheet) return;
@@ -91,7 +91,7 @@ void broder_document_save(void *view, void *native) {
     }];
 }
 
-void broder_document_print(void *view, void *native) {
+void origami_document_print(void *view, void *native) {
     WKWebView *web = (__bridge WKWebView *)view;
     NSWindow *window = (__bridge NSWindow *)native;
     if (!web || window.attachedSheet) return;

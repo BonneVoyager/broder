@@ -125,7 +125,7 @@ test('the realm names a harness and nothing else when it starts a process', asyn
     assert.equal(params.approvalPolicy, 'never');
     // Saved by Codex, so that the chat can be reopened.
     assert.equal('ephemeral' in params, false);
-    assert.match(params.cwd, /broder-agent-/);
+    assert.match(params.cwd, /origami-agent-/);
     // Only the model and web search: the user's MCP servers and plugins stay out of it.
     assert.equal(params.config.web_search, 'live');
     assert.equal(params.config['mcp_servers.fake-tools.enabled'], false);
@@ -231,7 +231,7 @@ test('a chat is its saved thread: it reopens after a restart and continues', asy
   assert.equal(before[0].chat.items.length, 9);
   first.stop();
 
-  // A new server over the same profile, as after Broder restarts: it has no chats of its own.
+  // A new server over the same profile, as after Origami restarts: it has no chats of its own.
   const second = fixture(t, undefined, { workspace: first.workspace });
   assert.equal((await second.request('GET', `/api/chats/${id}/stream`).head).status, 404);
   const [restored, twice] = await Promise.all([collect(second.request('GET', `/api/chats/${thread}/stream`)), collect(second.request('GET', `/api/chats/${thread}/stream`))]);
@@ -255,7 +255,7 @@ test('a chat is its saved thread: it reopens after a restart and continues', asy
   assert.deepEqual([resumed.params.threadId, resumed.params.sandbox, resumed.params.approvalPolicy, resumed.params.config['mcp_servers.fake-tools.enabled']], [thread, 'read-only', 'never', false]);
   assert.equal(second.sent('turn/start')[0].params.threadId, thread);
 
-  // Only conversations Broder started open here, not the user's other Codex threads.
+  // Only conversations Origami started open here, not the user's other Codex threads.
   const foreign = randomUUID();
   await seed(second.workspace, { id: foreign, originator: 'codex_cli_rs', turns: [] });
   assert.equal((await second.request('GET', `/api/chats/${foreign}/stream`).head).status, 404);

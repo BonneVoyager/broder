@@ -31,7 +31,7 @@ pub const title_x: f64 = leading + glyph_size + 4;
 pub const Capture = enum { none, recorded, silenced };
 
 fn addHover(button: ui.Button) ui.View {
-    const hover = ui.native.view(n.view("BroderDecoration", o.rect(0, 3, 24, 24)));
+    const hover = ui.native.view(n.view("OrigamiDecoration", o.rect(0, 3, 24, 24)));
     n.add(ui.native.id(button), ui.native.id(hover));
     o.release(ui.native.id(hover));
     n.background(ui.native.id(hover), n.alpha(n.color("labelColor"), 0.12), 5);
@@ -74,12 +74,12 @@ pub const Contents = struct {
     title: ui.Label,
     image: o.Id = null, // Borrowed from picture.contents.
     pub fn init(parent: ui.View, symbol: []const u8) Contents {
-        const audio = ui.native.view(n.view("BroderDecoration", o.rect(210, 7, 16, 16)));
+        const audio = ui.native.view(n.view("OrigamiDecoration", o.rect(210, 7, 16, 16)));
         n.add(ui.native.id(parent), ui.native.id(audio));
         o.release(ui.native.id(audio));
         const audio_icon = ui.image(audio, .{ .symbol = "speaker.wave.2.fill", .point_size = 13, .frame = o.rect(0, 0, 16, 16) });
         audio.setHidden(true);
-        const glyph = ui.native.view(n.view("BroderDecoration", o.rect(leading, 3, glyph_size, glyph_size)));
+        const glyph = ui.native.view(n.view("OrigamiDecoration", o.rect(leading, 3, glyph_size, glyph_size)));
         n.add(ui.native.id(parent), ui.native.id(glyph));
         o.release(ui.native.id(glyph));
         o.send(ui.native.id(glyph), "setWantsLayer:", void, .{true});
@@ -137,9 +137,9 @@ pub const Contents = struct {
         return contents;
     }
     pub fn configurePopupAction(self: *Contents, scope: *ui.Scope, parent: ui.View, context: anytype, comptime callback: anytype) void {
-        const button = ui.native.button(scope, parent, "BroderUIHoverButton", .{ .frame = o.rect(200, 0, 28, 30), .accessibility_label = "Open Blocked Pop-up", .tooltip = "Open Blocked Pop-up", .on_click = ui.onClick(context, callback) });
+        const button = ui.native.button(scope, parent, "OrigamiUIHoverButton", .{ .frame = o.rect(200, 0, 28, 30), .accessibility_label = "Open Blocked Pop-up", .tooltip = "Open Blocked Pop-up", .on_click = ui.onClick(context, callback) });
         self.popup_hover = addHover(button);
-        const decoration = ui.native.view(n.view("BroderDecoration", o.rect(0, 0, 28, 30)));
+        const decoration = ui.native.view(n.view("OrigamiDecoration", o.rect(0, 0, 28, 30)));
         n.add(ui.native.id(button), ui.native.id(decoration));
         o.release(ui.native.id(decoration));
         self.popup_decoration = decoration;
@@ -152,7 +152,7 @@ pub const Contents = struct {
     }
     /// A click on the mark of a recording asks what the user wants done about it.
     pub fn configureCaptureAction(self: *Contents, scope: *ui.Scope, parent: ui.View, context: anytype, comptime callback: anytype) void {
-        const button = ui.native.button(scope, parent, "BroderUIHoverButton", .{ .frame = o.rect(200, 0, 24, 30), .on_click = ui.onClick(context, callback) });
+        const button = ui.native.button(scope, parent, "OrigamiUIHoverButton", .{ .frame = o.rect(200, 0, 24, 30), .on_click = ui.onClick(context, callback) });
         self.capture_hover = addHover(button);
         button.view().setHidden(true);
         self.capture_button = button;
@@ -304,7 +304,7 @@ pub const Contents = struct {
         o.send(self.icon_clip, "removeAllAnimations", void, .{});
         o.send(self.icon_clip, "setPath:", void, .{path});
         o.send(self.icon, "setValue:forKeyPath:", void, .{ motion.number(if (loading) loading_scale else 1), o.string("transform.scale") });
-        o.send(self.icon, "removeAnimationForKey:", void, .{o.string("broder.favicon-pop")});
+        o.send(self.icon, "removeAnimationForKey:", void, .{o.string("origami.favicon-pop")});
         o.send(self.loading_ring, "setOpacity:", void, .{@as(f32, if (loading) 1 else 0)});
         o.send(self.loading_ring, "removeAllAnimations", void, .{});
         if (!motion.enabled()) return;
@@ -314,12 +314,12 @@ pub const Contents = struct {
             o.send(spin, "setToValue:", void, .{motion.number(std.math.pi * 2)});
             o.send(spin, "setDuration:", void, .{@as(f64, 0.9)});
             o.send(spin, "setRepeatCount:", void, .{std.math.inf(f32)});
-            o.send(self.loading_ring, "addAnimation:forKey:", void, .{ spin, o.string("broder.loading-spin") });
+            o.send(self.loading_ring, "addAnimation:forKey:", void, .{ spin, o.string("origami.loading-spin") });
         } else {
             // Keep the clearance mask and loading size until the stroke is gone.
             const fade = 0.06;
-            motion.scalar(self.loading_ring, "opacity", "broder.loading-fade", 1, 0, fade, 0);
-            _ = motion.basic(self.icon_clip, "path", "broder.favicon-unclip", previous_clip, path, 0.14, fade);
+            motion.scalar(self.loading_ring, "opacity", "origami.loading-fade", 1, 0, fade, 0);
+            _ = motion.basic(self.icon_clip, "path", "origami.favicon-unclip", previous_clip, path, 0.14, fade);
             motion.pop(self.icon, loading_scale, fade);
         }
     }
@@ -332,7 +332,7 @@ pub const Contents = struct {
         }
         if (self.image != image) {
             self.setPicture(image, symbol);
-            if (image != null and !self.loading and self.laid_out and motion.enabled() and o.send(self.icon, "animationForKey:", o.Id, .{o.string("broder.favicon-pop")}) == null) motion.pop(self.icon, loading_scale, 0);
+            if (image != null and !self.loading and self.laid_out and motion.enabled() and o.send(self.icon, "animationForKey:", o.Id, .{o.string("origami.favicon-pop")}) == null) motion.pop(self.icon, loading_scale, 0);
         }
     }
 };

@@ -8,10 +8,10 @@ var owned_rule_key: u8 = 0;
 extern "c" fn objc_getAssociatedObject(Id, *const anyopaque) Id;
 extern "c" fn objc_setAssociatedObject(Id, *const anyopaque, Id, usize) void;
 const Callback = *const fn (?*anyopaque, Id, Id) callconv(.c) void;
-extern "c" fn broder_fetch(Id, ?*anyopaque, Callback) void;
-extern "c" fn broder_compile_rules(Id, Id, ?*anyopaque, Callback) void;
-extern "c" fn broder_lookup_rules(Id, ?*anyopaque, Callback) void;
-extern "c" fn broder_remove_rules(Id) void;
+extern "c" fn origami_fetch(Id, ?*anyopaque, Callback) void;
+extern "c" fn origami_compile_rules(Id, Id, ?*anyopaque, Callback) void;
+extern "c" fn origami_lookup_rules(Id, ?*anyopaque, Callback) void;
+extern "c" fn origami_remove_rules(Id) void;
 pub const Blocker = struct {
     db: sql.Database,
     list: Id = null,
@@ -31,7 +31,7 @@ pub const Blocker = struct {
     pub fn restore(self: *Blocker) !void {
         if (try self.db.setting("adblock.identifier")) |id| {
             self.loading = true;
-            broder_lookup_rules(id, self, lookedUp);
+            origami_lookup_rules(id, self, lookedUp);
         }
     }
     pub fn enabled(self: *Blocker) bool {
@@ -71,7 +71,7 @@ pub const Blocker = struct {
         self.updating = true;
         self.setFailure(null);
         self.notify();
-        broder_fetch(a.url("https://easylist-downloads.adblockplus.org/easylist_content_blocker.json"), self, fetched);
+        origami_fetch(a.url("https://easylist-downloads.adblockplus.org/easylist_content_blocker.json"), self, fetched);
     }
     pub fn install(self: *Blocker, data: Id) !void {
         if (o.send(data, "length", usize, .{}) >= 32 * 1024 * 1024) return error.InvalidFilterList;
@@ -86,11 +86,11 @@ pub const Blocker = struct {
         const text = o.send(o.send(o.cls("NSString"), "alloc", Id, .{}), "initWithData:encoding:", Id, .{ data, @as(usize, 4) });
         if (text == null) return error.InvalidFilterList;
         self.pending_source = text;
-        self.pending_id = o.retain(o.send(o.string("Broder-EasyList-"), "stringByAppendingString:", Id, .{model.uuid()}));
+        self.pending_id = o.retain(o.send(o.string("Origami-EasyList-"), "stringByAppendingString:", Id, .{model.uuid()}));
         self.pending_count = count;
         self.updating = true;
         self.notify();
-        broder_compile_rules(self.pending_id, self.pending_source, self, compiled);
+        origami_compile_rules(self.pending_id, self.pending_source, self, compiled);
     }
     fn notify(self: *Blocker) void {
         if (self.changed) |callback| callback();
@@ -113,7 +113,7 @@ pub const Blocker = struct {
         const source = self.db.string("SELECT source FROM filters WHERE name='easylist'", &.{}) catch null;
         if (source != null) {
             const id = self.db.setting("adblock.identifier") catch null;
-            broder_compile_rules(id, source, self, restored);
+            origami_compile_rules(id, source, self, restored);
         } else {
             self.setFailure(error_);
             self.loading = false;
@@ -156,7 +156,7 @@ pub const Blocker = struct {
             return;
         }
         self.commit(list) catch {
-            broder_remove_rules(self.pending_id);
+            origami_remove_rules(self.pending_id);
             self.setFailure(o.string("Couldn't save filter list."));
         };
     }
@@ -174,7 +174,7 @@ pub const Blocker = struct {
         try self.db.exec("COMMIT");
         o.release(self.list);
         self.list = o.retain(list);
-        if (previous != null) broder_remove_rules(previous);
+        if (previous != null) origami_remove_rules(previous);
     }
 };
 test "adblock starts without downloads and rejects empty and malformed rules" {

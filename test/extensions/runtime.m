@@ -6,7 +6,7 @@
 #import <objc/runtime.h>
 #import "../../src/extension_diagnostics.h"
 // WebKit offers navigator.mediaDevices only to an app that says why it wants
-// the camera or microphone, as Broder's own Info.plist does. An executable
+// the camera or microphone, as Origami's own Info.plist does. An executable
 // outside a bundle reads its Info.plist from this section. Without a bundle
 // identifier, WebKit keeps this program's data under its file name.
 __attribute__((used, section("__TEXT,__info_plist"))) static const char InfoPlist[] =
@@ -43,7 +43,7 @@ static void Reply(void *token,void *result,void *code,void *message) {
 }
 static NSMutableDictionary *Request(BREManager *manager,NSString *method,NSDictionary *params) {
     NSMutableDictionary *state=[@{@"count":@0} mutableCopy];
-    broder_extensions_request((__bridge void *)manager,(__bridge void *)method,(__bridge void *)params,(__bridge void *)state,Reply);
+    origami_extensions_request((__bridge void *)manager,(__bridge void *)method,(__bridge void *)params,(__bridge void *)state,Reply);
     Until(15,^BOOL{return [state[@"count"] integerValue]>0;}); return state;
 }
 @interface FixtureWeb : WKWebView
@@ -83,7 +83,7 @@ static BOOL Concealed(BREManager *manager,NSString *identifier) {
     BRETab *tab=manager.tabs[identifier];
     return tab && ![manager liveTab:tab] && ![tab webViewForWebExtensionContext:nil] && ![tab urlForWebExtensionContext:nil] && ![tab titleForWebExtensionContext:nil].length;
 }
-static void Sync(BREManager *manager,NSArray *snapshot) { broder_extensions_sync((__bridge void *)manager,(__bridge void *)snapshot); }
+static void Sync(BREManager *manager,NSArray *snapshot) { origami_extensions_sync((__bridge void *)manager,(__bridge void *)snapshot); }
 static NSMenuItem *FindMenuItem(NSMenu *menu, NSString *title) {
     for (NSMenuItem *item in menu.itemArray) {
         if ([item.title isEqual:title]) return item;
@@ -115,7 +115,7 @@ static NSUInteger TonesMade,TonesStopped; static double ToneRate,ToneDelay; stat
 static double ToneAhead=NAN;
 // The sample from which the tone is quiet.
 static NSUInteger ToneHushed=NSUIntegerMax;
-// When the Mac last held sound up for about as long as the head start Broder gives it over what plays, a fifth of
+// When the Mac last held sound up for about as long as the head start Origami gives it over what plays, a fifth of
 // a second: a piece was long in coming, or the page had yet to take the pieces before it.
 static NSTimeInterval ToneLate; static __weak BRECapture *ToneTaker;
 @implementation TestTone {
@@ -254,7 +254,7 @@ static BOOL SeedCookie(WKWebsiteDataStore *store, NSString *domain, NSString *na
     [store.httpCookieStore setCookie:cookie completionHandler:^{done=YES;}];
     return Until(5,^BOOL{return done;});
 }
-// An extension installed before Broder used Chromium's scheme has no scheme in
+// An extension installed before Origami used Chromium's scheme has no scheme in
 // its saved review. It keeps the address its stored data was written under.
 static void TestSavedAddress(NSURL *profile, NSURL *fixture) { @autoreleasepool {
     NSString *identifier=@"cccccccccccccccccccccccccccccccc";
@@ -263,19 +263,19 @@ static void TestSavedAddress(NSURL *profile, NSURL *fixture) { @autoreleasepool 
     NSURL *packages=[extensions URLByAppendingPathComponent:@"Packages" isDirectory:YES];
     [NSFileManager.defaultManager createDirectoryAtURL:packages withIntermediateDirectories:YES attributes:nil error:nil];
     [NSFileManager.defaultManager copyItemAtURL:fixture toURL:[packages URLByAppendingPathComponent:identifier isDirectory:YES] error:nil];
-    NSDictionary *metadata=@{@"name":@"Original earlier install",@"permissions":@[@"storage",@"tabCapture"],@"origins":@[@"http://127.0.0.1/*"],@"warnings":@[@"The requested identity API is not supported by Broder.",@"Compatibility of the requested tabCapture API has not been verified in Broder.",@"Requested permissions unavailable in Broder: tabCapture",@"Original warning"]};
+    NSDictionary *metadata=@{@"name":@"Original earlier install",@"permissions":@[@"storage",@"tabCapture"],@"origins":@[@"http://127.0.0.1/*"],@"warnings":@[@"The requested identity API is not supported by Origami.",@"Compatibility of the requested tabCapture API has not been verified in Origami.",@"Requested permissions unavailable in Origami: tabCapture",@"Original warning"]};
     NSDictionary *registry=@{@"version":@1,@"controller":NSUUID.UUID.UUIDString,@"items":@[@{@"id":identifier,@"enabled":@YES,@"metadata":metadata}]};
     NSURL *registryURL=[extensions URLByAppendingPathComponent:@"registry.json"];
     [[NSJSONSerialization dataWithJSONObject:registry options:0 error:nil] writeToURL:registryURL atomically:YES];
-    void *handle=broder_extensions_create((__bridge void *)root,(__bridge void *)WKWebsiteDataStore.nonPersistentDataStore,NULL,Navigate);
+    void *handle=origami_extensions_create((__bridge void *)root,(__bridge void *)WKWebsiteDataStore.nonPersistentDataStore,NULL,Navigate);
     BREManager *manager=(__bridge BREManager *)handle; BREEntry *entry=manager.entries[identifier];
     Check(manager && Until(10,^BOOL{return entry.context.loaded;}) && [entry.context.baseURL.absoluteString isEqual:[NSString stringWithFormat:@"webkit-extension://%@/",identifier]],@"extension installed before the Chromium scheme keeps its WebKit address");
-    Check([entry.metadata[@"warnings"] containsObject:@"Original warning"] && ![entry.metadata[@"warnings"] containsObject:@"The requested identity API is not supported by Broder."],@"saved review drops only the warnings about APIs Broder now answers");
-    Check([entry.metadata[@"warnings"] containsObject:BRCaptureWarning] && ![[entry.metadata[@"warnings"] componentsJoinedByString:@"\n"] containsString:@"tabCapture"],@"an extension reviewed before Broder could record tabs is told what recording does to the other tabs, in place of being told it cannot");
+    Check([entry.metadata[@"warnings"] containsObject:@"Original warning"] && ![entry.metadata[@"warnings"] containsObject:@"The requested identity API is not supported by Origami."],@"saved review drops only the warnings about APIs Origami now answers");
+    Check([entry.metadata[@"warnings"] containsObject:BRCaptureWarning] && ![[entry.metadata[@"warnings"] componentsJoinedByString:@"\n"] containsString:@"tabCapture"],@"an extension reviewed before Origami could record tabs is told what recording does to the other tabs, in place of being told it cannot");
     NSError *saveError=nil; [manager save:&saveError];
     NSDictionary *saved=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:registryURL] options:0 error:nil];
     Check(!saveError && !saved[@"items"][0][@"metadata"][@"scheme"],@"saving an earlier install does not move it to another address");
-    broder_extensions_destroy(handle);
+    origami_extensions_destroy(handle);
 }}
 static void TestHostGrantRestoration(NSURL *profile, NSURL *fixture) {
     NSString *identifier=@"dddddddddddddddddddddddddddddddd";
@@ -292,7 +292,7 @@ static void TestHostGrantRestoration(NSURL *profile, NSURL *fixture) {
         NSDictionary *registry=@{@"version":@1,@"controller":NSUUID.UUID.UUIDString,@"items":@[record]};
         [[NSJSONSerialization dataWithJSONObject:registry options:0 error:nil] writeToURL:[extensions URLByAppendingPathComponent:@"registry.json"] atomically:YES];
         WKWebsiteDataStore *store=WKWebsiteDataStore.nonPersistentDataStore;
-        void *handle=broder_extensions_create((__bridge void *)root,(__bridge void *)store,NULL,Navigate);
+        void *handle=origami_extensions_create((__bridge void *)root,(__bridge void *)store,NULL,Navigate);
         BREManager *manager=(__bridge BREManager *)handle;
         Check(manager && Until(10,^BOOL{return manager.entries[identifier].failure.length>0;}) && !manager.entries[identifier].context && !manager.controller.extensionContexts.count && [NSFileManager.defaultManager fileExistsAtPath:installed.path],@"invalid, excluded or undeclared saved patterns refuse the entire context and preserve the package");
         NSString *log=[NSString stringWithContentsOfFile:[manager.diagnostics pathForExtension:identifier] encoding:NSUTF8StringEncoding error:nil];
@@ -303,7 +303,7 @@ static void TestHostGrantRestoration(NSURL *profile, NSURL *fixture) {
         __block BOOL completed=NO; __block NSError *failure=nil;
         [manager acceptDirectory:candidate identifier:@"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" metadata:@{@"permissions":@[],@"grantableHostPermissions":invalidGrants[index],@"warnings":@[]} completion:^(NSError *error){failure=error;completed=YES;}];
         Check(Until(10,^BOOL{return completed;}) && failure && !manager.pending && ![NSFileManager.defaultManager fileExistsAtPath:candidate.path],@"preparation rejects the same invalid grants without publishing a partial review");
-        broder_extensions_destroy(handle);
+        origami_extensions_destroy(handle);
     }}
 }
 static void TestCookies(BREManager *manager, BREEntry *entry, WKWebView *view, WKWebsiteDataStore *store) {
@@ -336,7 +336,7 @@ static void (^StartPersistentLifecycle(NSURL *profile, NSURL *fixture))(void) {
     @autoreleasepool {
         __block WKWebsiteDataStore *store=[WKWebsiteDataStore dataStoreForIdentifier:storeIdentifier];
         NSURL *directory=[profile URLByAppendingPathComponent:@"persistent-lifecycle" isDirectory:YES];
-        __block void *handle=broder_extensions_create((__bridge void *)directory,(__bridge void *)store,NULL,Navigate);
+        __block void *handle=origami_extensions_create((__bridge void *)directory,(__bridge void *)store,NULL,Navigate);
         __block BREManager *manager=(__bridge BREManager *)handle;
         NSTimeInterval started=NSProcessInfo.processInfo.systemUptime;
         NSDictionary *ownedStores=@{@"controller":manager.storageID.UUIDString,@"website":storeIdentifier.UUIDString};
@@ -385,11 +385,11 @@ static void (^StartPersistentLifecycle(NSURL *profile, NSURL *fixture))(void) {
         [manager loadEntry:manager.entries[identifier] startupResume:YES completion:^(NSError *failure){expiredError=failure;expiredFinished=YES;}];
         Check(Until(15,^BOOL{return expiredFinished;}) && expiredError && manager.entries[identifier].restartRequired && manager.entries[identifier].failure.length && !manager.entries[identifier].context.loaded && manager.controller.extensionContexts.count==0,@"expired startup restoration refuses to load code and requires restart before another install event");
         NSURL *registryURL=[manager.directory URLByAppendingPathComponent:@"registry.json"];
-        broder_extensions_destroy(handle); manager=nil;
+        origami_extensions_destroy(handle); manager=nil;
         NSMutableDictionary *legacy=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:registryURL] options:NSJSONReadingMutableContainers error:nil];
         legacy[@"items"][0][@"storageQuotaUnlimited"]=@YES;
         [[NSJSONSerialization dataWithJSONObject:legacy options:0 error:nil] writeToURL:registryURL atomically:YES];
-        handle=broder_extensions_create((__bridge void *)directory,(__bridge void *)store,NULL,Navigate); manager=(__bridge BREManager *)handle;
+        handle=origami_extensions_create((__bridge void *)directory,(__bridge void *)store,NULL,Navigate); manager=(__bridge BREManager *)handle;
         Until(15,^BOOL{return manager.entries[identifier].context.loaded;});
         @autoreleasepool {
         WKWebView *view=LifecycleView(manager.entries[identifier]);
@@ -403,7 +403,7 @@ static void (^StartPersistentLifecycle(NSURL *profile, NSURL *fixture))(void) {
         NSDictionary *cleanup=Request(manager,@"extensions.remove",@{@"id":identifier});
         if (cleanup[@"error"]!=NSNull.null) fprintf(stderr,"lifecycle extension cleanup: %s\n",[cleanup[@"error"] description].UTF8String);
         Check(cleanup[@"error"]==NSNull.null,@"persistent lifecycle fixture removes extension data before cleanup");
-        broder_extensions_destroy(handle); manager=nil; store=nil;
+        origami_extensions_destroy(handle); manager=nil; store=nil;
     }
     // The store can stay in use for a moment after its controller is gone.
     __block BOOL removed=NO, removing=NO; __block NSError *removalError;
@@ -432,7 +432,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     void (^finishLifecycle)(void)=StartPersistentLifecycle(profile,fixture);
     NSString *page=[NSString stringWithUTF8String:argv[3]];
     WKWebsiteDataStore *store=WKWebsiteDataStore.nonPersistentDataStore;
-    void *handle=broder_extensions_create((__bridge void *)profile,(__bridge void *)store,NULL,Navigate);
+    void *handle=origami_extensions_create((__bridge void *)profile,(__bridge void *)store,NULL,Navigate);
     BREManager *manager=(__bridge BREManager *)handle;
     Check(manager && manager.controller && !manager.controller.configuration.persistent,@"isolated runtime creates with nonpersistent fixture store");
     if (!manager) return 1;
@@ -448,7 +448,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Check(!operationError && LastOperation==2 && [LastIdentifier isEqual:@"tab"],@"blank tab callback uses stable identity");
     [stable loadURL:[NSURL URLWithString:@"file:///secret"] forWebExtensionContext:nil completionHandler:^(NSError *error){operationError=error;}]; Check(operationError!=nil,@"file navigation rejected by adapter");
     Sync(manager,Snapshot(window,web,page,@"tab",YES)); Check(manager.tabs[@"tab"]==stable,@"allocated view preserves adapter identity");
-    Sync(manager,Snapshot(window,web,@"broder://settings/",@"tab",YES)); Check(Concealed(manager,@"tab") && manager.tabs[@"tab"]==stable,@"internal URL in a malformed root snapshot leaves a tab without page, address or title");
+    Sync(manager,Snapshot(window,web,@"origami://settings/",@"tab",YES)); Check(Concealed(manager,@"tab") && manager.tabs[@"tab"]==stable,@"internal URL in a malformed root snapshot leaves a tab without page, address or title");
     WKWebViewConfiguration *privateConfiguration=[WKWebViewConfiguration new]; privateConfiguration.websiteDataStore=WKWebsiteDataStore.nonPersistentDataStore;
     WKWebView *privateWeb=[[WKWebView alloc] initWithFrame:web.frame configuration:privateConfiguration];
     Sync(manager,Snapshot(window,privateWeb,page,@"tab",YES)); Check(Concealed(manager,@"tab"),@"controller-free private view is never handed to an extension");
@@ -456,7 +456,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     // WebKit drops every tab of a window whose active tab is not among its tabs.
     Check(adapter.tabs.count==2 && [adapter.tabs containsObject:adapter.active] && Concealed(manager,@"internal") && [manager liveTab:manager.tabs[@"tab"]],@"internal selected tab stays in the window's tab list as an empty tab");
     Sync(manager,Snapshot(window,web,page,@"tab",YES));
-    BREToolbar *toolbar=CFBridgingRelease(broder_extensions_toolbar(handle,(__bridge void *)window));
+    BREToolbar *toolbar=CFBridgingRelease(origami_extensions_toolbar(handle,(__bridge void *)window));
     [window.contentView addSubview:toolbar];
     Check([toolbar desiredWidth]==0 && !toolbar.canInstall && toolbar.glass.hidden && toolbar.more.hidden,@"a toolbar with no actions and nothing to install shows nothing");
     NSGlassEffectView *glass=toolbar.glass;
@@ -465,14 +465,14 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     NSString *storeURL=@"https://chromewebstore.google.com/detail/fixture/abcdefghijklmnopabcdefghijklmnop";
     storeWeb.fixtureURL=[NSURL URLWithString:storeURL]; Sync(manager,Snapshot(window,storeWeb,storeURL,@"tab",YES));
     toolbar.frame=NSMakeRect(0,0,[toolbar desiredWidth],40);
-    Check(toolbar.canInstall && [toolbar desiredWidth]==160,@"trusted committed CWS listing exposes native Add to Broder");
+    Check(toolbar.canInstall && [toolbar desiredWidth]==160,@"trusted committed CWS listing exposes native Add to Origami");
     Check(toolbar.add.superview==glass.contentView && toolbar.more.superview==glass.contentView && NSMidY(toolbar.add.frame)==NSMidY(toolbar.more.frame) && NSMaxX(toolbar.add.frame)<NSMinX(toolbar.more.frame) && NSWidth(glass.frame)==154,@"store install and management buttons share one fitted capsule without overlap");
     NSString *searchURL=@"https://chromewebstore.google.com/search/mymind";
     storeWeb.fixtureURL=[NSURL URLWithString:searchURL]; Sync(manager,Snapshot(window,storeWeb,searchURL,@"tab",YES)); [toolbar refresh];
     Check(!toolbar.canInstall && toolbar.add.hidden,@"CWS search page does not offer installation without an extension identity");
     NSString *mymindURL=@"https://chromewebstore.google.com/detail/mymind-%E2%80%94-an-extension-for/nmgcefdhjpjefhgcpocffdlibknajbmj?hl=en-US";
     storeWeb.fixtureURL=[NSURL URLWithString:mymindURL]; Sync(manager,Snapshot(window,storeWeb,mymindURL,@"tab",YES)); [toolbar refresh];
-    Check(toolbar.canInstall && !toolbar.add.hidden && toolbar.add.enabled && [toolbar desiredWidth]==160,@"search to Unicode mymind listing reveals enabled native Add to Broder and reserves toolbar width");
+    Check(toolbar.canInstall && !toolbar.add.hidden && toolbar.add.enabled && [toolbar desiredWidth]==160,@"search to Unicode mymind listing reveals enabled native Add to Origami and reserves toolbar width");
     storeWeb.fixtureURL=[NSURL URLWithString:searchURL]; Sync(manager,Snapshot(window,storeWeb,searchURL,@"tab",YES)); [toolbar refresh];
     Check(!toolbar.canInstall && toolbar.add.hidden && toolbar.more.hidden && glass.hidden && [toolbar desiredWidth]==0,@"returning from listing to CWS search hides the install action and the empty toolbar");
     storeWeb.fixtureURL=[NSURL URLWithString:@"https://chromewebstore.google.com.evil.test/detail/fixture/abcdefghijklmnopabcdefghijklmnop"];
@@ -494,15 +494,15 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     if (installed[@"error"]!=NSNull.null) fprintf(stderr,"install: %s\n",[installed[@"error"] description].UTF8String);
     BREEntry *entry=manager.entries[identifier];
     Check(installed[@"error"]==NSNull.null && [installed[@"count"] intValue]==1 && entry.context.loaded && entry.enabled && !manager.pending,@"review token installs exactly once");
-    if (!entry.context.loaded) { broder_extensions_destroy(handle); return 1; }
+    if (!entry.context.loaded) { origami_extensions_destroy(handle); return 1; }
     Check([entry.context.baseURL.absoluteString isEqual:[NSString stringWithFormat:@"chrome-extension://%@/",identifier]] && [entry.metadata[@"scheme"] isEqual:@"chrome-extension"],@"new installation is served from Chromium's extension address");
     NSURL *installedPackage=[manager.packages URLByAppendingPathComponent:identifier isDirectory:YES];
     NSString *loader=[NSString stringWithContentsOfURL:[installedPackage URLByAppendingPathComponent:@"background.js"] encoding:NSUTF8StringEncoding error:nil];
-    NSArray *compatFiles=[NSFileManager.defaultManager contentsOfDirectoryAtPath:[installedPackage URLByAppendingPathComponent:@"_broder"].path error:nil];
-    Check([loader hasPrefix:BRCompatLoaderMark] && [loader containsString:@"importScripts(\"/_broder/compat-"] && [loader containsString:@"\"/background.broder-original.js\""] && compatFiles.count==1 && [[NSString stringWithContentsOfURL:[installedPackage URLByAppendingPathComponent:@"background.broder-original.js"] encoding:NSUTF8StringEncoding error:nil] containsString:@"compatRegressionMessage"],@"installed worker loads the compatibility script and then the extension's own script");
-    [@"stale" writeToURL:[installedPackage URLByAppendingPathComponent:@"_broder/compat-0000000000000000.js"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSArray *compatFiles=[NSFileManager.defaultManager contentsOfDirectoryAtPath:[installedPackage URLByAppendingPathComponent:@"_origami"].path error:nil];
+    Check([loader hasPrefix:BRCompatLoaderMark] && [loader containsString:@"importScripts(\"/_origami/compat-"] && [loader containsString:@"\"/background.origami-original.js\""] && compatFiles.count==1 && [[NSString stringWithContentsOfURL:[installedPackage URLByAppendingPathComponent:@"background.origami-original.js"] encoding:NSUTF8StringEncoding error:nil] containsString:@"compatRegressionMessage"],@"installed worker loads the compatibility script and then the extension's own script");
+    [@"stale" writeToURL:[installedPackage URLByAppendingPathComponent:@"_origami/compat-0000000000000000.js"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     NSError *repeatError=nil;
-    Check(BRInstallCompat(installedPackage,&repeatError) && [[NSString stringWithContentsOfURL:[installedPackage URLByAppendingPathComponent:@"background.js"] encoding:NSUTF8StringEncoding error:nil] isEqual:loader] && [[NSFileManager.defaultManager contentsOfDirectoryAtPath:[installedPackage URLByAppendingPathComponent:@"_broder"].path error:nil] isEqual:compatFiles],@"preparing an installed package again keeps one loader and removes an outdated script");
+    Check(BRInstallCompat(installedPackage,&repeatError) && [[NSString stringWithContentsOfURL:[installedPackage URLByAppendingPathComponent:@"background.js"] encoding:NSUTF8StringEncoding error:nil] isEqual:loader] && [[NSFileManager.defaultManager contentsOfDirectoryAtPath:[installedPackage URLByAppendingPathComponent:@"_origami"].path error:nil] isEqual:compatFiles],@"preparing an installed package again keeps one loader and removes an outdated script");
     Sync(manager,Snapshot(window,web,page,@"tab",YES));
     NSURL *registryURL=[manager.directory URLByAppendingPathComponent:@"registry.json"];
     NSData *savedRegistry=[NSData dataWithContentsOfURL:registryURL]; NSDictionary *originalMetadata=[entry.metadata copy];
@@ -516,7 +516,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Check(![manager save:&capacityError] && capacityError && [[NSData dataWithContentsOfURL:registryURL] isEqual:savedRegistry],@"registry entry limit matches reader and leaves persisted state intact");
     manager.entries=originalEntries;
     Check(!entry.context.hasAccessToPrivateData && entry.context.grantedPermissionMatchPatterns.count==1,@"only reviewed HTTP grant and no private grant");
-    Check(![entry.context hasAccessToURL:[NSURL URLWithString:@"file:///secret"]] && ![entry.context hasAccessToURL:[NSURL URLWithString:@"broder://settings/"]],@"file and internal origins denied");
+    Check(![entry.context hasAccessToURL:[NSURL URLWithString:@"file:///secret"]] && ![entry.context hasAccessToURL:[NSURL URLWithString:@"origami://settings/"]],@"file and internal origins denied");
     [web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:page]]];
     Check(Until(15,^BOOL{return !web.loading && web.URL!=nil;}),@"regular fixture navigation completes");
     Sync(manager,Snapshot(window,web,page,@"tab",YES));
@@ -526,14 +526,14 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     if (![response[@"storage"] isEqual:@"stored-by-worker"] || ![response[@"internalNavigationDenied"] boolValue] || [response[@"tabs"] count]!=1) fprintf(stderr,"worker response: %s (raw %s)\n",response.description.UTF8String,probe.UTF8String);
     Check([response[@"storage"] isEqual:@"stored-by-worker"] && [response[@"internalNavigationDenied"] boolValue] && [response[@"tabs"] count]==1,@"worker storage and regular-only tabs API, from a tab that was behind an internal page at install");
     NSURL *extensionFrameURL=[NSURL URLWithString:@"popup.html" relativeToURL:entry.context.baseURL].absoluteURL;
-    Check(broder_extensions_allows_subframe(handle,(__bridge void *)web,(__bridge void *)extensionFrameURL),@"loaded extension resource iframe allowed on reviewed regular website");
-    Check(!broder_extensions_allows_subframe(handle,(__bridge void *)privateWeb,(__bridge void *)extensionFrameURL) && !broder_extensions_allows_subframe(handle,(__bridge void *)web,(__bridge void *)[NSURL URLWithString:@"file:///secret"]),@"extension iframe policy rejects private views and file schemes");
-    Check(!broder_extensions_allows_subframe(handle,(__bridge void *)web,(__bridge void *)[NSURL URLWithString:@"webkit-extension://not-installed/popup.html"]) && !broder_extensions_allows_subframe(handle,(__bridge void *)web,(__bridge void *)[NSURL URLWithString:[extensionFrameURL.absoluteString stringByReplacingOccurrencesOfString:@"://" withString:@"://user@"]]),@"extension iframe policy rejects unknown identities and URL credentials");
+    Check(origami_extensions_allows_subframe(handle,(__bridge void *)web,(__bridge void *)extensionFrameURL),@"loaded extension resource iframe allowed on reviewed regular website");
+    Check(!origami_extensions_allows_subframe(handle,(__bridge void *)privateWeb,(__bridge void *)extensionFrameURL) && !origami_extensions_allows_subframe(handle,(__bridge void *)web,(__bridge void *)[NSURL URLWithString:@"file:///secret"]),@"extension iframe policy rejects private views and file schemes");
+    Check(!origami_extensions_allows_subframe(handle,(__bridge void *)web,(__bridge void *)[NSURL URLWithString:@"webkit-extension://not-installed/popup.html"]) && !origami_extensions_allows_subframe(handle,(__bridge void *)web,(__bridge void *)[NSURL URLWithString:[extensionFrameURL.absoluteString stringByReplacingOccurrencesOfString:@"://" withString:@"://user@"]]),@"extension iframe policy rejects unknown identities and URL credentials");
     [entry.context setPermissionStatus:WKWebExtensionContextPermissionStatusDeniedExplicitly forURL:web.URL];
-    Check(!broder_extensions_allows_subframe(handle,(__bridge void *)web,(__bridge void *)extensionFrameURL),@"extension iframe policy requires the current top-level website grant");
+    Check(!origami_extensions_allows_subframe(handle,(__bridge void *)web,(__bridge void *)extensionFrameURL),@"extension iframe policy requires the current top-level website grant");
     [entry.context setPermissionStatus:WKWebExtensionContextPermissionStatusUnknown forURL:web.URL];
-    Sync(manager,Snapshot(window,web,@"broder://settings/",@"tab",YES));
-    Check(!broder_extensions_allows_subframe(handle,(__bridge void *)web,(__bridge void *)extensionFrameURL),@"extension iframe policy rejects internal selection even while old website remains allocated");
+    Sync(manager,Snapshot(window,web,@"origami://settings/",@"tab",YES));
+    Check(!origami_extensions_allows_subframe(handle,(__bridge void *)web,(__bridge void *)extensionFrameURL),@"extension iframe policy rejects internal selection even while old website remains allocated");
     Sync(manager,Snapshot(window,web,page,@"tab",YES));
     toolbar.frame=NSMakeRect(0,0,[toolbar desiredWidth],40);
     [toolbar refresh]; Check(toolbar.buttons[identifier] && [toolbar desiredWidth]==70,@"installed action has native toolbar button");
@@ -558,7 +558,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     __block NSString *popupResult;
     Check(Until(12,^BOOL{popupResult=popup ? Eval(popup,@"document.documentElement.dataset.popupResult") : nil; return popupResult.length>0;}),@"popup executes extension scripts and runtime messaging");
     Check([entry.context hasActiveUserGestureInTab:manager.tabs[@"tab"]],@"initial popup presentation preserves user gesture grant");
-    Check(popup && [Eval(popup,@"typeof globalThis.webkit?.messageHandlers?.broder") isEqual:@"undefined"] && !window.visible && !manager.popover.shown,@"popup has no internal bridge and never shows test desktop UI");
+    Check(popup && [Eval(popup,@"typeof globalThis.webkit?.messageHandlers?.origami") isEqual:@"undefined"] && !window.visible && !manager.popover.shown,@"popup has no internal bridge and never shows test desktop UI");
     SimulatedPopupFocus=YES;
     Sync(manager,Snapshot(window,web,page,@"tab",NO));
     Check(manager.popupAction && manager.focused==manager.tabs[@"tab"].window && [entry.context hasActiveUserGestureInTab:manager.tabs[@"tab"]],@"focus inside extension popup preserves parent tab and activeTab gesture");
@@ -579,11 +579,11 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     SimulatedPopupFocus=NO;
     Sync(manager,Snapshot(window,web,page,@"tab",YES));
     Check([AsyncEval(popup,@"return await browser.runtime.sendMessage('regression-menu-create');") boolValue],@"real contextMenus create and removeAll callbacks complete");
-    NSMenu *tabMenu=CFBridgingRelease(broder_extensions_tab_menu(handle,(__bridge void *)@"tab"));
+    NSMenu *tabMenu=CFBridgingRelease(origami_extensions_tab_menu(handle,(__bridge void *)@"tab"));
     NSMenuItem *command=FindMenuItem(tabMenu,@"Original context command");
     Check(command && command.action && command.target,@"native tab context menu exposes extension command");
     Check([AsyncEval(popup,@"return await browser.runtime.sendMessage('regression-menu-update');") boolValue],@"real contextMenus update resolves");
-    tabMenu=CFBridgingRelease(broder_extensions_tab_menu(handle,(__bridge void *)@"tab")); command=FindMenuItem(tabMenu,@"Updated context command");
+    tabMenu=CFBridgingRelease(origami_extensions_tab_menu(handle,(__bridge void *)@"tab")); command=FindMenuItem(tabMenu,@"Updated context command");
     Check(command && !FindMenuItem(tabMenu,@"Original context command"),@"native context menu rebuild sees changed title");
     BOOL dispatched=command && [NSApp sendAction:command.action to:command.target from:command];
     __block NSDictionary *menuState;
@@ -591,7 +591,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     NSDictionary *menuEvent=[menuState[@"menuClicks"] firstObject];
     Check([menuEvent[@"id"] isEqual:@"fixture-menu"] && [menuEvent[@"tab"] isKindOfClass:NSNumber.class],@"context callback identifies selected command and regular tab");
     Check([AsyncEval(popup,@"return await browser.runtime.sendMessage('regression-menu-remove');") boolValue],@"contextMenus removeAll resolves after selection");
-    tabMenu=CFBridgingRelease(broder_extensions_tab_menu(handle,(__bridge void *)@"tab"));
+    tabMenu=CFBridgingRelease(origami_extensions_tab_menu(handle,(__bridge void *)@"tab"));
     Check(!FindMenuItem(tabMenu,@"Updated context command"),@"removed extension commands disappear from native menu");
     manager.popover=[FixtureShownPopover new];
     [manager monitorPopupInteraction];
@@ -603,7 +603,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Until(10,^BOOL{return manager.popupAction.popupWebView!=nil;});
     BRETab *formerTab=manager.tabs[@"tab"];
     Sync(manager,Snapshot(window,web,page,NSNull.null,NO)); Check(!manager.popupAction && !manager.popupTab,@"selection into internal/private context closes popup and clears gesture");
-    Check(![entry.context hasActiveUserGestureInTab:formerTab] && !broder_extensions_tab_menu(handle,(__bridge void *)@"missing"),@"selection isolation clears activeTab and refuses unknown tab menus");
+    Check(![entry.context hasActiveUserGestureInTab:formerTab] && !origami_extensions_tab_menu(handle,(__bridge void *)@"missing"),@"selection isolation clears activeTab and refuses unknown tab menus");
     Sync(manager,Snapshot(window,web,page,@"tab",YES));
     NSDictionary *options=Request(manager,@"extensions.options",@{@"id":identifier});
     Check(options[@"error"]==NSNull.null && manager.options[identifier] && !manager.options[identifier].visible,@"options opens isolated hidden extension view");
@@ -628,31 +628,31 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     if (BRSidebarAvailable()) {
         AsyncEval(optionsWeb,@"return await browser.runtime.sendMessage('regression-sidebar-arm');");
         [manager performEntry:entry window:manager.orderedWindows.firstObject anchor:toolbar];
-        Check(Until(12,^BOOL{return broder_extensions_sidebar(handle,(__bridge void *)window)!=NULL;}),@"real sidePanel.open presents sidebar from toolbar user gesture");
-        if (!broder_extensions_sidebar(handle,(__bridge void *)window)) fprintf(stderr,"sidebar worker state: %s\n",[AsyncEval(optionsWeb,@"return await browser.runtime.sendMessage('regression-state');") description].UTF8String);
-        NSView *panel=(__bridge NSView *)broder_extensions_sidebar(handle,(__bridge void *)window);
+        Check(Until(12,^BOOL{return origami_extensions_sidebar(handle,(__bridge void *)window)!=NULL;}),@"real sidePanel.open presents sidebar from toolbar user gesture");
+        if (!origami_extensions_sidebar(handle,(__bridge void *)window)) fprintf(stderr,"sidebar worker state: %s\n",[AsyncEval(optionsWeb,@"return await browser.runtime.sendMessage('regression-state');") description].UTF8String);
+        NSView *panel=(__bridge NSView *)origami_extensions_sidebar(handle,(__bridge void *)window);
         WKWebView *sidebarWeb=FindWebView(panel);
-        Check(sidebarWeb && broder_extensions_sidebar_width(handle,(__bridge void *)window)>0,@"sidebar owns extension web view and reserves native layout width");
-        Check(Until(10,^BOOL{return [Eval(sidebarWeb,@"typeof browser") isEqual:@"object"];}) && [Eval(sidebarWeb,@"typeof globalThis.webkit?.messageHandlers?.broder") isEqual:@"undefined"],@"sidebar executes extension APIs without the internal privileged bridge");
+        Check(sidebarWeb && origami_extensions_sidebar_width(handle,(__bridge void *)window)>0,@"sidebar owns extension web view and reserves native layout width");
+        Check(Until(10,^BOOL{return [Eval(sidebarWeb,@"typeof browser") isEqual:@"object"];}) && [Eval(sidebarWeb,@"typeof globalThis.webkit?.messageHandlers?.origami") isEqual:@"undefined"],@"sidebar executes extension APIs without the internal privileged bridge");
         BREPanel *ownedPanel=manager.sidebars[@"window"];
         [ownedPanel.closeButton performClick:nil];
-        Check(!broder_extensions_sidebar(handle,(__bridge void *)window) && !ownedPanel.web,@"native sidebar close button releases owned extension view");
+        Check(!origami_extensions_sidebar(handle,(__bridge void *)window) && !ownedPanel.web,@"native sidebar close button releases owned extension view");
         [manager performEntry:entry window:manager.orderedWindows.firstObject anchor:toolbar];
-        Until(10,^BOOL{return broder_extensions_sidebar(handle,(__bridge void *)window)!=NULL;});
-        Sync(manager,Snapshot(window,web,@"broder://settings/",@"tab",YES));
-        Check(!broder_extensions_sidebar(handle,(__bridge void *)window) && broder_extensions_sidebar_width(handle,(__bridge void *)window)==0,@"internal navigation closes sidebar and releases reserved width");
+        Until(10,^BOOL{return origami_extensions_sidebar(handle,(__bridge void *)window)!=NULL;});
+        Sync(manager,Snapshot(window,web,@"origami://settings/",@"tab",YES));
+        Check(!origami_extensions_sidebar(handle,(__bridge void *)window) && origami_extensions_sidebar_width(handle,(__bridge void *)window)==0,@"internal navigation closes sidebar and releases reserved width");
         Sync(manager,Snapshot(window,web,page,@"tab",YES));
         [manager performEntry:entry window:manager.orderedWindows.firstObject anchor:toolbar];
-        Check(Until(10,^BOOL{return broder_extensions_sidebar(handle,(__bridge void *)window)!=NULL;}),@"sidebar reopens on regular tab after isolated context closes it");
+        Check(Until(10,^BOOL{return origami_extensions_sidebar(handle,(__bridge void *)window)!=NULL;}),@"sidebar reopens on regular tab after isolated context closes it");
         Sync(manager,Snapshot(window,privateWeb,page,@"tab",YES));
-        Check(!broder_extensions_sidebar(handle,(__bridge void *)window) && manager.tabs.count==0,@"controller-free private view cannot retain sidebar attachment");
+        Check(!origami_extensions_sidebar(handle,(__bridge void *)window) && manager.tabs.count==0,@"controller-free private view cannot retain sidebar attachment");
         Sync(manager,Snapshot(window,web,page,@"tab",YES));
         AsyncEval(optionsWeb,@"return await browser.runtime.sendMessage('regression-sidebar-disarm');");
     } else {
         Check([Eval(optionsWeb,@"typeof browser.sidePanel") isEqual:@"undefined"] && ![entry.context hasPermission:@"sidePanel"],@"compiled-out sidebar API stays unavailable and receives no permission grant");
         BOOL warned=NO; for (NSString *warning in entry.metadata[@"warnings"]) warned |= [warning containsString:@"sidePanel"];
         Check(warned,@"unavailable sidebar support is stated in extension compatibility warnings");
-        Check([manager showSidebar:nil context:entry.context window:manager.orderedWindows.firstObject userInteraction:YES]!=nil && !broder_extensions_sidebar(handle,(__bridge void *)window),@"unavailable sidebar presentation returns an error without creating a pane");
+        Check([manager showSidebar:nil context:entry.context window:manager.orderedWindows.firstObject userInteraction:YES]!=nil && !origami_extensions_sidebar(handle,(__bridge void *)window),@"unavailable sidebar presentation returns an error without creating a pane");
     }
     AsyncEval(optionsWeb,@"await browser.action.setPopup({popup:'popup.html'}); return true;");
     // Chromium APIs that extension_compat.js adds, as a store extension's worker uses them.
@@ -662,7 +662,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Check([compat[@"redirect"] isEqual:[NSString stringWithFormat:@"https://%@.chromiumapp.org/oauth2",identifier]] && [@[@"active",@"idle",@"locked"] containsObject:compat[@"idle"]] && [compat[@"primaryDisplays"] intValue]==1,@"worker reads its redirect address, the idle state and the displays");
     NSString *journal=[NSString stringWithContentsOfFile:[manager.diagnostics pathForExtension:identifier] encoding:NSUTF8StringEncoding error:nil];
     Check([compat[@"notification"] isEqual:@"fixture-notice"] && [compat[@"shown"] isEqual:@[@"fixture-notice"]] && [compat[@"cleared"] boolValue] && [journal containsString:@"Original title: Original message"],@"notification is accepted, listed, cleared and kept in the extension's log");
-    Check([compat[@"foreignHost"] containsString:@"host not found"],@"no native host answers but Broder's own compatibility channel");
+    Check([compat[@"foreignHost"] containsString:@"host not found"],@"no native host answers but Origami's own compatibility channel");
     Check([Eval(optionsWeb,@"chrome.runtime.OnInstalledReason?.UPDATE + '/' + typeof chrome.identity?.launchWebAuthFlow + '/' + typeof chrome.offscreen?.createDocument") isEqual:@"update/function/function"],@"extension pages receive the same compatibility script as the worker");
     NSDictionary *offscreen=AsyncEval(optionsWeb,@"return await browser.runtime.sendMessage('regression-offscreen');");
     if (![offscreen isKindOfClass:NSDictionary.class] || !offscreen[@"callbackError"]) fprintf(stderr,"offscreen: %s errors: %s\n",[offscreen description].UTF8String,[[entry.context.errors valueForKey:@"localizedDescription"] description].UTF8String);
@@ -691,8 +691,8 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     // A captured tab reaches an extension page as a video track.
     NSString *look=@"return await captureRegression.look();",*live=@"return await browser.runtime.sendMessage('regression-tabcapture-live');";
     NSString *busy=@"{ const until=performance.now()+%d; while (performance.now()<until); }";
-    int (^state)(NSString *)=^int(NSString *tab) { return broder_extensions_capture_state((__bridge void *)manager,(__bridge void *)tab); };
-    NSString *(^note)(NSString *)=^NSString *(NSString *tab) { return (__bridge NSString *)broder_extensions_capture_note((__bridge void *)manager,(__bridge void *)tab); };
+    int (^state)(NSString *)=^int(NSString *tab) { return origami_extensions_capture_state((__bridge void *)manager,(__bridge void *)tab); };
+    NSString *(^note)(NSString *)=^NSString *(NSString *tab) { return (__bridge NSString *)origami_extensions_capture_note((__bridge void *)manager,(__bridge void *)tab); };
     BOOL (^silent)(WKWebView *)=^BOOL(WKWebView *view) { return ([view _mediaMutedState]&1)!=0; };
     BOOL (^shows)(WKWebView *,BOOL)=^BOOL(WKWebView *page,BOOL red) {
         return Until(8,^BOOL{ NSDictionary *seen=AsyncEval(page,look); int strong=[seen[red ? @"red" : @"blue"] intValue],weak=[seen[red ? @"blue" : @"red"] intValue]; return strong>180 && weak<80 && [seen[@"green"] intValue]<80; });
@@ -709,8 +709,8 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     if (![started[@"tracks"] isEqual:@"video:live"]) fprintf(stderr,"capture start: %s\n",[started description].UTF8String);
     Check([started[@"tracks"] isEqual:@"video:live"] && manager.captures.count==1 && [running.tab isEqual:@"tab"] && [running.extension isEqual:identifier] && !manager.captureTickets.count,@"a stream ID becomes a live video track of its tab in an extension page, and is spent");
     Check(shows(optionsWeb,YES),@"the track shows the tab's page");
-    Check(!manager.captureSound && !manager.captureSoundTimer && manager.captureActivity,@"a capture without sound listens to nothing, and keeps Broder from being slowed in the background");
-    Check(state(@"tab")==1 && [note(@"tab") isEqual:@"Broder original compatibility fixture is recording this tab"] && !state(@"another") && !note(@"another") && !silent(optionsWeb),@"a tab recorded in pictures alone is marked as recorded, and nothing is silenced for it");
+    Check(!manager.captureSound && !manager.captureSoundTimer && manager.captureActivity,@"a capture without sound listens to nothing, and keeps Origami from being slowed in the background");
+    Check(state(@"tab")==1 && [note(@"tab") isEqual:@"Origami original compatibility fixture is recording this tab"] && !state(@"another") && !note(@"another") && !silent(optionsWeb),@"a tab recorded in pictures alone is marked as recorded, and nothing is silenced for it");
     NSDictionary *seen=AsyncEval(optionsWeb,look);
     if (!shows(optionsWeb,YES)) fprintf(stderr,"captured frame: %s\n",[seen description].UTF8String);
     Check([seen[@"width"] intValue]>=640 && [seen[@"width"] intValue]*3==[seen[@"height"] intValue]*4 && [seen[@"statuses"] isEqual:@"active"],@"the track has the tab's own shape and size, and its page hears that it is active");
@@ -722,7 +722,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Check(made>=5 && made<=31,@"frames come steadily and no faster than thirty a second");
     [optionsWeb evaluateJavaScript:[NSString stringWithFormat:busy,1500] completionHandler:nil];
     Until(0.5,^BOOL{return NO;}); before=running.shot; Until(0.7,^BOOL{return NO;});
-    Check(running.shot-before<=1 && running.sent && running.held,@"a page too busy to draw holds Broder to the frames already made");
+    Check(running.shot-before<=1 && running.sent && running.held,@"a page too busy to draw holds Origami to the frames already made");
     Check(Until(5,^BOOL{return running.shot>before+5;}),@"frames flow again once that page answers");
     worker=AsyncEval(optionsWeb,live);
     Check([worker[@"captured"] isEqual:@[@{@"tabId":worker[@"tab"] ?: @"",@"status":@"active",@"fullscreen":@NO}]] && [worker[@"again"][@"failure"] isEqual:@"Cannot capture a tab with an active stream."],@"the worker sees the captured tab, which Chromium does not let it capture twice");
@@ -745,7 +745,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     }];
     Check([started[@"tracks"] isEqual:@"audio:live,video:live"] && running.audio && running.video && Until(5,^BOOL{return manager.captureSound!=nil;}) && TonesMade==1,@"a capture that asks for sound gets an audio track beside the video one");
     Check(hears(optionsWeb,0.25),@"the audio track carries the sound, left and right each on its side");
-    // Whether the track plays whole for two thirds of a second after `first` ran. A gap is Broder's own doing,
+    // Whether the track plays whole for two thirds of a second after `first` ran. A gap is Origami's own doing,
     // unless the Mac held sound up shortly before, as a busy one does. Then the track is looked at again.
     BOOL (^whole)(void (^)(void))=^BOOL(void (^first)(void)) {
         for (int look=0;look<4;look++) {
@@ -763,10 +763,10 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     double behind=Behind(optionsWeb,0.25,hush);
     fprintf(stdout,"tab capture sound is %.0f ms behind its source\n",behind*1000);
     Check(behind>0.2 && behind<0.5,@"the sound in the track is behind the tab by its head start of a fifth of a second, and by less than half a second");
-    Check(whole(^{ usleep(100000); }),@"a Broder held up for a tenth of a second leaves no gap in the sound");
+    Check(whole(^{ usleep(100000); }),@"a Origami held up for a tenth of a second leaves no gap in the sound");
     NSDictionary *file=AsyncEval(optionsWeb,@"return await captureRegression.record(2);");
     fprintf(stdout,"tab capture kept by a MediaRecorder: %s\n",Text(file).UTF8String);
-    Check(silent(optionsWeb) && [file[@"seconds"] doubleValue]>1.5 && [file[@"sides"] count] && [file[@"sides"][0] doubleValue]>0.1 && [file[@"sides"][0] doubleValue]<0.4 && [file[@"width"] intValue]>=320,@"a MediaRecorder in the page, which Broder keeps silent, saves a file with the tab's sound and picture");
+    Check(silent(optionsWeb) && [file[@"seconds"] doubleValue]>1.5 && [file[@"sides"] count] && [file[@"sides"][0] doubleValue]>0.1 && [file[@"sides"][0] doubleValue]<0.4 && [file[@"width"] intValue]>=320,@"a MediaRecorder in the page, which Origami keeps silent, saves a file with the tab's sound and picture");
     [optionsWeb evaluateJavaScript:[NSString stringWithFormat:busy,2000] completionHandler:nil];
     Until(1.6,^BOOL{return NO;});
     Check(running.unheard==25,@"a page too busy to listen is owed no more than a second of sound");
@@ -786,9 +786,9 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Check([started[@"tracks"] isEqual:@"audio:live"] && hears(optionsWeb,0.25) && !running.video && !running.shot,@"sound can be captured alone, and no picture is taken for it");
     AsyncEval(optionsWeb,@"return captureRegression.stop();");
     Until(5,^BOOL{return !manager.captures.count;});
-    // Where macOS does not let Broder record sound.
+    // Where macOS does not let Origami record sound.
     Permission=1; LastNotice=nil;
-    Check([AsyncEval(optionsWeb,@"return await captureRegression.start({},true);")[@"failure"] isEqual:@"AbortError: Error starting tab capture"] && !manager.captures.count && [LastIdentifier isEqual:@"tab"] && [LastNotice hasPrefix:@"macOS does not let Broder record sound, so Broder original compatibility fixture cannot record this tab. Allow Broder under System Settings"],@"where macOS does not let Broder record sound, a recording with sound does not start, and the user reads why and what to do");
+    Check([AsyncEval(optionsWeb,@"return await captureRegression.start({},true);")[@"failure"] isEqual:@"AbortError: Error starting tab capture"] && !manager.captures.count && [LastIdentifier isEqual:@"tab"] && [LastNotice hasPrefix:@"macOS does not let Origami record sound, so Origami original compatibility fixture cannot record this tab. Allow Origami under System Settings"],@"where macOS does not let Origami record sound, a recording with sound does not start, and the user reads why and what to do");
     started=AsyncEval(optionsWeb,@"return await captureRegression.start();");
     Check([started[@"tracks"] isEqual:@"video:live"] && manager.captures.count==1,@"pictures alone are still recorded there");
     AsyncEval(optionsWeb,@"return captureRegression.stop();");
@@ -803,19 +803,19 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Check(hears(optionsWeb,0.25),@"a recording starts again where macOS has yet to ask");
     NSUInteger asked=TonesMade;
     Permission=0;
-    Check(Until(5,^BOOL{return TonesMade==asked+1;}) && manager.captures.count==1 && hears(optionsWeb,0.25) && !LastNotice.length,@"and a yes to that question makes Broder listen anew, in case what it listened to before the answer stays silent");
+    Check(Until(5,^BOOL{return TonesMade==asked+1;}) && manager.captures.count==1 && hears(optionsWeb,0.25) && !LastNotice.length,@"and a yes to that question makes Origami listen anew, in case what it listened to before the answer stays silent");
     AsyncEval(optionsWeb,@"return captureRegression.stop();");
     Until(5,^BOOL{return !manager.captures.count;});
     Permission=2; ToneDelay=0.25; NSUInteger inFlight=TonesMade;
     AsyncEval(optionsWeb,@"return await captureRegression.start({},true,false);");
     Permission=0; ToneDelay=0; [manager tendCaptureSound];
-    Check(Until(5,^BOOL{return TonesMade==inFlight+2 && manager.captureSound!=nil;}) && hears(optionsWeb,0.25),@"a yes that arrives while Broder is still opening a pre-approval sound source replaces it too");
+    Check(Until(5,^BOOL{return TonesMade==inFlight+2 && manager.captureSound!=nil;}) && hears(optionsWeb,0.25),@"a yes that arrives while Origami is still opening a pre-approval sound source replaces it too");
     AsyncEval(optionsWeb,@"return captureRegression.stop();");
     Until(5,^BOOL{return !manager.captures.count;});
     // Only with --tap: the real tap, on this test's own GPU process, while the
     // tab plays a quiet tone on each side. macOS may ask whether the app that
     // started the test may record system audio.
-    if (NSProcessInfo.processInfo.environment[@"BRODER_TEST_TAP"]) {
+    if (NSProcessInfo.processInfo.environment[@"ORIGAMI_TEST_TAP"]) {
         manager.captureSoundClass=CountedTap.class; BRSoundPermission=BRAskSoundPermission;
         fprintf(stdout,"tap: macOS says %d about recording sound (0 yes, 1 no, 2 not asked yet)\n",BRSoundPermission());
         NSString *play=@"const context=new AudioContext(); await Promise.race([context.resume(),new Promise(resolve=>setTimeout(resolve,3000))]); const sides=context.createChannelMerger(2),loud=context.createGain(); loud.gain.value=0.005; [440,1000].forEach((hertz,side)=>{ const tone=context.createOscillator(); tone.frequency.value=hertz; tone.connect(sides,0,side); tone.start(); }); sides.connect(loud); loud.connect(context.destination); globalThis.regressionTone={context,loud}; return context.state+' at '+context.sampleRate+' Hz';";
@@ -838,10 +838,10 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
         BOOL (^mixed)(void)=^BOOL{ return Until(10,^BOOL{ heard=AsyncEval(optionsWeb,listen); return [heard[@"sides"][0][@"other"] doubleValue]>0.0025 && [heard[@"sides"][1][@"other"] doubleValue]>0.0025; }); };
         Check(mixed(),@"a second page that sounds is in what the tap hears");
         BRSilence(loud,YES);
-        Check(hears(optionsWeb,0.005),@"a page Broder silences is gone from what the tap hears");
+        Check(hears(optionsWeb,0.005),@"a page Origami silences is gone from what the tap hears");
         fprintf(stdout,"tap: the silenced page %s as playing audio\n",[loud _isPlayingAudio] ? "still counts" : "no longer counts");
         BRSilence(loud,NO);
-        Check(mixed(),@"and is back in it when Broder lets it sound");
+        Check(mixed(),@"and is back in it when Origami lets it sound");
         BRSilence(loud,YES);
         // A recorder that plays the tab back to its user. Were its page not
         // silent, the tap would hear the tab again and again, each time later.
@@ -900,7 +900,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     paint(@"rgb(255,0,0)");
     Check(Until(5,^BOOL{return !running.audio && !manager.captureSound;}) && running.video && manager.captures.count==1 && !state(@"another") && shows(optionsWeb,YES),@"stopping the audio track and original video track leaves a cloned video track live and lets other tabs sound");
     paint(@"rgb(0,0,255)");
-    Sync(manager,Snapshot(window,web,@"broder://settings/",@"tab",YES));
+    Sync(manager,Snapshot(window,web,@"origami://settings/",@"tab",YES));
     Check(!manager.captures.count && Concealed(manager,@"tab") && Until(5,^BOOL{return [Eval(optionsWeb,@"Boolean(globalThis.cloneEnded && clonedVideo.readyState==='ended')") boolValue];}),@"navigating a captured tab to an internal page ends its capture and any cloned tracks");
     Sync(manager,Snapshot(window,web,page,@"tab",YES));
     [manager performEntry:entry window:manager.orderedWindows.firstObject anchor:toolbar];
@@ -909,12 +909,12 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     AsyncEval(optionsWeb,@"await chrome.offscreen.createDocument({url:'popup.html',reasons:['USER_MEDIA'],justification:'Original fixture'}); return true;");
     WKWebView *recorder=manager.offscreen[identifier].web;
     Check(recorder.window && !recorder.window.visible && [AsyncEval(recorder,@"const context=new AudioContext(); await Promise.race([context.resume(),new Promise(resolve=>setTimeout(resolve,3000))]); const state=context.state; await context.close(); return state;") isEqual:@"running"],@"an offscreen document sits in a window that is never shown, where audio can start");
-    // _WKMediaCaptureDevicesMuted is 2: what WebKit mutes of a page's camera and microphone is not Broder's to change.
+    // _WKMediaCaptureDevicesMuted is 2: what WebKit mutes of a page's camera and microphone is not Origami's to change.
     [optionsWeb _setPageMuted:2];
     NSUInteger told=Changes; manager.changed=Changed;
     started=AsyncEval(recorder,@"return await captureRegression.start({},true);");
-    Check([started[@"tracks"] isEqual:@"audio:live,video:live"] && shows(recorder,NO) && hears(recorder,0.25) && manager.captures.count==1 && Changes>told,@"an offscreen document receives a captured tab, its picture and its sound, and Broder is told that a recording began");
-    // While the sound of a tab is recorded, the rest of Broder is silent.
+    Check([started[@"tracks"] isEqual:@"audio:live,video:live"] && shows(recorder,NO) && hears(recorder,0.25) && manager.captures.count==1 && Changes>told,@"an offscreen document receives a captured tab, its picture and its sound, and Origami is told that a recording began");
+    // While the sound of a tab is recorded, the rest of Origami is silent.
     FixtureWeb *beside=[[FixtureWeb alloc] initWithFrame:web.frame configuration:configuration]; beside.fixtureURL=[NSURL URLWithString:@"https://beside.example.test/"];
     Sync(manager,@[@{@"id":@"window",@"native":window,@"selected":@"tab",@"focused":@YES,@"tabs":@[@{@"id":@"tab",@"web":web,@"url":page,@"title":@"Fixture"},@{@"id":@"beside",@"web":beside,@"url":beside.fixtureURL.absoluteString,@"title":@"Beside"}]}]);
     NSString *fixtureName=entry.metadata[@"name"]; entry.metadata[@"name"]=@"Recorder: test notes"; manager.changed=Changed;
@@ -923,14 +923,14 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     [manager performEntry:entry window:manager.orderedWindows.firstObject anchor:toolbar];
     Check(Until(10,^BOOL{return manager.popupAction.popupWebView!=nil;}) && silent(manager.popupAction.popupWebView),@"an extension page opened during the recording is silent from the start");
     [manager closePopup];
-    NSArray *(^offered)(NSString *,NSMenu *)=^NSArray *(NSString *tab,NSMenu *menu) { broder_extensions_capture_menu((__bridge void *)manager,(__bridge void *)tab,(__bridge void *)menu); return [menu.itemArray valueForKey:@"title"]; };
+    NSArray *(^offered)(NSString *,NSMenu *)=^NSArray *(NSString *tab,NSMenu *menu) { origami_extensions_capture_menu((__bridge void *)manager,(__bridge void *)tab,(__bridge void *)menu); return [menu.itemArray valueForKey:@"title"]; };
     void (^choose)(NSMenuItem *)=^(NSMenuItem *item) { [NSApp sendAction:item.action to:item.target from:item]; };
     NSMenu *besideMenu=[NSMenu new]; [besideMenu addItemWithTitle:@"Close Tab" action:NULL keyEquivalent:@""];
     NSArray *choices=@[@"Unmute This Tab and Record It Too",@"Stop Recorder Recording",@"",@"Close Tab"];
     Check([offered(@"beside",besideMenu) isEqual:choices] && [offered(@"beside",besideMenu) isEqual:choices] && [offered(@"private",[NSMenu new]) isEqual:@[@"Stop Recorder Recording"]] && [offered(@"tab",[NSMenu new]) isEqual:@[@"Stop Recorder Recording"]],@"a silenced tab's menu offers to let it sound and be recorded, or to stop the recording; a private tab's and the recorded tab's only to stop it");
     void (^leave)(NSString *)=^(NSString *stream) { BRECaptureTicket *ticket=[BRECaptureTicket new]; ticket.extension=identifier; ticket.tab=@"beside"; ticket.expires=NSProcessInfo.processInfo.systemUptime+10; manager.captureTickets[stream]=ticket; };
     leave(@"second-sound");
-    Check([AsyncEval(optionsWeb,@"captureRegression.id='second-sound'; return await captureRegression.open({},true,false);")[@"failure"] isEqual:@"AbortError: Error starting tab capture"] && manager.captures.count==1,@"the sound of a second tab is not recorded while that of the first is, because macOS gives Broder one mix of both");
+    Check([AsyncEval(optionsWeb,@"captureRegression.id='second-sound'; return await captureRegression.open({},true,false);")[@"failure"] isEqual:@"AbortError: Error starting tab capture"] && manager.captures.count==1,@"the sound of a second tab is not recorded while that of the first is, because macOS gives Origami one mix of both");
     leave(@"second-picture");
     Check([AsyncEval(optionsWeb,@"captureRegression.id='second-picture'; return await captureRegression.open({maxFrameRate:5},false,true);")[@"tracks"] isEqual:@"video:live"] && manager.captures.count==2 && state(@"beside")==3 && [note(@"beside") isEqual:@"Recorder is recording this tab"],@"a second tab can be recorded in pictures meanwhile, and stays silent");
     NSUInteger changes=Changes;
@@ -942,7 +942,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     NSMenuItem *forged=[NSMenuItem new]; forged.representedObject=@"private"; [manager captureHearClicked:forged];
     Check(state(@"beside")==2 && [offered(@"beside",besideMenu) isEqual:choices] && state(@"private")==2 && !manager.captureHeard.count,@"that tab can be silenced again, and a tab in a private window is never let into a recording");
     choose(besideMenu.itemArray[0]);
-    Sync(manager,@[@{@"id":@"window",@"native":window,@"selected":@"tab",@"focused":@YES,@"tabs":@[@{@"id":@"tab",@"web":web,@"url":page,@"title":@"Fixture"},@{@"id":@"beside",@"web":beside,@"url":@"broder://settings/",@"title":@"Settings"}]}]);
+    Sync(manager,@[@{@"id":@"window",@"native":window,@"selected":@"tab",@"focused":@YES,@"tabs":@[@{@"id":@"tab",@"web":web,@"url":page,@"title":@"Fixture"},@{@"id":@"beside",@"web":beside,@"url":@"origami://settings/",@"title":@"Settings"}]}]);
     Check(!manager.captureHeard.count && state(@"beside")==2,@"a tab the user let sound is silenced again if it navigates to an internal page");
     Sync(manager,@[@{@"id":@"window",@"native":window,@"selected":@"tab",@"focused":@YES,@"tabs":@[@{@"id":@"tab",@"web":web,@"url":page,@"title":@"Fixture"},@{@"id":@"beside",@"web":beside,@"url":beside.fixtureURL.absoluteString,@"title":@"Beside"}]}]);
     offered(@"beside",besideMenu); choose(besideMenu.itemArray[0]); changes=Changes;
@@ -974,9 +974,9 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     AsyncEval(optionsWeb,@"return await browser.runtime.sendMessage('regression-auth-start');");
     Check(Until(8,^BOOL{return manager.authFlows.count==1;}) && [authURL.host isEqual:@"auth.example.test"] && manager.authKeepAlive.valid && LastOperation==7,@"interactive web auth flow opens its page in a pop-up window and keeps the worker awake");
     NSURL *redirect=[NSURL URLWithString:[NSString stringWithFormat:@"https://%@.chromiumapp.org/oauth2?code=fixture-code",identifier]];
-    Check(!broder_extensions_claims_navigation(handle,(__bridge void *)authWeb,(__bridge void *)[NSURL URLWithString:@"https://auth.example.test/consent"]) && !broder_extensions_claims_navigation(handle,(__bridge void *)web,(__bridge void *)redirect) && !broder_extensions_claims_navigation(handle,(__bridge void *)authWeb,(__bridge void *)[NSURL URLWithString:@"https://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.chromiumapp.org/oauth2"]) && manager.authFlows.count==1,@"only the sign-in tab's own redirect address ends a web auth flow");
+    Check(!origami_extensions_claims_navigation(handle,(__bridge void *)authWeb,(__bridge void *)[NSURL URLWithString:@"https://auth.example.test/consent"]) && !origami_extensions_claims_navigation(handle,(__bridge void *)web,(__bridge void *)redirect) && !origami_extensions_claims_navigation(handle,(__bridge void *)authWeb,(__bridge void *)[NSURL URLWithString:@"https://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.chromiumapp.org/oauth2"]) && manager.authFlows.count==1,@"only the sign-in tab's own redirect address ends a web auth flow");
     LastOperation=-1;
-    Check(broder_extensions_claims_navigation(handle,(__bridge void *)authWeb,(__bridge void *)redirect) && !manager.authFlows.count && !manager.authKeepAlive,@"redirect address is claimed instead of loaded");
+    Check(origami_extensions_claims_navigation(handle,(__bridge void *)authWeb,(__bridge void *)redirect) && !manager.authFlows.count && !manager.authKeepAlive,@"redirect address is claimed instead of loaded");
     __block NSDictionary *auth;
     Check(Until(8,^BOOL{auth=AsyncEval(optionsWeb,@"return await browser.runtime.sendMessage('regression-auth-result');");return [auth isKindOfClass:NSDictionary.class];}) && [auth[@"url"] isEqual:redirect.absoluteString] && Until(5,^BOOL{return LastOperation==3 && [LastIdentifier isEqual:@"auth-tab"];}),@"extension receives the redirect address and its sign-in tab closes");
     Sync(manager,Snapshot(window,web,page,@"tab",YES));
@@ -1022,7 +1022,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Until(10,^BOOL{return [Eval(popup,@"typeof browser") isEqual:@"object"];});
     Check([AsyncEval(popup,@"await browser.storage.local.set({isolation:'second-only'}); return await browser.runtime.sendMessage('regression-isolation');") isEqual:@"second-only"],@"second popup and worker share only second extension storage");
     Check(![second.context hasPermission:WKWebExtensionPermissionCookies] && [Eval(popup,@"typeof browser.cookies") isEqual:@"undefined"] && ![AsyncEval(popup,@"return await browser.runtime.sendMessage('regression-cookies');")[@"available"] boolValue],@"manifest cookie request without a reviewed grant stays unavailable in popup and worker");
-    Check([AsyncEval(popup,@"return await browser.runtime.sendMessage('regression-unreviewed');") containsString:@"not granted"] && [AsyncEval(popup,@"return await new Promise(resolve => { const port=chrome.runtime.connectNative('org.libred.broder.extensions'); port.onDisconnect.addListener(() => resolve(String(port.error?.message))); });") containsString:@"host not found"],@"compatibility API in the manifest stays refused without a reviewed grant, and so does the channel that carries a captured tab");
+    Check([AsyncEval(popup,@"return await browser.runtime.sendMessage('regression-unreviewed');") containsString:@"not granted"] && [AsyncEval(popup,@"return await new Promise(resolve => { const port=chrome.runtime.connectNative('org.libred.origami.extensions'); port.onDisconnect.addListener(() => resolve(String(port.error?.message))); });") containsString:@"host not found"],@"compatibility API in the manifest stays refused without a reviewed grant, and so does the channel that carries a captured tab");
     [manager performEntry:entry window:manager.orderedWindows.firstObject anchor:toolbar];
     Until(10,^BOOL{return manager.popupAction.popupWebView!=nil;}); popup=manager.popupAction.popupWebView;
     Until(10,^BOOL{return [Eval(popup,@"typeof browser") isEqual:@"object"];});
@@ -1032,27 +1032,27 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Check(Request(manager,@"extensions.remove",@{@"id":secondID})[@"error"]==NSNull.null,@"second extension cleanup");
     NSString *baseURL=entry.context.baseURL.absoluteString; NSString *storageID=manager.storageID.UUIDString;
     Check(Request(manager,@"extensions.setEnabled",@{@"id":identifier,@"enabled":@NO})[@"error"]==NSNull.null && !entry.context && !manager.options[identifier] && !manager.captures.count && !manager.captureWatch,@"disable unloads code, closes options and ends the extension's capture");
-    Check(!broder_extensions_allows_subframe(handle,(__bridge void *)web,(__bridge void *)extensionFrameURL),@"extension iframe policy rejects unloaded extension identities");
+    Check(!origami_extensions_allows_subframe(handle,(__bridge void *)web,(__bridge void *)extensionFrameURL),@"extension iframe policy rejects unloaded extension identities");
     NSDictionary *reenabled=Request(manager,@"extensions.setEnabled",@{@"id":identifier,@"enabled":@YES});
     Check(reenabled[@"error"]==NSNull.null && !entry.context.loaded && entry.enabled,@"re-enable schedules context restoration for a fresh browser controller");
     [web stopLoading]; web=nil; window.contentView=[NSView new]; Sync(manager,@[]);
-    broder_extensions_destroy(handle); manager=nil;
-    handle=broder_extensions_create((__bridge void *)profile,(__bridge void *)store,NULL,Navigate); manager=(__bridge BREManager *)handle;
+    origami_extensions_destroy(handle); manager=nil;
+    handle=origami_extensions_create((__bridge void *)profile,(__bridge void *)store,NULL,Navigate); manager=(__bridge BREManager *)handle;
     Check(Until(15,^BOOL{return manager.entries[identifier].context.loaded;}),@"enabled registry reloads installed package");
     Check([manager.storageID.UUIDString isEqual:storageID] && [manager.entries[identifier].context.baseURL.absoluteString isEqual:baseURL],@"controller and extension identity persist across restart");
     Check(Request(manager,@"extensions.remove",@{@"id":identifier})[@"error"]==NSNull.null && !manager.entries[identifier] && ![NSFileManager.defaultManager fileExistsAtPath:[manager.packages URLByAppendingPathComponent:identifier].path],@"remove unloads, deletes registry/package and storage");
     // In-flight parse completion remains exactly once after manager teardown.
     NSURL *late=[manager.staging URLByAppendingPathComponent:@"late" isDirectory:YES]; [NSFileManager.defaultManager copyItemAtURL:fixture toURL:late error:nil]; prepared=NO;
     [manager acceptDirectory:late identifier:identifier metadata:@{@"permissions":@[],@"grantableHostPermissions":@[],@"warnings":@[]} completion:^(NSError *failure){prepared=YES;}];
-    broder_extensions_destroy(handle); manager=nil;
+    origami_extensions_destroy(handle); manager=nil;
     Check(Until(10,^BOOL{return prepared;}) && ![NSFileManager.defaultManager fileExistsAtPath:late.path],@"teardown cancels and cleans asynchronous preparation");
-    handle=broder_extensions_create((__bridge void *)profile,(__bridge void *)store,NULL,Navigate); manager=(__bridge BREManager *)handle;
+    handle=origami_extensions_create((__bridge void *)profile,(__bridge void *)store,NULL,Navigate); manager=(__bridge BREManager *)handle;
     late=[manager.staging URLByAppendingPathComponent:@"reply" isDirectory:YES]; [NSFileManager.defaultManager copyItemAtURL:fixture toURL:late error:nil]; prepared=NO;
     [manager acceptDirectory:late identifier:identifier metadata:@{@"permissions":@[],@"grantableHostPermissions":@[],@"warnings":@[]} completion:^(NSError *failure){prepared=YES;}];
     Until(10,^BOOL{return prepared;});
     NSMutableDictionary *inflight=[@{@"count":@0} mutableCopy]; NSDictionary *installParams=@{@"token":manager.pending[@"token"] ?: @""};
-    broder_extensions_request(handle,(__bridge void *)@"extensions.install",(__bridge void *)installParams,(__bridge void *)inflight,Reply);
-    broder_extensions_destroy(handle); manager=nil;
+    origami_extensions_request(handle,(__bridge void *)@"extensions.install",(__bridge void *)installParams,(__bridge void *)inflight,Reply);
+    origami_extensions_destroy(handle); manager=nil;
     Until(.5,^BOOL{return NO;});
     Check([inflight[@"count"] intValue]==1 && inflight[@"error"]!=NSNull.null,@"destroy completes an in-flight install reply exactly once");
     Check(!window.visible,@"all integration windows remained hidden");

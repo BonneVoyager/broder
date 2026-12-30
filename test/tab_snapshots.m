@@ -22,7 +22,7 @@ static bool compare(NSView *view, NSRect rect, const char *filename) {
     NSString *name = [NSString stringWithUTF8String:filename];
     NSString *baseline = [@"test/snapshots/tabs" stringByAppendingPathComponent:name];
     NSFileManager *files = NSFileManager.defaultManager;
-    if (getenv("BRODER_UPDATE_TAB_SNAPSHOTS")) {
+    if (getenv("ORIGAMI_UPDATE_TAB_SNAPSHOTS")) {
         if (![files createDirectoryAtPath:baseline.stringByDeletingLastPathComponent
             withIntermediateDirectories:YES attributes:nil error:nil]) return false;
         return [png writeToFile:baseline atomically:YES];
@@ -48,7 +48,7 @@ static bool compare(NSView *view, NSRect rect, const char *filename) {
         matches = changed <= (NSUInteger)(actual.pixelsWide * actual.pixelsHigh * 0.005);
     }
     if (!matches) {
-        const char *directory = getenv("BRODER_TAB_SNAPSHOTS");
+        const char *directory = getenv("ORIGAMI_TAB_SNAPSHOTS");
         NSString *output = directory ? [NSString stringWithUTF8String:directory] : @".build/tab-snapshot-failures";
         [files createDirectoryAtPath:output withIntermediateDirectories:YES attributes:nil error:nil];
         NSString *path = [output stringByAppendingPathComponent:[@"actual-" stringByAppendingString:name]];
@@ -60,12 +60,12 @@ static bool compare(NSView *view, NSRect rect, const char *filename) {
 }
 
 // The top of a view: a horizontal tab strip.
-bool broder_test_tab_snapshot(void *value, const char *filename) {
+bool origami_test_tab_snapshot(void *value, const char *filename) {
     NSView *view = (__bridge NSView *)value;
     return compare(view, NSMakeRect(0, 0, view.bounds.size.width, MIN(40, view.bounds.size.height)), filename);
 }
 
 // A region of a view, such as the vertical tabs sidebar.
-bool broder_test_tab_snapshot_rect(void *value, NSRect rect, const char *filename) {
+bool origami_test_tab_snapshot_rect(void *value, NSRect rect, const char *filename) {
     return compare((__bridge NSView *)value, rect, filename);
 }

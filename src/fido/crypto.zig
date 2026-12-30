@@ -1,4 +1,4 @@
-//! caBLE v2 / Noise KNpsk0, ported from Broder's Swift implementation.
+//! caBLE v2 / Noise KNpsk0, ported from Origami's Swift implementation.
 //! All keys are ephemeral; never log them or QR data.
 const std = @import("std");
 const cbor = @import("cbor.zig");

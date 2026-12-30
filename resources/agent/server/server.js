@@ -27,7 +27,7 @@ export function createServer({ post, config }) {
   const harnesses = createHarnesses({
     processes,
     workspace: config.workspace,
-    client: { name: 'broder', title: 'Broder', version: config.version },
+    client: { name: 'origami', title: 'Origami', version: config.version },
     idle: config.idle,
     log,
   });

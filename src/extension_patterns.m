@@ -5,7 +5,7 @@ static const NSUInteger BRMaxPatternBytes=1024;
 static NSError *BRPatternError(NSString *message, NSError *underlying) {
     NSMutableDictionary *info=[@{NSLocalizedDescriptionKey:message} mutableCopy];
     if (underlying) info[NSUnderlyingErrorKey]=underlying;
-    return [NSError errorWithDomain:@"BroderExtensionPatterns" code:1 userInfo:info];
+    return [NSError errorWithDomain:@"OrigamiExtensionPatterns" code:1 userInfo:info];
 }
 static BOOL BRPatternFail(NSError **error, NSString *message) {
     if (error) *error=BRPatternError(message,nil);
@@ -67,7 +67,7 @@ static NSArray<WKWebExtensionMatchPattern *> *BRPatterns(id input, BOOL allowExc
         for (NSString *scheme in schemes) {
             if (![@[@"http",@"https"] containsObject:scheme]) {
                 if (!allowExcluded) { BRPatternFail(error,@"Reviewed extension grants must use HTTP or HTTPS."); return nil; }
-                [warnings addObject:[NSString stringWithFormat:@"Host access to %@ is not granted by Broder.",string]];
+                [warnings addObject:[NSString stringWithFormat:@"Host access to %@ is not granted by Origami.",string]];
                 continue;
             }
             WKWebExtensionMatchPattern *grant=[[WKWebExtensionMatchPattern alloc] initWithScheme:scheme host:parsed.matchesAllURLs ? @"*" : parsed.host path:parsed.matchesAllURLs ? @"/*" : parsed.path error:error];

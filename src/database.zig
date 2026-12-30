@@ -222,14 +222,14 @@ test "on-disk persistence across connections version-one migration and newer-pro
     const pool = o.pool();
     defer o.release(pool);
     const id = o.send(o.send(o.cls("NSUUID"), "UUID", o.Id, .{}), "UUIDString", o.Id, .{});
-    const directory = o.send(o.string("/tmp/broder-zig-db-"), "stringByAppendingString:", o.Id, .{id});
+    const directory = o.send(o.string("/tmp/origami-zig-db-"), "stringByAppendingString:", o.Id, .{id});
     const manager = o.send(o.cls("NSFileManager"), "defaultManager", o.Id, .{});
     var error_: o.Id = null;
     try std.testing.expect(o.send(manager, "createDirectoryAtPath:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(o.Id, null), &error_ }));
     defer {
         _ = o.send(manager, "removeItemAtPath:error:", bool, .{ directory, &error_ });
     }
-    const path = o.send(directory, "stringByAppendingPathComponent:", o.Id, .{o.string("Broder.sqlite")});
+    const path = o.send(directory, "stringByAppendingPathComponent:", o.Id, .{o.string("Origami.sqlite")});
     const z = std.mem.span(o.send(path, "UTF8String", [*:0]const u8, .{}));
     {
         const db = try Database.open(z);
@@ -252,7 +252,7 @@ test "on-disk persistence across connections version-one migration and newer-pro
         try std.testing.expectEqualStrings("https://legacy.test", rows.text(0));
         try std.testing.expectEqual(@as(f64, 1.4), rows.real(1));
         try std.testing.expect(!try migrated.hasColumn("tabs", "zoom"));
-        try std.testing.expectEqual(@as(i64, 1), try migrated.scalar("SELECT count(*) FROM tabs WHERE broder_matches('legacy',title,url)", &.{}));
+        try std.testing.expectEqual(@as(i64, 1), try migrated.scalar("SELECT count(*) FROM tabs WHERE origami_matches('legacy',title,url)", &.{}));
         try migrated.exec("PRAGMA user_version=11");
     }
     try std.testing.expectError(error.NewerProfileVersion, Database.open(z));
@@ -261,11 +261,11 @@ test "on-disk persistence across connections version-one migration and newer-pro
 test "version-eight migration preserves windows and adds popup presentation" {
     const pool = o.pool();
     defer o.release(pool);
-    const directory = o.send(o.string("/tmp/broder-popup-migration-"), "stringByAppendingString:", o.Id, .{o.send(o.send(o.cls("NSUUID"), "UUID", o.Id, .{}), "UUIDString", o.Id, .{})});
+    const directory = o.send(o.string("/tmp/origami-popup-migration-"), "stringByAppendingString:", o.Id, .{o.send(o.send(o.cls("NSUUID"), "UUID", o.Id, .{}), "UUIDString", o.Id, .{})});
     const manager = o.send(o.cls("NSFileManager"), "defaultManager", o.Id, .{});
     try std.testing.expect(o.send(manager, "createDirectoryAtPath:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(o.Id, null), @as(o.Id, null) }));
     defer _ = o.send(manager, "removeItemAtPath:error:", bool, .{ directory, @as(o.Id, null) });
-    const path = o.send(directory, "stringByAppendingPathComponent:", o.Id, .{o.string("Broder.sqlite")});
+    const path = o.send(directory, "stringByAppendingPathComponent:", o.Id, .{o.string("Origami.sqlite")});
     const z = std.mem.span(o.send(path, "UTF8String", [*:0]const u8, .{}));
     {
         const db = try Database.open(z);
@@ -325,16 +325,16 @@ test "binary values distinguish empty blobs null and embedded NUL text" {
     try std.testing.expect(row.blob(3) == null);
 }
 
-test "original Broder version-three profile preserves every persisted table" {
+test "original Origami version-three profile preserves every persisted table" {
     const pool = o.pool();
     defer o.release(pool);
     const id = o.send(o.send(o.cls("NSUUID"), "UUID", o.Id, .{}), "UUIDString", o.Id, .{});
-    const directory = o.send(o.string("/tmp/broder-profile-"), "stringByAppendingString:", o.Id, .{id});
+    const directory = o.send(o.string("/tmp/origami-profile-"), "stringByAppendingString:", o.Id, .{id});
     const manager = o.send(o.cls("NSFileManager"), "defaultManager", o.Id, .{});
     var error_: o.Id = null;
     try std.testing.expect(o.send(manager, "createDirectoryAtPath:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(o.Id, null), &error_ }));
     defer _ = o.send(manager, "removeItemAtPath:error:", bool, .{ directory, &error_ });
-    const path = o.send(directory, "stringByAppendingPathComponent:", o.Id, .{o.string("Broder.sqlite")});
+    const path = o.send(directory, "stringByAppendingPathComponent:", o.Id, .{o.string("Origami.sqlite")});
     const original = o.send(directory, "stringByAppendingPathComponent:", o.Id, .{o.string("original.sqlite")});
     const z = std.mem.span(o.send(path, "UTF8String", [*:0]const u8, .{}));
     {
@@ -346,7 +346,7 @@ test "original Broder version-three profile preserves every persisted table" {
         try fixture.exec(@embedFile("fixtures/profile_v3.sql"));
         try fixture.exec(@embedFile("commands.sql"));
         try fixture.exec(
-            \\INSERT INTO settings VALUES ('active_window','w'),('adblock.enabled','1'),('adblock.rule_count','1'),('adblock.updated_at','100'),('adblock.identifier','Broder-EasyList-existing'),('zoom.default','1.25'),('downloads.directory','file:///tmp/existing/'),('permission.camera','deny'),('future_setting','preserve me');
+            \\INSERT INTO settings VALUES ('active_window','w'),('adblock.enabled','1'),('adblock.rule_count','1'),('adblock.updated_at','100'),('adblock.identifier','Origami-EasyList-existing'),('zoom.default','1.25'),('downloads.directory','file:///tmp/existing/'),('permission.camera','deny'),('future_setting','preserve me');
             \\INSERT INTO windows VALUES ('w',0,'t','{{100, 200}, {1180, 800}}');
             \\INSERT INTO tabs VALUES ('t','w',0,'web','https://example.test/caf%C3%A9','Café'),('s','w',1,'settings',NULL,'Settings');
             \\INSERT INTO tab_focus VALUES ('t','w',42,100.5);
@@ -376,7 +376,7 @@ test "original Broder version-three profile preserves every persisted table" {
     try std.testing.expectEqual(@as(i64, 0), try migrated.scalar("SELECT count(*) FROM (SELECT sequence,kind,url,title FROM main.closed_tabs EXCEPT SELECT * FROM previous.closed_tabs)", &.{}));
     try std.testing.expectEqual(@as(i64, 0), try migrated.scalar("SELECT count(*) FROM closed_tabs WHERE closed_at!=0", &.{}));
     try std.testing.expectEqualStrings("ok", o.text(try migrated.string("PRAGMA integrity_check", &.{})));
-    try std.testing.expectEqual(@as(i64, 1), try migrated.scalar("SELECT count(*) FROM visits WHERE broder_matches('cafe',title,url)", &.{}));
+    try std.testing.expectEqual(@as(i64, 1), try migrated.scalar("SELECT count(*) FROM visits WHERE origami_matches('cafe',title,url)", &.{}));
 }
 
 test "SQLite caches the Zig matcher for a query and releases it with the statement" {
@@ -385,7 +385,7 @@ test "SQLite caches the Zig matcher for a query and releases it with the stateme
     const matcher = @import("search_sqlite.zig");
     const created = matcher.test_creations;
     const destroyed = matcher.test_destructions;
-    const rows = try db.query("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100) SELECT broder_matches(?, 'Café '||i, NULL) FROM n", &.{.{ .text = "CAFE" }});
+    const rows = try db.query("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100) SELECT origami_matches(?, 'Café '||i, NULL) FROM n", &.{.{ .text = "CAFE" }});
     {
         defer rows.deinit();
         var count: usize = 0;
@@ -397,14 +397,14 @@ test "SQLite caches the Zig matcher for a query and releases it with the stateme
         try std.testing.expectEqual(created + 1, matcher.test_creations);
     }
     try std.testing.expectEqual(destroyed + 1, matcher.test_destructions);
-    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT broder_matches(?,?,?)", &.{ .{ .text = "a\x00b" }, .{ .text = "a\x00b" }, .null }));
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT origami_matches(?,?,?)", &.{ .{ .text = "a\x00b" }, .{ .text = "a\x00b" }, .null }));
 }
 
 test "version-four FTS migration preserves history and reclaims index pages" {
     const pool = o.pool();
     defer o.release(pool);
     const id = o.send(o.send(o.cls("NSUUID"), "UUID", o.Id, .{}), "UUIDString", o.Id, .{});
-    const path = o.send(o.string("/tmp/broder-zig-remove-fts-"), "stringByAppendingString:", o.Id, .{id});
+    const path = o.send(o.string("/tmp/origami-zig-remove-fts-"), "stringByAppendingString:", o.Id, .{id});
     const z = std.mem.span(o.send(path, "UTF8String", [*:0]const u8, .{}));
     defer {
         var error_: o.Id = null;
@@ -424,7 +424,7 @@ test "version-four FTS migration preserves history and reclaims index pages" {
         defer db.deinit();
         try std.testing.expectEqual(@as(i64, 10), try db.scalar("PRAGMA user_version", &.{}));
         try std.testing.expectEqual(@as(i64, 1000), try db.scalar("SELECT count(*) FROM visits", &.{}));
-        try std.testing.expectEqual(@as(i64, 1000), try db.scalar("SELECT count(*) FROM visits WHERE broder_matches('cafe',title,url)", &.{}));
+        try std.testing.expectEqual(@as(i64, 1000), try db.scalar("SELECT count(*) FROM visits WHERE origami_matches('cafe',title,url)", &.{}));
         try std.testing.expectEqual(@as(i64, 0), try db.scalar("SELECT count(*) FROM sqlite_master WHERE name LIKE '%_search%'", &.{}));
         try std.testing.expect(try db.scalar("PRAGMA page_count", &.{}) < before);
         try std.testing.expectEqual(@as(i64, 0), try db.scalar("PRAGMA freelist_count", &.{}));
@@ -435,7 +435,7 @@ test "ephemeral profile runs normal features without changing an on-disk profile
     const pool = o.pool();
     defer o.release(pool);
     const model = @import("store.zig");
-    const path = o.send(o.string("/tmp/broder-private-isolation-"), "stringByAppendingString:", o.Id, .{model.uuid()});
+    const path = o.send(o.string("/tmp/origami-private-isolation-"), "stringByAppendingString:", o.Id, .{model.uuid()});
     const z = std.mem.span(o.send(path, "UTF8String", [*:0]const u8, .{}));
     defer _ = o.send(o.send(o.cls("NSFileManager"), "defaultManager", o.Id, .{}), "removeItemAtPath:error:", bool, .{ path, @as(o.Id, null) });
     {
@@ -468,7 +468,7 @@ test "ephemeral profile runs normal features without changing an on-disk profile
 test "version-seven visit migration preserves IDs aliases and adds event foreign keys" {
     const pool = o.pool();
     defer o.release(pool);
-    const name = o.send(o.string("/tmp/broder-v8-"), "stringByAppendingString:", o.Id, .{o.send(o.send(o.cls("NSUUID"), "UUID", o.Id, .{}), "UUIDString", o.Id, .{})});
+    const name = o.send(o.string("/tmp/origami-v8-"), "stringByAppendingString:", o.Id, .{o.send(o.send(o.cls("NSUUID"), "UUID", o.Id, .{}), "UUIDString", o.Id, .{})});
     const path = std.mem.span(o.send(name, "UTF8String", [*:0]const u8, .{}));
     defer _ = o.send(o.send(o.cls("NSFileManager"), "defaultManager", o.Id, .{}), "removeItemAtPath:error:", bool, .{ name, @as(o.Id, null) });
     {
@@ -532,9 +532,9 @@ const UpgradeFixture = struct {
     fn init() !UpgradeFixture {
         const manager = o.send(o.cls("NSFileManager"), "defaultManager", o.Id, .{});
         const uuid = o.send(o.send(o.cls("NSUUID"), "UUID", o.Id, .{}), "UUIDString", o.Id, .{});
-        const directory = o.send(o.string("/tmp/broder-upgrade-"), "stringByAppendingString:", o.Id, .{uuid});
+        const directory = o.send(o.string("/tmp/origami-upgrade-"), "stringByAppendingString:", o.Id, .{uuid});
         try std.testing.expect(o.send(manager, "createDirectoryAtPath:withIntermediateDirectories:attributes:error:", bool, .{ directory, true, @as(o.Id, null), @as(o.Id, null) }));
-        const file = o.send(directory, "stringByAppendingPathComponent:", o.Id, .{o.string("Broder.sqlite")});
+        const file = o.send(directory, "stringByAppendingPathComponent:", o.Id, .{o.string("Origami.sqlite")});
         const path = std.mem.span(o.send(file, "UTF8String", [*:0]const u8, .{}));
         try testVersionSevenProfile(path);
         var connection: ?*Connection = null;

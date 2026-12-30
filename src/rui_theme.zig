@@ -1,4 +1,4 @@
-//! Broder's colours for views built on `rui`. `rui` knows the system colours
+//! Origami's colours for views built on `rui`. `rui` knows the system colours
 //! and how to combine them; every colour named after a part of the browser is here.
 const Color = @import("rui").Color;
 

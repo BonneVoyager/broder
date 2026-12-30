@@ -1,6 +1,6 @@
 // Internal-page tests. Each page runs in a frame of its own: its real HTML,
 // page module and client, with the native bridge replaced by a handler that
-// each test supplies. Real WebKit loading of broder:// pages, their CSP and
+// each test supplies. Real WebKit loading of origami:// pages, their CSP and
 // the bridge's authorization are covered by the native tests.
 import { test, assert, afterEach, watch } from '/test/harness.js';
 import { settingsFixture, historyItem, extensionFixture, extensionsFixture } from './fixtures.js';
@@ -17,7 +17,7 @@ afterEach(() => { for (const frame of frames.splice(0)) frame.remove(); });
 window.frameSetup = frameWindow => setups.get(frameWindow.frameElement)(frameWindow);
 
 /**
- * The page as Broder serves it from broder://<page>/: its absolute paths
+ * The page as Origami serves it from origami://<page>/: its absolute paths
  * point under resources/internal/ here, by rewriting the HTML and, for module
  * imports, by an import map.
  */
@@ -40,8 +40,8 @@ async function environment(page, handler) {
   frames.push(frame);
   setups.set(frame, frameWindow => {
     watch(frameWindow);
-    frameWindow.__broderDocument = 'fixture-document';
-    if (handler) frameWindow.webkit = { messageHandlers: { broder: { postMessage: handler } } };
+    frameWindow.__origamiDocument = 'fixture-document';
+    if (handler) frameWindow.webkit = { messageHandlers: { origami: { postMessage: handler } } };
     // Scrolling is recorded rather than done, so position checks do not depend on layout.
     for (const name of ['scrollX', 'scrollY']) Object.defineProperty(frameWindow, name, { value: 0, writable: true, configurable: true });
     frameWindow.scrollTo = (x, y) => { frameWindow.scrollX = x; frameWindow.scrollY = y; };
@@ -63,7 +63,7 @@ function reply(message, result) { return Promise.resolve({ id: message.id, resul
 
 test('bridge reports missing native host; never falls back to mock data', async () => {
   const env = await environment('settings');
-  assert.match(env.get('error').textContent, /inside Broder/);
+  assert.match(env.get('error').textContent, /inside Origami/);
   assert.equal(env.get('settings').hidden, true);
   assert.equal(env.get('retry').hidden, false);
 });
@@ -74,9 +74,9 @@ test('bridge sends version, document and IDs, unwraps results and errors', async
   assert.equal(messages[0].version, 1);
   assert.equal(messages[0].document, 'fixture-document');
   assert.equal(typeof messages[0].id, 'string');
-  env.context.webkit.messageHandlers.broder.postMessage = message => ({ id: message.id, error: { code: 'denied', message: 'Access denied.' } });
+  env.context.webkit.messageHandlers.origami.postMessage = message => ({ id: message.id, error: { code: 'denied', message: 'Access denied.' } });
   await assert.rejects(env.client.request('history.query'), { code: 'denied', message: 'Access denied.' });
-  env.context.webkit.messageHandlers.broder.postMessage = () => ({ id: 'wrong', result: {} });
+  env.context.webkit.messageHandlers.origami.postMessage = () => ({ id: 'wrong', result: {} });
   await assert.rejects(env.client.request('settings.get'), { code: 'invalid_reply' });
 });
 test('bridge bounds payload and outstanding work; timeout, abort and pagehide release slots', async () => {
@@ -91,7 +91,7 @@ test('bridge bounds payload and outstanding work; timeout, abort and pagehide re
   await assert.rejects(env.client.request('settings.get'), { code: 'busy' });
   env.events.dispatchEvent(new Event('pagehide'));
   assert.deepEqual(await Promise.all(pending), Array(32).fill('cancelled'));
-  env.context.webkit.messageHandlers.broder.postMessage = message => reply(message, true);
+  env.context.webkit.messageHandlers.origami.postMessage = message => reply(message, true);
   assert.equal(await env.client.request('settings.get'), true);
 });
 test('settings patches existing focused controls and renders hostile origins as text', async () => {
@@ -103,7 +103,7 @@ test('settings patches existing focused controls and renders hostile origins as 
   const zoom = env.get('default-zoom');
   zoom.focus(); env.context.scrollTo(0, 300);
   data.values['zoom.default'] = 1.5; data.status.private = true;
-  env.context.__broderChanged({ kind: 'settings' }); await tick();
+  env.context.__origamiChanged({ kind: 'settings' }); await tick();
   assert.equal(env.document.activeElement, zoom);
   assert.equal(env.get('default-zoom'), zoom);
   assert.equal(env.context.scrollY, 300);
@@ -176,9 +176,9 @@ test('history refresh preserves expanded pages and focused visit controls', asyn
   env.get('load-more').click(); await tick();
   const focused = env.get('history').children[100].querySelector('button');
   focused.focus();
-  env.context.__broderChanged({ kind: 'settings' }); await tick();
+  env.context.__origamiChanged({ kind: 'settings' }); await tick();
   assert.equal(queryCount, 2, 'unrelated settings changes do not reload history');
-  env.context.__broderChanged({ kind: 'history' }); await tick();
+  env.context.__origamiChanged({ kind: 'history' }); await tick();
   assert.equal(queryCount, 4, 'refresh revalidates both displayed pages');
   assert.equal(env.get('history').children.length, 101);
   assert.equal(env.get('history').children[100].querySelector('button'), focused);
@@ -195,7 +195,7 @@ test('history keeps newest-first order when Load More follows a new visit and re
   const focused = env.get('history').children[50].querySelector('button');
   focused.focus();
   visits.unshift(visit(101));
-  env.context.__broderChanged({ kind: 'history' }); await tick();
+  env.context.__origamiChanged({ kind: 'history' }); await tick();
   assert.equal(env.get('history').children[0].querySelector('button').textContent, 'Visit 101');
   env.get('load-more').click(); await tick();
   assert.deepEqual(list(env.get('history').children).map(root => root.querySelector('button').textContent),
@@ -392,7 +392,7 @@ test('settings selects the search engine, agent and default independently', asyn
   assert.equal(searchDefault.value, 'agent');
   assert.match(hint.textContent, /Return to ask Fixture Agent/);
   data.status.agents[1].available = false;
-  env.context.__broderChanged({ kind: 'settings' }); await tick();
+  env.context.__origamiChanged({ kind: 'settings' }); await tick();
   assert.equal(agent.value, 'fixture');
   assert.equal(agent.options[2].textContent, 'Fixture Agent (not installed)');
   assert.equal(searchDefault.value, 'agent');
@@ -419,10 +419,10 @@ test('search hints reflect private windows and matching Duck.ai choices', async 
   const hint = env.get('search-agent-status');
   assert.match(hint.textContent, /Private windows use your search engine/);
   data.values['search.agent'] = 'duckai';
-  env.context.__broderChanged({ kind: 'settings' }); await tick();
+  env.context.__origamiChanged({ kind: 'settings' }); await tick();
   assert.match(hint.textContent, /Return to ask Duck\.ai/);
   data.values['search.engine'] = 'duckai';
-  env.context.__broderChanged({ kind: 'settings' }); await tick();
+  env.context.__origamiChanged({ kind: 'settings' }); await tick();
   assert.match(hint.textContent, /appears once/);
 });
 
@@ -527,7 +527,7 @@ test('settings search shows the settings that match under their headings and mar
   await search('corner radius');
   assert.deepEqual(settings(), [env.get('appearance-frame-corners').closest('.setting')]);
   data.values['appearance.frameCorners'] = 'custom';
-  env.context.__broderChanged({ kind: 'settings' }); await tick();
+  env.context.__origamiChanged({ kind: 'settings' }); await tick();
   assert.deepEqual(settings(), [env.get('appearance-frame-corners').closest('.setting'), env.get('appearance-frame-radius-row')]);
   assert.deepEqual(marked().filter(word => word !== 'radius'), ['Corner', 'Corner']);
 
@@ -602,7 +602,7 @@ test('extensions cancel a review only explicitly without activating it', async (
   assert.equal(env.get('review').hidden, true);
   assert.equal(env.get('status').textContent, 'Installation cancelled.');
   data.pending = { ...extensionFixture(), token: 'close-me' };
-  env.context.__broderChanged({ kind: 'extensions' }); await tick();
+  env.context.__origamiChanged({ kind: 'extensions' }); await tick();
   env.events.dispatchEvent(new Event('pagehide')); await tick();
   assert.deepEqual(messages.filter(message => message.method === 'extensions.cancel').map(message => message.params.token), ['cancel-me']);
   assert.equal(messages.some(message => message.method === 'extensions.install'), false);
@@ -656,7 +656,7 @@ test('extension controls send stable IDs and keep focused cards during live refr
   const enabled = controls.children[0].children[0];
   const [options, remove] = controls.children[1].children;
   options.focus(); env.context.scrollTo(0, 300);
-  env.context.__broderChanged({ kind: 'extensions' }); await tick();
+  env.context.__origamiChanged({ kind: 'extensions' }); await tick();
   assert.equal(env.document.activeElement, options);
   assert.equal(env.context.scrollY, 300);
   assert.equal(env.get('installed').children[0], card);
@@ -674,7 +674,7 @@ test('extension controls send stable IDs and keep focused cards during live refr
 test('extensions ignore superseded snapshots and expose native preparation errors', async () => {
   const calls = [];
   const env = await environment('extensions', message => new Promise(resolve => calls.push({ message, resolve })));
-  env.context.__broderChanged({ kind: 'extensions' });
+  env.context.__origamiChanged({ kind: 'extensions' });
   calls[1].resolve({ id: calls[1].message.id, result: { ...extensionsFixture(), installError: 'The store package could not be downloaded.' } });
   await tick();
   calls[0].resolve({ id: calls[0].message.id, result: { ...extensionsFixture(), pending: { ...extensionFixture(), token: 'stale' } } });
@@ -686,7 +686,7 @@ test('extensions ignore superseded snapshots and expose native preparation error
 
 test('extensions without a native bridge fail clearly and reveal no management controls', async () => {
   const env = await environment('extensions');
-  assert.match(env.get('error').textContent, /inside Broder/);
+  assert.match(env.get('error').textContent, /inside Origami/);
   assert.equal(env.get('store').hidden, true);
   assert.equal(env.get('review').hidden, true);
   assert.equal(env.get('installed-section').hidden, true);
@@ -750,7 +750,7 @@ test('extension logs display literal paths and reveal only native identifiers, n
   reveal.focus(); env.context.scrollTo(0, 300);
   data.items[0].logPath = '/tmp/new-extension.log';
   data.items[0].error = 'Worker failed: <script>alert(1)</script>';
-  env.context.__broderChanged({ kind: 'extensions' }); await tick();
+  env.context.__origamiChanged({ kind: 'extensions' }); await tick();
   assert.equal(path.textContent, data.items[0].logPath);
   assert.equal(env.document.activeElement, reveal);
   assert.equal(env.context.scrollY, 300);
@@ -780,7 +780,7 @@ test('extension logs handle unavailable paths and Finder failures without stale 
   assert.deepEqual(messages.map(message => message.method), ['extensions.get']);
   data.logPath = '/tmp/manager.log';
   data.items[0].logPath = '/tmp/extension.log';
-  env.context.__broderChanged({ kind: 'extensions' }); await tick();
+  env.context.__origamiChanged({ kind: 'extensions' }); await tick();
   env.get('reveal-log').click(); await tick();
   assert.equal(env.get('error').textContent, 'The log file could not be shown in Finder.');
   assert.equal(env.get('error').getAttribute('role'), 'alert');
@@ -810,7 +810,7 @@ test('re-enabling an extension shows restart pending, disables Options and allow
   assert.equal(enabled.checked, true);
   assert.equal(state.textContent, 'Enabled after restart');
   assert.equal(restart.hidden, false);
-  assert.match(restart.textContent, /Restart Broder to enable/);
+  assert.match(restart.textContent, /Restart Origami to enable/);
   assert.equal(restart.getAttribute('role'), 'status');
   assert.equal(enabled.getAttribute('aria-describedby'), restart.id);
   assert.equal(options.disabled, true);
@@ -818,7 +818,7 @@ test('re-enabling an extension shows restart pending, disables Options and allow
   assert.equal(env.document.activeElement, enabled);
   options.click(); await tick();
   assert.equal(messages.some(message => message.method === 'extensions.options'), false);
-  env.context.__broderChanged({ kind: 'extensions' }); await tick();
+  env.context.__origamiChanged({ kind: 'extensions' }); await tick();
   assert.equal(enabled.checked, true);
   assert.equal(restart.hidden, false);
   enabled.checked = false; enabled.dispatchEvent(new Event('change')); await tick();
@@ -875,12 +875,12 @@ test('history selection follows IDs through refresh and resets its anchor after 
   const box = i => env.get('history').children[i].querySelector('input');
   box(1).click();
   visits.unshift(historyItem('5'));
-  env.context.__broderChanged({ kind: 'history' }); await tick();
+  env.context.__origamiChanged({ kind: 'history' }); await tick();
   assert.equal(box(2).checked, true);
   shiftClick(box(4));
   assert.equal(env.get('selection-status').textContent, '3 selected');
   visits = visits.filter(item => item.id !== '4');
-  env.context.__broderChanged({ kind: 'history' }); await tick();
+  env.context.__origamiChanged({ kind: 'history' }); await tick();
   shiftClick(box(0));
   assert.equal(box(1).checked, false, 'removed anchor must not select unrelated rows');
   env.get('search').value = 'new';
@@ -913,11 +913,11 @@ test('history deletion sends exact selected IDs, prevents duplicates, keeps fail
   assert.equal(remove.disabled, false);
   assert.equal(env.get('history').children[0].querySelector('input').checked, true);
   hold = true;
-  env.context.__broderChanged({ kind: 'history' }); await tick();
+  env.context.__origamiChanged({ kind: 'history' }); await tick();
   remove.click();
   const oldVisits = visits;
   visits = visits.slice(1); hold = false;
-  env.context.__broderChanged({ kind: 'history' }); // Native invalidation during deletion.
+  env.context.__origamiChanged({ kind: 'history' }); // Native invalidation during deletion.
   calls[1].resolve({ id: calls[1].message.id, result: {} }); await tick();
   heldQuery.resolve({ id: heldQuery.message.id, result: { items: oldVisits, cursor: null, private: false } }); await tick();
   assert.equal(env.get('history').children.length, 2);

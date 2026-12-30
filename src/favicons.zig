@@ -3,7 +3,7 @@ const std = @import("std");
 const o = @import("objc.zig");
 const a = @import("address.zig");
 const allocator = std.heap.c_allocator;
-extern "c" fn broder_icon_fetch(o.Id, ?*anyopaque, *const fn (?*anyopaque, o.Id) callconv(.c) void) o.Id;
+extern "c" fn origami_icon_fetch(o.Id, ?*anyopaque, *const fn (?*anyopaque, o.Id) callconv(.c) void) o.Id;
 pub const max_entries = 128; // 128 × 32 × 32 × 4 = 512 KiB of cached pixels.
 pub const max_concurrent = 4;
 pub const Result = union(enum) { pending, ready: o.Id };
@@ -30,7 +30,7 @@ pub const Cache = struct {
     active: usize = 0,
     clock: u64 = 0,
     changed: ?*const fn () void = null,
-    fetch: *const fn (o.Id, ?*anyopaque, *const fn (?*anyopaque, o.Id) callconv(.c) void) callconv(.c) o.Id = broder_icon_fetch,
+    fetch: *const fn (o.Id, ?*anyopaque, *const fn (?*anyopaque, o.Id) callconv(.c) void) callconv(.c) o.Id = origami_icon_fetch,
     pub fn deinit(self: *Cache) void {
         for (self.pages.items) |page| o.release(page.origin);
         self.pages.deinit(allocator);
@@ -208,13 +208,13 @@ test "favicon cache coalesces in-flight requests bounds concurrency and memory a
     completed(pending, image); // Owner may disappear before networking returns.
 }
 
-extern "c" fn broder_icon_decode(o.Id) o.Id;
+extern "c" fn origami_icon_decode(o.Id) o.Id;
 test "favicon decoding rejects invalid data and retains only a small raster" {
     const pool = o.pool();
     defer o.release(pool);
     const bytes = @embedFile("fixtures/favicon.png");
     const data = o.send(o.cls("NSData"), "dataWithBytes:length:", o.Id, .{ bytes.ptr, bytes.len });
-    const image = broder_icon_decode(data);
+    const image = origami_icon_decode(data);
     defer o.release(image);
     try std.testing.expect(image != null);
     const representations = o.send(image, "representations", o.Id, .{});
@@ -222,7 +222,7 @@ test "favicon decoding rejects invalid data and retains only a small raster" {
     try std.testing.expect(o.send(rep, "pixelsWide", isize, .{}) <= 32);
     try std.testing.expect(o.send(rep, "pixelsHigh", isize, .{}) <= 32);
     const invalid = o.send(o.string("not an image"), "dataUsingEncoding:", o.Id, .{@as(usize, 4)});
-    try std.testing.expect(broder_icon_decode(invalid) == null);
+    try std.testing.expect(origami_icon_decode(invalid) == null);
 }
 
 test "favicon decoding accepts a visible mark on a transparent SVG" {
@@ -234,7 +234,7 @@ test "favicon decoding accepts a visible mark on a transparent SVG" {
         \\</svg>
     ;
     const data = o.send(o.cls("NSData"), "dataWithBytes:length:", o.Id, .{ svg.ptr, svg.len });
-    const image = broder_icon_decode(data);
+    const image = origami_icon_decode(data);
     defer o.release(image);
     try std.testing.expect(image != null);
 }

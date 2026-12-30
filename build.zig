@@ -11,21 +11,21 @@ pub fn build(b: *std.Build) void {
     });
     const rui_swift_lib = addSwiftStaticLibrary(b, sdk, optimize);
 
-    const app = b.addExecutable(.{ .name = "broder", .root_module = nativeModule(b, target, optimize, sdk, rui_module, rui_swift_lib, "src/main.zig") });
+    const app = b.addExecutable(.{ .name = "origami", .root_module = nativeModule(b, target, optimize, sdk, rui_module, rui_swift_lib, "src/main.zig") });
     app.root_module.strip = strip;
     const bundle = addBundle(b, app);
     b.getInstallStep().dependOn(&bundle.install.step);
-    b.step("bundle", "Build the cached signed Broder.app artifact without installing").dependOn(&bundle.sign.step);
+    b.step("bundle", "Build the cached signed Origami.app artifact without installing").dependOn(&bundle.sign.step);
     const executable = b.addInstallArtifact(app, .{});
     b.step("exe", "Build just the executable in zig-out/bin").dependOn(&executable.step);
 
     const run = b.addSystemCommand(&.{ "open", bundle.destination });
     run.setCwd(b.path("."));
     run.step.dependOn(&bundle.install.step);
-    b.step("run", "Install and open Broder.app").dependOn(&run.step);
-    // Everything the tests need besides Broder itself is one program, test/fixture.zig.
+    b.step("run", "Install and open Origami.app").dependOn(&run.step);
+    // Everything the tests need besides Origami itself is one program, test/fixture.zig.
     const fixture = b.addExecutable(.{
-        .name = "broder-test-fixture",
+        .name = "origami-test-fixture",
         .root_module = b.createModule(.{ .root_source_file = b.path("test/fixture.zig"), .target = target, .optimize = optimize, .link_libc = true }),
     });
     const fixture_options = b.addOptions();
@@ -66,14 +66,14 @@ pub fn build(b: *std.Build) void {
     }
 
     // The installer, extension package and UI API tests in test/fixture.zig.
-    const package_helper = addObjcProgram(b, target, sdk, "broder-package-helper", &.{ "src/extension_package.m", "src/extension_patterns.m", "test/extensions/package_main.m" }, &.{ "Foundation", "Security", "WebKit" }, &.{ "-fobjc-arc", "-fblocks", "-Wno-deprecated-declarations", "-DBRODER_EXTENSION_PACKAGE_TESTING=1" });
+    const package_helper = addObjcProgram(b, target, sdk, "origami-package-helper", &.{ "src/extension_package.m", "src/extension_patterns.m", "test/extensions/package_main.m" }, &.{ "Foundation", "Security", "WebKit" }, &.{ "-fobjc-arc", "-fblocks", "-Wno-deprecated-declarations", "-DORIGAMI_EXTENSION_PACKAGE_TESTING=1" });
     const fixture_paths = b.addOptions();
     fixture_paths.addOptionPath("fixture", fixture.getEmittedBin());
     fixture_paths.addOptionPath("packager", bundle.packager.getEmittedBin());
     fixture_paths.addOptionPath("package_helper", package_helper.getEmittedBin());
     fixture_paths.addOption([]const u8, "zig", b.graph.zig_exe);
     const fixture_tests = b.addTest(.{
-        .name = "broder-fixture-tests",
+        .name = "origami-fixture-tests",
         .root_module = b.createModule(.{ .root_source_file = b.path("test/fixture.zig"), .target = target, .optimize = optimize, .link_libc = true }),
         .test_runner = test_runner,
     });
@@ -87,7 +87,7 @@ pub fn build(b: *std.Build) void {
         if (fixture_shards > 1) run_fixture_tests.addArg(b.fmt("--shard={d}/{d}", .{ shard_index, fixture_shards }));
         // The UI API test compiles programs against src/ui.zig, and the installer packs these.
         run_fixture_tests.addFileInput(b.path("src/ui.zig"));
-        for ([_][]const u8{ "resources/Info.plist", "resources/AppIcon.icns", "resources/Broder.entitlements" }) |input| run_fixture_tests.addFileInput(b.path(input));
+        for ([_][]const u8{ "resources/Info.plist", "resources/AppIcon.icns", "resources/Origami.entitlements" }) |input| run_fixture_tests.addFileInput(b.path(input));
         test_step.dependOn(&run_fixture_tests.step);
         fixture_step.dependOn(&run_fixture_tests.step);
     }
@@ -99,7 +99,7 @@ pub fn build(b: *std.Build) void {
 
     // The extension runtime in a real WebKit extension controller. With
     // `zig build test-extensions -- --tap` it also records the test's own sound.
-    const runtime = addObjcProgram(b, target, sdk, "broder-extension-runtime", &.{ "test/extensions/runtime.m", "src/extension_package.m", "src/extension_patterns.m", "src/extension_diagnostics.m" }, &.{ "AppKit", "WebKit", "Security", "ImageIO", "UniformTypeIdentifiers", "CoreAudio" }, &.{ "-fobjc-arc", "-fblocks" });
+    const runtime = addObjcProgram(b, target, sdk, "origami-extension-runtime", &.{ "test/extensions/runtime.m", "src/extension_package.m", "src/extension_patterns.m", "src/extension_diagnostics.m" }, &.{ "AppKit", "WebKit", "Security", "ImageIO", "UniformTypeIdentifiers", "CoreAudio" }, &.{ "-fobjc-arc", "-fblocks" });
     const run_runtime = b.addRunArtifact(fixture);
     run_runtime.setCwd(b.path("."));
     run_runtime.addArg("extension-runtime");
@@ -135,14 +135,14 @@ pub fn build(b: *std.Build) void {
     addUpdateTlds(b);
     addReactiveUi(b, target, optimize, sdk, strip);
     // Without requesting an emitted binary, this checks semantics without LLVM code generation.
-    const check = b.addExecutable(.{ .name = "broder-check", .root_module = app.root_module });
+    const check = b.addExecutable(.{ .name = "origami-check", .root_module = app.root_module });
     const check_step = b.step("check", "Check the application and its tests without generating a binary");
     check_step.dependOn(&check.step);
     // A filtered test run never analyses the tests it skips; this analyses all of them.
-    const check_tests = b.addTest(.{ .name = "broder-check-tests", .root_module = tests.root_module });
+    const check_tests = b.addTest(.{ .name = "origami-check-tests", .root_module = tests.root_module });
     check_step.dependOn(&check_tests.step);
-    check_step.dependOn(&b.addExecutable(.{ .name = "broder-test-fixture-check", .root_module = fixture.root_module }).step);
-    check_step.dependOn(&b.addTest(.{ .name = "broder-fixture-tests-check", .root_module = fixture_tests.root_module }).step);
+    check_step.dependOn(&b.addExecutable(.{ .name = "origami-test-fixture-check", .root_module = fixture.root_module }).step);
+    check_step.dependOn(&b.addTest(.{ .name = "origami-fixture-tests-check", .root_module = fixture_tests.root_module }).step);
 }
 
 const NativeTestRunOptions = struct {
@@ -161,10 +161,10 @@ fn addNativeTestRun(b: *std.Build, tests: *std.Build.Step.Compile, opts: NativeT
     for (opts.filters) |f| run.addArg(b.fmt("--filter={s}", .{f}));
     if (opts.shard_count > 1) run.addArg(b.fmt("--shard={d}/{d}", .{ opts.shard_index, opts.shard_count }));
     if (opts.update_tab_snapshots) {
-        run.setEnvironmentVariable("BRODER_UPDATE_TAB_SNAPSHOTS", "1");
+        run.setEnvironmentVariable("ORIGAMI_UPDATE_TAB_SNAPSHOTS", "1");
         run.has_side_effects = true;
     } else {
-        run.removeEnvironmentVariable("BRODER_UPDATE_TAB_SNAPSHOTS");
+        run.removeEnvironmentVariable("ORIGAMI_UPDATE_TAB_SNAPSHOTS");
         // Baseline-only edits must invalidate Zig's cached native test result.
         for ([_][]const u8{ "dark", "light" }) |appearance| {
             for ([_][]const u8{ "24-tabs", "2-tabs-680pt", "2-tabs-1180pt", "4-tabs-680pt", "4-tabs-1180pt", "12-tabs-680pt", "12-tabs-1180pt", "favicon-loading", "favicon-loaded", "favicon-loading-inactive", "favicon-loading-filled", "tab-drag-ghost", "trails", "trails-hover", "trails-folded" }) |name| {
@@ -174,18 +174,18 @@ fn addNativeTestRun(b: *std.Build, tests: *std.Build.Step.Compile, opts: NativeT
     }
     run.addFileInput(b.path("test/fixtures/playback.mp4"));
     if (opts.visible_tests) {
-        run.setEnvironmentVariable("BRODER_VISIBLE_TESTS", "1");
+        run.setEnvironmentVariable("ORIGAMI_VISIBLE_TESTS", "1");
         run.has_side_effects = true;
-    } else run.removeEnvironmentVariable("BRODER_VISIBLE_TESTS");
+    } else run.removeEnvironmentVariable("ORIGAMI_VISIBLE_TESTS");
     if (opts.snapshot) |path| {
-        run.setEnvironmentVariable("BRODER_SNAPSHOT", path);
+        run.setEnvironmentVariable("ORIGAMI_SNAPSHOT", path);
         run.has_side_effects = true;
-    } else run.removeEnvironmentVariable("BRODER_SNAPSHOT");
+    } else run.removeEnvironmentVariable("ORIGAMI_SNAPSHOT");
     if (opts.tab_snapshots) |path| {
-        run.setEnvironmentVariable("BRODER_TAB_SNAPSHOTS", path);
+        run.setEnvironmentVariable("ORIGAMI_TAB_SNAPSHOTS", path);
         run.has_side_effects = true;
-    } else run.removeEnvironmentVariable("BRODER_TAB_SNAPSHOTS");
-    if (b.graph.environ_map.get("BRODER_TEST_TIMINGS")) |path| {
+    } else run.removeEnvironmentVariable("ORIGAMI_TAB_SNAPSHOTS");
+    if (b.graph.environ_map.get("ORIGAMI_TEST_TIMINGS")) |path| {
         run.addArg(b.fmt("--timings={s}", .{path}));
         run.has_side_effects = true;
     }
@@ -333,7 +333,7 @@ fn addUpdateTlds(b: *std.Build) void {
     const fetch = b.addSystemCommand(&.{ "/usr/bin/curl", "--fail", "--silent", "--show-error", "--location", "https://data.iana.org/TLD/tlds-alpha-by-domain.txt" });
     fetch.has_side_effects = true;
     const generator = b.addExecutable(.{
-        .name = "broder-tlds",
+        .name = "origami-tlds",
         .root_module = b.createModule(.{ .root_source_file = b.path("build/tlds.zig"), .target = b.graph.host, .optimize = .fast }),
     });
     const generate = b.addRunArtifact(generator);
@@ -354,15 +354,15 @@ const Bundle = struct {
 
 fn addBundle(b: *std.Build, app: *std.Build.Step.Compile) Bundle {
     const env = &b.graph.environ_map;
-    const default_path = b.pathJoin(&.{ env.get("HOME") orelse @panic("HOME is required for the default app location"), "Applications", "Broder.app" });
-    const destination = b.option([]const u8, "bundle-dir", "Installed app path (default: ~/Applications/Broder.app)") orelse env.get("BRODER_BUNDLE_DIRECTORY") orelse default_path;
+    const default_path = b.pathJoin(&.{ env.get("HOME") orelse @panic("HOME is required for the default app location"), "Applications", "Origami.app" });
+    const destination = b.option([]const u8, "bundle-dir", "Installed app path (default: ~/Applications/Origami.app)") orelse env.get("ORIGAMI_BUNDLE_DIRECTORY") orelse default_path;
     const identity = b.option([]const u8, "sign-identity", "Signing identity; '-' for ad hoc (default: kbdcmd-dev if available)") orelse env.get("SIGN_IDENTITY") orelse defaultIdentity(b);
     const packager = b.addExecutable(.{
-        .name = "broder-package",
+        .name = "origami-package",
         .root_module = b.createModule(.{ .root_source_file = b.path("build/package.zig"), .target = b.graph.host, .optimize = .fast, .link_libc = true }),
     });
     const files = b.addWriteFiles();
-    _ = files.addCopyFile(app.getEmittedBin(), "Contents/MacOS/Broder");
+    _ = files.addCopyFile(app.getEmittedBin(), "Contents/MacOS/Origami");
     _ = files.addCopyFile(b.path("resources/Info.plist"), "Contents/Info.plist");
     _ = files.addCopyFile(b.path("resources/AppIcon.icns"), "Contents/Resources/AppIcon.icns");
     _ = files.addCopyFile(b.path("src/unicode/LICENSE.txt"), "Contents/Resources/Unicode-LICENSE.txt");
@@ -378,11 +378,11 @@ fn addBundle(b: *std.Build, app: *std.Build.Step.Compile) Bundle {
     sign.setEnvironmentVariable("PROVISIONING_PROFILE", env.get("PROVISIONING_PROFILE") orelse "");
     sign.addArg("sign");
     sign.addDirectoryArg(files.getDirectory());
-    sign.addFileArg(b.path("resources/Broder.entitlements"));
+    sign.addFileArg(b.path("resources/Origami.entitlements"));
     sign.addArg(identity);
-    const artifact = sign.addOutputDirectoryArg("Broder.app");
+    const artifact = sign.addOutputDirectoryArg("Origami.app");
     sign.addFileArg(.{ .cwd_relative = "/usr/bin/codesign" });
-    b.addNamedLazyPath("Broder.app", artifact);
+    b.addNamedLazyPath("Origami.app", artifact);
 
     const install = b.addRunArtifact(packager);
     install.setCwd(b.path("."));

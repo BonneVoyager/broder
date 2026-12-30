@@ -17,7 +17,7 @@ browser.runtime.onMessage.addListener(async (message) => {
     const tabs = await browser.tabs.query({});
     const windows = await browser.windows.getAll();
     let internalNavigationDenied = false;
-    try { await browser.tabs.update(tabs[0].id, {url: "broder://settings/"}); }
+    try { await browser.tabs.update(tabs[0].id, {url: "origami://settings/"}); }
     catch { internalNavigationDenied = true; }
     return {message: "worker-reply", storage: saved.fixture, tabs: tabs.map(t => ({id: t.id, url: t.url})), windows: windows.length, events: [...events], internalNavigationDenied};
   }

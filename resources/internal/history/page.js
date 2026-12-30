@@ -139,7 +139,7 @@ async function load(reset) {
     const cursors = new Set();
     while (reset && result.cursor && items.length < retainCount) {
       if (current !== generation || signal.aborted) return;
-      if (cursors.has(result.cursor)) throw new Error('Broder returned a repeated history cursor.');
+      if (cursors.has(result.cursor)) throw new Error('Origami returned a repeated history cursor.');
       cursors.add(result.cursor);
       result = await request('history.query', { query, cursor: result.cursor }, { signal });
       items.push(...result.items);

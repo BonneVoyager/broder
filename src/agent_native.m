@@ -5,19 +5,19 @@
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 
-typedef void *(*BroderAgentAsset)(void *);
-typedef void (*BroderAgentReceive)(void *);
-typedef void (*BroderAgentProcessEvent)(long, int, void *, long);
+typedef void *(*OrigamiAgentAsset)(void *);
+typedef void (*OrigamiAgentReceive)(void *);
+typedef void (*OrigamiAgentProcessEvent)(long, int, void *, long);
 
-static NSString *const realmBase = @"broder-agent://realm/";
-static NSString *const realmDocument = @"broder-agent://realm/index.html";
+static NSString *const realmBase = @"origami-agent://realm/";
+static NSString *const realmDocument = @"origami-agent://realm/index.html";
 // The realm runs bundled modules and nothing else: no network, frames or forms.
 static NSString *const realmPolicy = @"default-src 'none'; script-src 'self'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
-@interface BroderAgentRealm : NSObject <WKURLSchemeHandler, WKNavigationDelegate, WKScriptMessageHandler>
+@interface OrigamiAgentRealm : NSObject <WKURLSchemeHandler, WKNavigationDelegate, WKScriptMessageHandler>
 @property(strong) WKWebView *web;
-@property BroderAgentAsset asset;
-@property BroderAgentReceive receive;
+@property OrigamiAgentAsset asset;
+@property OrigamiAgentReceive receive;
 @property(copy) NSDictionary *config;
 @property(strong) NSMutableArray<NSDictionary *> *queue;
 @property BOOL permitsLoad;
@@ -25,7 +25,7 @@ static NSString *const realmPolicy = @"default-src 'none'; script-src 'self'; co
 @property BOOL closed;
 @end
 
-@implementation BroderAgentRealm
+@implementation OrigamiAgentRealm
 - (void)load {
     self.ready = NO;
     self.permitsLoad = YES;
@@ -33,7 +33,7 @@ static NSString *const realmPolicy = @"default-src 'none'; script-src 'self'; co
 }
 - (void)evaluate:(NSString *)body argument:(NSString *)name value:(id)value {
     [self.web callAsyncJavaScript:body arguments:@{name: value} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result, NSError *error) {
-        if (error) NSLog(@"Broder agent: %@", error.localizedDescription);
+        if (error) NSLog(@"Origami agent: %@", error.localizedDescription);
     }];
 }
 // Messages sent before the realm has booted wait here, in order.
@@ -77,7 +77,7 @@ static NSString *const realmPolicy = @"default-src 'none'; script-src 'self'; co
 - (void)webView:(WKWebView *)web stopURLSchemeTask:(id<WKURLSchemeTask>)task {}
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     WKSecurityOrigin *origin = message.frameInfo.securityOrigin;
-    if (self.closed || message.webView != self.web || !message.frameInfo.mainFrame || ![origin.protocol isEqual:@"broder-agent"] || ![origin.host isEqual:@"realm"]) return;
+    if (self.closed || message.webView != self.web || !message.frameInfo.mainFrame || ![origin.protocol isEqual:@"origami-agent"] || ![origin.host isEqual:@"realm"]) return;
     NSDictionary *body = [message.body isKindOfClass:NSDictionary.class] ? message.body : nil;
     NSString *op = [body[@"op"] isKindOfClass:NSString.class] ? body[@"op"] : nil;
     if (!op) return;
@@ -94,9 +94,9 @@ static NSString *const realmPolicy = @"default-src 'none'; script-src 'self'; co
 }
 @end
 
-void *broder_agent_realm_create(void *config, BroderAgentAsset asset, BroderAgentReceive receive, bool inspectable) {
+void *origami_agent_realm_create(void *config, OrigamiAgentAsset asset, OrigamiAgentReceive receive, bool inspectable) {
     NSCAssert(NSThread.isMainThread, @"The agent realm is main-thread confined");
-    BroderAgentRealm *realm = [BroderAgentRealm new];
+    OrigamiAgentRealm *realm = [OrigamiAgentRealm new];
     realm.asset = asset;
     realm.receive = receive;
     realm.config = (__bridge NSDictionary *)config;
@@ -104,7 +104,7 @@ void *broder_agent_realm_create(void *config, BroderAgentAsset asset, BroderAgen
     WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
     configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     configuration.userContentController = [WKUserContentController new];
-    [configuration setURLSchemeHandler:realm forURLScheme:@"broder-agent"];
+    [configuration setURLSchemeHandler:realm forURLScheme:@"origami-agent"];
     [configuration.userContentController addScriptMessageHandler:realm contentWorld:WKContentWorld.pageWorld name:@"agent"];
     realm.web = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:configuration];
     realm.web.navigationDelegate = realm;
@@ -112,11 +112,11 @@ void *broder_agent_realm_create(void *config, BroderAgentAsset asset, BroderAgen
     [realm load];
     return (__bridge_retained void *)realm;
 }
-void broder_agent_realm_send(void *value, void *message) {
-    [(__bridge BroderAgentRealm *)value send:(__bridge NSDictionary *)message];
+void origami_agent_realm_send(void *value, void *message) {
+    [(__bridge OrigamiAgentRealm *)value send:(__bridge NSDictionary *)message];
 }
-void broder_agent_realm_destroy(void *value) {
-    BroderAgentRealm *realm = (__bridge_transfer BroderAgentRealm *)value;
+void origami_agent_realm_destroy(void *value) {
+    OrigamiAgentRealm *realm = (__bridge_transfer OrigamiAgentRealm *)value;
     realm.closed = YES;
     [realm.queue removeAllObjects];
     [realm.web stopLoading];
@@ -127,9 +127,9 @@ void broder_agent_realm_destroy(void *value) {
 
 // One harness child. Output is forwarded as whole UTF-8 lines; the exit event
 // follows the last output, or a short grace period if a pipe stays open.
-@interface BroderAgentProcess : NSObject
+@interface OrigamiAgentProcess : NSObject
 @property long handle;
-@property BroderAgentProcessEvent event;
+@property OrigamiAgentProcessEvent event;
 @property(strong) NSTask *task;
 @property(strong) NSFileHandle *input;
 @property(strong) dispatch_queue_t writes;
@@ -138,9 +138,9 @@ void broder_agent_realm_destroy(void *value) {
 @property BOOL finished;
 @end
 
-static NSMutableDictionary<NSNumber *, BroderAgentProcess *> *processes;
+static NSMutableDictionary<NSNumber *, OrigamiAgentProcess *> *processes;
 
-@implementation BroderAgentProcess
+@implementation OrigamiAgentProcess
 - (void)watch:(NSFileHandle *)file kind:(int)kind {
     NSMutableData *partial = [NSMutableData new];
     self.openPipes++;
@@ -181,14 +181,14 @@ static NSMutableDictionary<NSNumber *, BroderAgentProcess *> *processes;
 @end
 
 /// Returns nil on success, or why the executable could not be started.
-void *broder_agent_process_spawn(long handle, void *executable, void *arguments, void *environment, void *directory, BroderAgentProcessEvent event) {
+void *origami_agent_process_spawn(long handle, void *executable, void *arguments, void *environment, void *directory, OrigamiAgentProcessEvent event) {
     NSCAssert(NSThread.isMainThread, @"Agent processes are main-thread confined");
     if (!processes) processes = [NSMutableDictionary new];
     if (processes[@(handle)]) return (__bridge void *)@"That process already exists.";
-    BroderAgentProcess *process = [BroderAgentProcess new];
+    OrigamiAgentProcess *process = [OrigamiAgentProcess new];
     process.handle = handle;
     process.event = event;
-    process.writes = dispatch_queue_create("org.libred.broder.agent.stdin", DISPATCH_QUEUE_SERIAL);
+    process.writes = dispatch_queue_create("org.libred.origami.agent.stdin", DISPATCH_QUEUE_SERIAL);
     NSTask *task = [NSTask new];
     task.executableURL = [NSURL fileURLWithPath:(__bridge NSString *)executable];
     task.arguments = (__bridge NSArray *)arguments;
@@ -199,7 +199,7 @@ void *broder_agent_process_spawn(long handle, void *executable, void *arguments,
     task.standardOutput = output;
     task.standardError = errors;
     // The task must not own its process record: that record owns the task.
-    __weak BroderAgentProcess *record = process;
+    __weak OrigamiAgentProcess *record = process;
     task.terminationHandler = ^(NSTask *ended) {
         dispatch_async(dispatch_get_main_queue(), ^{
             record.terminated = YES;
@@ -216,23 +216,23 @@ void *broder_agent_process_spawn(long handle, void *executable, void *arguments,
     [process watch:errors.fileHandleForReading kind:1];
     return NULL;
 }
-void broder_agent_process_write(long handle, void *text) {
-    BroderAgentProcess *process = processes[@(handle)];
+void origami_agent_process_write(long handle, void *text) {
+    OrigamiAgentProcess *process = processes[@(handle)];
     NSData *data = [(__bridge NSString *)text dataUsingEncoding:NSUTF8StringEncoding];
     if (!process || !data) return;
     NSFileHandle *input = process.input;
     // A full pipe must stall this queue, never the main thread.
     dispatch_async(process.writes, ^{ [input writeData:data error:nil]; });
 }
-void broder_agent_process_kill(long handle) {
+void origami_agent_process_kill(long handle) {
     [processes[@(handle)].task terminate];
 }
-unsigned long broder_agent_process_count(void) {
+unsigned long origami_agent_process_count(void) {
     return processes.count;
 }
 /// Ends every child without reporting further events.
-void broder_agent_processes_stop(void) {
-    for (BroderAgentProcess *process in processes.allValues) {
+void origami_agent_processes_stop(void) {
+    for (OrigamiAgentProcess *process in processes.allValues) {
         process.finished = YES;
         [process.task terminate];
     }

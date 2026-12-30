@@ -3,18 +3,18 @@
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
 
-extern void *broder_tab_drag_cell(void *strip, void *tab);
-extern void *broder_tab_drag_detach(void *strip, void *tab, double x, double y);
-extern void broder_tab_drag_source_end(void *strip);
-static NSPasteboardType const tabType = @"org.libred.broder.tab";
-extern void broder_tab_strip_register(void *strip);
-extern void *broder_tab_strip_at_point(NSPoint point);
-extern void *broder_tab_overlay_create(NSRect frame, void *image, NSRect imageFrame);
-extern void broder_tab_overlay_hide(void *panel);
-extern void *broder_tab_drag_read_files(void *pasteboard);
-extern void broder_tab_strip_pointer(void *strip, NSPoint point, bool inside);
+extern void *origami_tab_drag_cell(void *strip, void *tab);
+extern void *origami_tab_drag_detach(void *strip, void *tab, double x, double y);
+extern void origami_tab_drag_source_end(void *strip);
+static NSPasteboardType const tabType = @"org.libred.origami.tab";
+extern void origami_tab_strip_register(void *strip);
+extern void *origami_tab_strip_at_point(NSPoint point);
+extern void *origami_tab_overlay_create(NSRect frame, void *image, NSRect imageFrame);
+extern void origami_tab_overlay_hide(void *panel);
+extern void *origami_tab_drag_read_files(void *pasteboard);
+extern void origami_tab_strip_pointer(void *strip, NSPoint point, bool inside);
 
-@interface BroderTabStrip : NSView
+@interface OrigamiTabStrip : NSView
 @property(strong) CALayer *insertion;
 @property BOOL vertical;
 // Where the pointer is over the strip; trails show their fold controls by it.
@@ -23,8 +23,8 @@ extern void broder_tab_strip_pointer(void *strip, NSPoint point, bool inside);
 - (NSDragOperation)operation:(id<NSDraggingInfo>)sender;
 @end
 
-@interface BroderTabButton : NSButton <NSDraggingSource>
-@property(weak) BroderTabStrip *strip;
+@interface OrigamiTabButton : NSButton <NSDraggingSource>
+@property(weak) OrigamiTabStrip *strip;
 @property(copy) NSString *tabIdentifier;
 @property(weak) NSView *draggedCell;
 // The tab's glass. Only a selected tab shows it, so it is often out of the view
@@ -55,8 +55,8 @@ extern void broder_tab_strip_pointer(void *strip, NSPoint point, bool inside);
 // only the foreground controls, then give the drag image its own translucent
 // capsule, also for a tab that is not selected and so shows no glass. Keep text
 // and favicon at full opacity as the ghost crosses windows.
-void *broder_tab_drag_image(void *value) {
-    BroderTabButton *button = (__bridge BroderTabButton *)value;
+void *origami_tab_drag_image(void *value) {
+    OrigamiTabButton *button = (__bridge OrigamiTabButton *)value;
     NSView *cell = button.superview;
     NSView *glass = button.glass;
     NSView *foreground = glass ? button : cell;
@@ -106,26 +106,26 @@ static NSImage *tabContentsPreview(NSImage *contents) {
     }];
 }
 
-static BroderTabStrip *tabStripAtPoint(NSPoint point) {
-    return (__bridge BroderTabStrip *)broder_tab_strip_at_point(point);
+static OrigamiTabStrip *tabStripAtPoint(NSPoint point) {
+    return (__bridge OrigamiTabStrip *)origami_tab_strip_at_point(point);
 }
 static NSPanel *tabDragOverlay(NSRect frame, NSImage *image, NSRect imageFrame) {
-    return (__bridge_transfer NSPanel *)broder_tab_overlay_create(frame, (__bridge void *)image, imageFrame);
+    return (__bridge_transfer NSPanel *)origami_tab_overlay_create(frame, (__bridge void *)image, imageFrame);
 }
 static void closeTabDragOverlay(NSPanel *overlay) {
-    broder_tab_overlay_hide((__bridge void *)overlay);
+    origami_tab_overlay_hide((__bridge void *)overlay);
 }
 
-@implementation BroderTabButton
+@implementation OrigamiTabButton
 - (BOOL)isFlipped { return YES; }
 - (void)prepareContentsPreview {
     if (!self.contentsPreview) self.contentsPreview = tabContentsPreview(nil);
     NSView *content = self.previewContent;
     if (!content || NSIsEmptyRect(content.bounds)) return;
     NSUInteger generation = ++self.previewGeneration;
-    __weak BroderTabButton *weak = self;
+    __weak OrigamiTabButton *weak = self;
     void (^finish)(NSImage *) = ^(NSImage *snapshot) {
-        BroderTabButton *source = weak;
+        OrigamiTabButton *source = weak;
         if (!source || source.previewGeneration != generation || source.previewContent != content || !snapshot) return;
         source.contentsPreview = tabContentsPreview(snapshot);
         source.previewReady = YES;
@@ -157,7 +157,7 @@ static void closeTabDragOverlay(NSPanel *overlay) {
     // outside the strip. Destination exit is not the end of a source drag.
     self.draggedCell.hidden = YES;
     self.dragCancelledByEscape = NO;
-    __weak BroderTabButton *weak = self;
+    __weak OrigamiTabButton *weak = self;
     self.escapeMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
         if (event.keyCode == 53) weak.dragCancelledByEscape = YES;
         return event;
@@ -192,15 +192,15 @@ static void closeTabDragOverlay(NSPanel *overlay) {
     BOOL cancelled = self.dragCancelledByEscape || (event.type == NSEventTypeKeyDown && event.keyCode == 53)
         || (self.dragOverlay && CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, 53));
     if (session && operation == NSDragOperationNone && !cancelled && !tabStripAtPoint(point)) {
-        BroderTabStrip *destination = (__bridge BroderTabStrip *)broder_tab_drag_detach(
+        OrigamiTabStrip *destination = (__bridge OrigamiTabStrip *)origami_tab_drag_detach(
             (__bridge void *)self.strip, (__bridge void *)self.tabIdentifier, point.x, point.y);
         if (destination) {
             self.strip = destination;
-            self.draggedCell = (__bridge NSView *)broder_tab_drag_cell((__bridge void *)destination, (__bridge void *)self.tabIdentifier);
+            self.draggedCell = (__bridge NSView *)origami_tab_drag_cell((__bridge void *)destination, (__bridge void *)self.tabIdentifier);
             self.draggedCell.hidden = YES;
         }
     }
-    broder_tab_drag_source_end((__bridge void *)self.strip);
+    origami_tab_drag_source_end((__bridge void *)self.strip);
     NSView *cell = self.draggedCell;
     NSImage *image = self.dragImage;
     NSPanel *liveOverlay = self.dragOverlay;
@@ -244,7 +244,7 @@ static void closeTabDragOverlay(NSPanel *overlay) {
 @end
 
 static NSArray<NSURL *> *readFiles(NSPasteboard *pasteboard) {
-    return (__bridge NSArray *)broder_tab_drag_read_files((__bridge void *)pasteboard);
+    return (__bridge NSArray *)origami_tab_drag_read_files((__bridge void *)pasteboard);
 }
 
 static NSImage *fileTabImage(NSURL *url) {
@@ -263,7 +263,7 @@ static NSImage *fileTabImage(NSURL *url) {
     }];
 }
 
-@implementation BroderTabStrip
+@implementation OrigamiTabStrip
 - (BOOL)isFlipped { return YES; }
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -274,7 +274,7 @@ static NSImage *fileTabImage(NSURL *url) {
         self.insertion.zPosition = 1000;
         self.insertion.hidden = YES;
         [self.layer addSublayer:self.insertion];
-        broder_tab_strip_register((__bridge void *)self);
+        origami_tab_strip_register((__bridge void *)self);
     }
     return self;
 }
@@ -289,11 +289,11 @@ static NSImage *fileTabImage(NSURL *url) {
     // test window has no pointer, so the real desktop's cannot reach it.
     if (self.window.visible) {
         NSPoint point = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
-        broder_tab_strip_pointer((__bridge void *)self, point, NSPointInRect(point, self.visibleRect));
+        origami_tab_strip_pointer((__bridge void *)self, point, NSPointInRect(point, self.visibleRect));
     }
 }
 - (void)pointer:(NSEvent *)event inside:(bool)inside {
-    broder_tab_strip_pointer((__bridge void *)self, [self convertPoint:event.locationInWindow fromView:nil], inside);
+    origami_tab_strip_pointer((__bridge void *)self, [self convertPoint:event.locationInWindow fromView:nil], inside);
 }
 - (void)mouseEntered:(NSEvent *)event { [self pointer:event inside:true]; }
 - (void)mouseMoved:(NSEvent *)event { [self pointer:event inside:true]; }
@@ -316,12 +316,12 @@ static NSImage *fileTabImage(NSURL *url) {
 
 // The edge between the vertical tab sidebar and the page. Dragging it resizes
 // the sidebar; a double click restores the default width.
-void broder_sidebar_resize(void *window, double x, bool finished);
+void origami_sidebar_resize(void *window, double x, bool finished);
 
-@interface BroderSidebarResizer : NSView
+@interface OrigamiSidebarResizer : NSView
 @end
 
-@implementation BroderSidebarResizer
+@implementation OrigamiSidebarResizer
 - (BOOL)isFlipped { return YES; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
@@ -329,7 +329,7 @@ void broder_sidebar_resize(void *window, double x, bool finished);
 - (void)mouseDown:(NSEvent *)event {
     NSWindow *window = self.window;
     if (event.clickCount == 2) {
-        broder_sidebar_resize((__bridge void *)window, NAN, true);
+        origami_sidebar_resize((__bridge void *)window, NAN, true);
         return;
     }
     // Keep the grabbed point under the pointer: the sidebar's edge is three points in.
@@ -340,14 +340,14 @@ void broder_sidebar_resize(void *window, double x, bool finished);
         if (!next) return;
         edge = [self.superview convertPoint:next.locationInWindow fromView:nil].x - grab;
         BOOL finished = next.type == NSEventTypeLeftMouseUp;
-        broder_sidebar_resize((__bridge void *)window, edge, finished);
+        origami_sidebar_resize((__bridge void *)window, edge, finished);
         if (finished) return;
     }
 }
 @end
 
-void *broder_sidebar_resizer(void *root) {
-    BroderSidebarResizer *resizer = [[BroderSidebarResizer alloc] initWithFrame:NSZeroRect];
+void *origami_sidebar_resizer(void *root) {
+    OrigamiSidebarResizer *resizer = [[OrigamiSidebarResizer alloc] initWithFrame:NSZeroRect];
     resizer.hidden = YES;
     resizer.accessibilityLabel = @"Resize Tab Sidebar";
     [(__bridge NSView *)root addSubview:resizer];

@@ -4,7 +4,7 @@ const o = @import("objc.zig");
 const n = @import("ui_native.zig");
 const Id = o.Id;
 const send = o.send;
-const tab_type = "org.libred.broder.tab";
+const tab_type = "org.libred.origami.tab";
 const copy: usize = 1;
 const move: usize = 16;
 var registered = false;
@@ -13,19 +13,19 @@ extern "c" var NSPasteboardURLReadingFileURLsOnlyKey: Id;
 extern "c" var NSURLIsRegularFileKey: Id;
 extern "c" fn CGWindowLevelForKey(i32) i32;
 extern "c" fn NSPointInRect(o.Point, o.Rect) bool;
-extern "c" fn broder_tab_drag_begin(Id, Id) void;
-extern "c" fn broder_tab_drag_hover(Id, Id, f64) void;
-extern "c" fn broder_tab_drag_exit(Id) void;
-extern "c" fn broder_tab_drag_drop(Id, Id, Id) bool;
-extern "c" fn broder_tab_drag_accept(Id, Id, Id) bool;
-extern "c" fn broder_tab_drag_cell(Id, Id) Id;
-extern "c" fn broder_tab_drag_source_moved(Id, Id, f64, f64) void;
-extern "c" fn broder_tab_drag_image(Id) Id;
+extern "c" fn origami_tab_drag_begin(Id, Id) void;
+extern "c" fn origami_tab_drag_hover(Id, Id, f64) void;
+extern "c" fn origami_tab_drag_exit(Id) void;
+extern "c" fn origami_tab_drag_drop(Id, Id, Id) bool;
+extern "c" fn origami_tab_drag_accept(Id, Id, Id) bool;
+extern "c" fn origami_tab_drag_cell(Id, Id) Id;
+extern "c" fn origami_tab_drag_source_moved(Id, Id, f64, f64) void;
+extern "c" fn origami_tab_drag_image(Id) Id;
 
 pub fn register() void {
     if (registered) return;
     registered = true;
-    const strip = o.cls("BroderTabStrip");
+    const strip = o.cls("OrigamiTabStrip");
     inline for (.{
         .{ "mouseDown:", &backgroundMouseDown, "v@:@" },
         .{ "sourceTab:", &sourceTab, "@@:@" },
@@ -39,7 +39,7 @@ pub fn register() void {
         .{ "prepareForDragOperation:", &prepare, "B@:@" },
         .{ "performDragOperation:", &drop, "B@:@" },
     }) |entry| o.method(strip, entry[0], entry[1], entry[2]);
-    const button = o.cls("BroderTabButton");
+    const button = o.cls("OrigamiTabButton");
     o.method(button, "mouseDown:", &mouseDown, "v@:@");
     o.method(button, "draggingSession:sourceOperationMaskForDraggingContext:", &sourceMask, "Q@:@q");
     o.method(button, "ignoreModifierKeysForDraggingSession:", &ignoreModifiers, "B@:@");
@@ -51,12 +51,12 @@ pub fn contains(point: o.Point, rect: o.Rect) bool {
     return NSPointInRect(point, rect);
 }
 
-export fn broder_tab_strip_register(strip: Id) void {
+export fn origami_tab_strip_register(strip: Id) void {
     if (strips == null) strips = o.retain(send(o.cls("NSHashTable"), "weakObjectsHashTable", Id, .{}));
     send(strips, "addObject:", void, .{strip});
 }
 
-export fn broder_tab_strip_at_point(point: o.Point) Id {
+export fn origami_tab_strip_at_point(point: o.Point) Id {
     const live = send(strips, "allObjects", Id, .{});
     for (0..send(live, "count", usize, .{})) |i| {
         const strip = send(live, "objectAtIndex:", Id, .{i});
@@ -69,7 +69,7 @@ export fn broder_tab_strip_at_point(point: o.Point) Id {
 }
 
 // Returns an owned panel; callers either release it or transfer it to ARC.
-pub export fn broder_tab_overlay_create(frame: o.Rect, image: Id, image_frame: o.Rect) Id {
+pub export fn origami_tab_overlay_create(frame: o.Rect, image: Id, image_frame: o.Rect) Id {
     const panel = send(send(o.cls("NSPanel"), "alloc", Id, .{}), "initWithContentRect:styleMask:backing:defer:", Id, .{ frame, @as(usize, 1 << 7), @as(usize, 2), false });
     send(panel, "setOpaque:", void, .{false});
     send(panel, "setBackgroundColor:", void, .{n.color("clearColor")});
@@ -87,13 +87,13 @@ pub export fn broder_tab_overlay_create(frame: o.Rect, image: Id, image_frame: o
     return panel;
 }
 
-pub export fn broder_tab_overlay_hide(panel: Id) void {
+pub export fn origami_tab_overlay_hide(panel: Id) void {
     send(send(panel, "parentWindow", Id, .{}), "removeChildWindow:", void, .{panel});
     send(panel, "orderOut:", void, .{@as(Id, null)});
 }
 
 // Read file URLs, never text paths, preserving Unicode, spaces, # and %.
-export fn broder_tab_drag_read_files(pasteboard: Id) Id {
+export fn origami_tab_drag_read_files(pasteboard: Id) Id {
     const classes = [_]Id{o.cls("NSURL")};
     const options = send(o.cls("NSDictionary"), "dictionaryWithObject:forKey:", Id, .{ send(o.cls("NSNumber"), "numberWithBool:", Id, .{true}), NSPasteboardURLReadingFileURLsOnlyKey });
     const urls = send(pasteboard, "readObjectsForClasses:options:", Id, .{ send(o.cls("NSArray"), "arrayWithObjects:count:", Id, .{ &classes, @as(usize, classes.len) }), options });
@@ -111,9 +111,9 @@ export fn broder_tab_drag_read_files(pasteboard: Id) Id {
 
 fn sourceTab(strip: Id, _: o.Sel, sender: Id) callconv(.c) Id {
     const source = send(sender, "draggingSource", Id, .{});
-    if (!send(source, "isKindOfClass:", bool, .{o.cls("BroderTabButton")})) return null;
+    if (!send(source, "isKindOfClass:", bool, .{o.cls("OrigamiTabButton")})) return null;
     const identifier = send(send(sender, "draggingPasteboard", Id, .{}), "stringForType:", Id, .{o.string(tab_type)});
-    if (send(send(source, "tabIdentifier", Id, .{}), "isEqualToString:", bool, .{identifier}) and broder_tab_drag_accept(strip, send(source, "strip", Id, .{}), identifier)) return identifier;
+    if (send(send(source, "tabIdentifier", Id, .{}), "isEqualToString:", bool, .{identifier}) and origami_tab_drag_accept(strip, send(source, "strip", Id, .{}), identifier)) return identifier;
     return null;
 }
 
@@ -124,7 +124,7 @@ fn operation(strip: Id, selector: o.Sel, sender: Id) callconv(.c) usize {
     if (send(send(pasteboard, "types", Id, .{}), "containsObject:", bool, .{o.string(tab_type)}))
         return if (sourceTab(strip, selector, sender) != null and mask & move != 0) move else 0;
     if (mask & copy == 0) return 0;
-    const count = send(broder_tab_drag_read_files(pasteboard), "count", usize, .{});
+    const count = send(origami_tab_drag_read_files(pasteboard), "count", usize, .{});
     if (count > 0) send(sender, "setNumberOfValidItemsForDrop:", void, .{@as(isize, @intCast(count))});
     return if (count > 0) copy else 0;
 }
@@ -136,7 +136,7 @@ fn hover(strip: Id, selector: o.Sel, sender: Id) void {
         if (event != null) _ = send(strip, "autoscroll:", bool, .{event});
     }
     const point = send(strip, "convertPoint:fromView:", o.Point, .{ send(sender, "draggingLocation", o.Point, .{}), @as(Id, null) });
-    broder_tab_drag_hover(strip, sourceTab(strip, selector, sender), if (vertical) point.y else point.x);
+    origami_tab_drag_hover(strip, sourceTab(strip, selector, sender), if (vertical) point.y else point.x);
 }
 
 fn updated(strip: Id, selector: o.Sel, sender: Id) callconv(.c) usize {
@@ -155,12 +155,12 @@ fn periodic(_: Id, _: o.Sel) callconv(.c) bool {
 }
 fn clear(strip: Id, _: o.Sel) callconv(.c) void {
     send(send(strip, "insertion", Id, .{}), "setHidden:", void, .{true});
-    broder_tab_drag_exit(strip);
+    origami_tab_drag_exit(strip);
 }
 fn exited(strip: Id, selector: o.Sel, sender: Id) callconv(.c) void {
     clear(strip, selector);
     const source = send(sender, "draggingSource", Id, .{});
-    if (send(source, "isKindOfClass:", bool, .{o.cls("BroderTabButton")})) send(source, "setContentsDragPreview:", void, .{true});
+    if (send(source, "isKindOfClass:", bool, .{o.cls("OrigamiTabButton")})) send(source, "setContentsDragPreview:", void, .{true});
 }
 fn ended(strip: Id, selector: o.Sel, _: Id) callconv(.c) void {
     clear(strip, selector);
@@ -177,11 +177,11 @@ fn drop(strip: Id, selector: o.Sel, sender: Id) callconv(.c) bool {
         return false;
     }
     hover(strip, selector, sender);
-    const files = if (op == copy) broder_tab_drag_read_files(send(sender, "draggingPasteboard", Id, .{})) else null;
-    const result = broder_tab_drag_drop(strip, sourceTab(strip, selector, sender), files);
+    const files = if (op == copy) origami_tab_drag_read_files(send(sender, "draggingPasteboard", Id, .{})) else null;
+    const result = origami_tab_drag_drop(strip, sourceTab(strip, selector, sender), files);
     if (result and op == move) {
         const source = send(sender, "draggingSource", Id, .{});
-        const cell = broder_tab_drag_cell(strip, send(source, "tabIdentifier", Id, .{}));
+        const cell = origami_tab_drag_cell(strip, send(source, "tabIdentifier", Id, .{}));
         send(source, "setStrip:", void, .{strip});
         send(source, "setDraggedCell:", void, .{cell});
         send(cell, "setHidden:", void, .{true});
@@ -220,7 +220,7 @@ fn mouseDown(button: Id, _: o.Sel, event: Id) callconv(.c) void {
         const cell = o.retain(send(button, "superview", Id, .{}));
         defer o.release(cell);
         send(cell, "mouseExited:", void, .{next}); // Hide the hover controls in the drag image.
-        const image = broder_tab_drag_image(button);
+        const image = origami_tab_drag_image(button);
         defer o.release(image);
         const payload = o.new("NSPasteboardItem");
         defer o.release(payload);
@@ -232,7 +232,7 @@ fn mouseDown(button: Id, _: o.Sel, event: Id) callconv(.c) void {
         const cursor = send(window, "convertPointToScreen:", o.Point, .{location});
         send(button, "setDragFrame:", void, .{start});
         send(button, "setDragGrabOffset:", void, .{o.Point{ .x = cursor.x - start.origin.x, .y = cursor.y - start.origin.y }});
-        broder_tab_drag_begin(send(button, "strip", Id, .{}), send(button, "tabIdentifier", Id, .{}));
+        origami_tab_drag_begin(send(button, "strip", Id, .{}), send(button, "tabIdentifier", Id, .{}));
         send(button, "setDraggedCell:", void, .{cell});
         send(button, "setDragImage:", void, .{image});
         send(button, "setDragTabImage:", void, .{image});
@@ -281,16 +281,16 @@ fn moved(button: Id, selector: o.Sel, session: Id, supplied: o.Point) callconv(.
     if (send(button, "dragImage", Id, .{}) == null) return;
     const point = if (session != null) send(session, "draggingLocation", o.Point, .{}) else supplied;
     send(button, "setDragPointer:", void, .{point});
-    setContents(button, selector, broder_tab_strip_at_point(point) == null);
+    setContents(button, selector, origami_tab_strip_at_point(point) == null);
     const size = send(send(button, "dragImage", Id, .{}), "size", o.Size, .{});
     const grab = if (send(button, "dragShowingContents", bool, .{})) o.Point{ .x = size.width / 2, .y = size.height - 15 } else send(button, "dragGrabOffset", o.Point, .{});
     const frame = o.rect(point.x - grab.x, point.y - grab.y, size.width, size.height);
     send(button, "setDragFrame:", void, .{frame});
     send(send(button, "dragOverlay", Id, .{}), "setFrameOrigin:", void, .{frame.origin});
-    broder_tab_drag_source_moved(send(button, "strip", Id, .{}), send(button, "tabIdentifier", Id, .{}), point.x, point.y);
+    origami_tab_drag_source_moved(send(button, "strip", Id, .{}), send(button, "tabIdentifier", Id, .{}), point.x, point.y);
 }
 
-export fn broder_tab_drag_bind(button: Id, strip: Id, identifier: Id, content: Id, title: Id) void {
+export fn origami_tab_drag_bind(button: Id, strip: Id, identifier: Id, content: Id, title: Id) void {
     send(button, "setStrip:", void, .{strip});
     send(button, "setTabIdentifier:", void, .{identifier});
     if (send(button, "previewContent", Id, .{}) != content or !send(send(button, "previewTitle", Id, .{}), "isEqualToString:", bool, .{title})) {
@@ -302,7 +302,7 @@ export fn broder_tab_drag_bind(button: Id, strip: Id, identifier: Id, content: I
     }
 }
 
-export fn broder_tab_drag_indicator(strip: Id, x: f64, visible: bool) void {
+export fn origami_tab_drag_indicator(strip: Id, x: f64, visible: bool) void {
     send(o.cls("CATransaction"), "begin", void, .{});
     defer send(o.cls("CATransaction"), "commit", void, .{});
     send(o.cls("CATransaction"), "setDisableActions:", void, .{true});

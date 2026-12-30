@@ -1,4 +1,4 @@
-//! Broder's test fixture: everything the tests need besides Broder itself, in
+//! Origami's test fixture: everything the tests need besides Origami itself, in
 //! one program. `zig build test` hands this program to the native tests and
 //! runs the tests at the end of this file: the installer, the extension
 //! packages and the UI API.
@@ -10,7 +10,7 @@
 //!                      serves until it is stopped. `--tls` serves HTTPS with
 //!                      a throwaway certificate.
 //!   app-server         Stand-in for `codex app-server` over stdin and stdout.
-//!                      The native tests point BRODER_CODEX_PATH here.
+//!                      The native tests point ORIGAMI_CODEX_PATH here.
 //!   extension-runtime <program> [--tap]
 //!                      Runs the extension runtime test program against a
 //!                      disposable copy of the test extension.
@@ -18,7 +18,7 @@
 //!                      hidden web view and prints each result.
 //!
 //! A copy named `codesign` stands in for /usr/bin/codesign, and a copy named
-//! `Broder` is the app the installer tests install.
+//! `Origami` is the app the installer tests install.
 const std = @import("std");
 const builtin = @import("builtin");
 const paths = @import("fixture_paths");
@@ -42,12 +42,12 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const name = std.fs.path.basename(args[0]);
     if (eql(u8, name, "codesign")) return codesign(init.environ_map, args[1..]);
-    if (eql(u8, name, "Broder")) return fakeApp();
+    if (eql(u8, name, "Origami")) return fakeApp();
     const mode: []const u8 = if (args.len > 1) args[1] else "";
     const rest = args[@min(args.len, 2)..];
     if (eql(u8, mode, "serve")) {
         if (rest.len > 1 or (rest.len == 1 and !eql(u8, rest[0], "--tls"))) usage();
-        if (init.environ_map.get("BRODER_WATCH_STDIN") != null) {
+        if (init.environ_map.get("ORIGAMI_WATCH_STDIN") != null) {
             const watcher = try std.Thread.spawn(.{}, watchStdinExit, .{});
             watcher.detach();
         }
@@ -69,7 +69,7 @@ fn watchStdinExit() void {
 }
 
 fn usage() noreturn {
-    std.debug.print("usage: broder-test-fixture serve [--tls] | app-server | extension-runtime <program> [--tap] | js <suite>...\n", .{});
+    std.debug.print("usage: origami-test-fixture serve [--tls] | app-server | extension-runtime <program> [--tap] | js <suite>...\n", .{});
     std.process.exit(2);
 }
 
@@ -199,7 +199,7 @@ fn website(connection: *Connection, request: *const Request, arena: Allocator) !
     }
 
     if (startsWith(u8, target, "/basic-auth")) {
-        if (!eql(u8, request.header("authorization") orelse "", "Basic dGVzdDpwYXNzd29yZA==")) return connection.reply(401, "", "", &.{.{ "WWW-Authenticate", "Basic realm=\"Broder Tests\"" }});
+        if (!eql(u8, request.header("authorization") orelse "", "Basic dGVzdDpwYXNzd29yZA==")) return connection.reply(401, "", "", &.{.{ "WWW-Authenticate", "Basic realm=\"Origami Tests\"" }});
         return page(connection, "<!doctype html><title>Authenticated</title><h1>Authenticated</h1>");
     }
     if (eql(u8, target, "/dialogs")) return page(connection,
@@ -209,7 +209,7 @@ fn website(connection: *Connection, request: *const Request, arena: Allocator) !
         \\[contenteditable]{background:white;border:1px solid #aaa;min-height:50px;width:360px}</style>
         \\<h1>Dialog Checks</h1><button onclick="alert('This is a website alert.')">Show Alert</button>
         \\<button onclick="document.getElementById('result').textContent=confirm('Continue with this action?')">Show Confirmation</button>
-        \\<button onclick="document.getElementById('result').textContent=JSON.stringify(prompt('What is your name?', 'Broder'))">Show Prompt</button>
+        \\<button onclick="document.getElementById('result').textContent=JSON.stringify(prompt('What is your name?', 'Origami'))">Show Prompt</button>
         \\<a href="/basic-auth">Basic Authentication (test / password)</a>
         \\<input value="Native editing menu"><textarea>Textarea editing</textarea>
         \\<div contenteditable>Editable <a href="/two">link text</a></div><p id="result"></p>
@@ -275,8 +275,8 @@ fn website(connection: *Connection, request: *const Request, arena: Allocator) !
     );
 
     if (eql(u8, target, "/download-image.png")) return connection.reply(200, "image/png", try cwd.readFileAlloc(io, "src/fixtures/favicon.png", arena, .limited(1 << 20)), &.{});
-    if (eql(u8, target, "/attachment")) return connection.reply(200, "text/plain", "Broder attachment test\n", &.{.{ "Content-Disposition", "attachment; filename=\"attachment.txt\"" }});
-    if (eql(u8, target, "/inline-download")) return connection.reply(200, "text/plain", "Broder attachment test\n", &.{});
+    if (eql(u8, target, "/attachment")) return connection.reply(200, "text/plain", "Origami attachment test\n", &.{.{ "Content-Disposition", "attachment; filename=\"attachment.txt\"" }});
+    if (eql(u8, target, "/inline-download")) return connection.reply(200, "text/plain", "Origami attachment test\n", &.{});
     if (eql(u8, target, "/download-page")) return page(connection,
         \\<!doctype html><title>Download checks</title>
         \\<a id="attachment" href="/attachment">Download attachment</a>
@@ -287,7 +287,7 @@ fn website(connection: *Connection, request: *const Request, arena: Allocator) !
         \\  document.body.append(a); a.click(); a.remove();
         \\}
         \\function saveBlob() {
-        \\  const url = URL.createObjectURL(new Blob(['Broder blob test\n'], {type:'text/plain'}));
+        \\  const url = URL.createObjectURL(new Blob(['Origami blob test\n'], {type:'text/plain'}));
         \\  save(url, 'blob.txt');
         \\  setTimeout(() => URL.revokeObjectURL(url), 30000);
         \\}
@@ -309,7 +309,7 @@ fn website(connection: *Connection, request: *const Request, arena: Allocator) !
         held_pdf_released.set(io);
         return connection.reply(204, "", "", &.{});
     }
-    if (eql(u8, target, "/download")) return connection.reply(200, "application/octet-stream", "Broder download test\n", &.{.{ "Content-Disposition", "attachment; filename=\"report.txt\"" }});
+    if (eql(u8, target, "/download")) return connection.reply(200, "application/octet-stream", "Origami download test\n", &.{.{ "Content-Disposition", "attachment; filename=\"report.txt\"" }});
     if (eql(u8, target, "/slow")) {
         try connection.head(200, &.{ .{ "Content-Type", "application/octet-stream" }, .{ "Content-Disposition", "attachment; filename=\"slow.bin\"" }, .{ "Content-Length", "8388608" } });
         const filler: [8192]u8 = @splat('x');
@@ -335,7 +335,7 @@ fn website(connection: *Connection, request: *const Request, arena: Allocator) !
         if (eql(u8, target, "/isolated-late")) sleep(1000);
         return connection.send(body);
     }
-    if (eql(u8, target, "/broder-test-ad.js")) return connection.reply(200, "application/javascript", "window.adLoaded = true;", &.{});
+    if (eql(u8, target, "/origami-test-ad.js")) return connection.reply(200, "application/javascript", "window.adLoaded = true;", &.{});
 
     const title = if (eql(u8, target, "/two")) "Two" else "One";
     return page(connection, try std.fmt.allocPrint(arena,
@@ -343,7 +343,7 @@ fn website(connection: *Connection, request: *const Request, arena: Allocator) !
         \\  <h1>{0s}</h1><a href="/two">Second page</a>
         \\  <a href="/download">Download report</a>
         \\  <a href="/two" target="_blank">Open tab</a>
-        \\  <div class="broder-test-ad">Advertisement</div>
+        \\  <div class="origami-test-ad">Advertisement</div>
         \\</body></html>
     , .{title}));
 }
@@ -413,7 +413,7 @@ fn pngChunk(out: *Io.Writer, name: *const [4]u8, data: []const u8) !void {
 }
 
 fn samplePdf(arena: Allocator) ![]const u8 {
-    const content = "BT /F1 18 Tf 72 720 Td (Broder PDF test) Tj ET";
+    const content = "BT /F1 18 Tf 72 720 Td (Origami PDF test) Tj ET";
     const objects = [_][]const u8{
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -1006,7 +1006,7 @@ var codex_workspaces: ?[]const u8 = null;
 fn codexWorkspaceStore(arena: Allocator, workspace: []const u8) !?[]const u8 {
     if (!plainName(workspace)) return null;
     if (codex_workspaces) |root| return try std.fmt.allocPrint(arena, "{s}/{s}/fake-codex-threads", .{ root, workspace });
-    return try std.fmt.allocPrint(arena, "{s}/broder-fixture/{s}/fake-codex-threads", .{ temporaryRoot(), workspace });
+    return try std.fmt.allocPrint(arena, "{s}/origami-fixture/{s}/fake-codex-threads", .{ temporaryRoot(), workspace });
 }
 
 fn codexHandle(session: *CodexSession, line: []const u8) void {
@@ -1270,7 +1270,7 @@ fn extensionRuntime(environ: *std.process.Environ.Map, program: []const u8, opti
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const root = try temporaryDirectory(arena, "broder-runtime");
+    const root = try temporaryDirectory(arena, "origami-runtime");
     defer cwd.deleteTree(io, root) catch {};
     const fixture = try std.fs.path.join(arena, &.{ root, "fixture" });
     const profile = try std.fs.path.join(arena, &.{ root, "profile" });
@@ -1281,8 +1281,8 @@ fn extensionRuntime(environ: *std.process.Environ.Map, program: []const u8, opti
     server.* = try .listen(extensionPage, null);
     (try std.Thread.spawn(.{}, Server.run, .{server})).detach();
     var child_environ = try environ.clone(arena);
-    _ = child_environ.swapRemove("BRODER_TEST_TAP");
-    if (tap) try child_environ.put("BRODER_TEST_TAP", "1");
+    _ = child_environ.swapRemove("ORIGAMI_TEST_TAP");
+    if (tap) try child_environ.put("ORIGAMI_TEST_TAP", "1");
     const visit = try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}/", .{server.port});
     var child = try std.process.spawn(io, .{ .argv = &.{ program, profile, fixture, visit }, .environ_map = &child_environ });
     var finished: std.atomic.Value(bool) = .init(false);
@@ -1379,7 +1379,7 @@ var harness_heard: std.atomic.Value(u32) = .init(0);
 fn javascriptSuites(suites: []const [:0]const u8) !void {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     const arena = arena_state.allocator();
-    codex_workspaces = try temporaryDirectory(arena, "broder-agent-workspaces");
+    codex_workspaces = try temporaryDirectory(arena, "origami-agent-workspaces");
     harness_active = true;
     const server = try arena.create(Server);
     server.* = try .listen(website, null);
@@ -1520,7 +1520,7 @@ fn showInWebView(url: [:0]const u8) !void {
     const frame: NSRect = .{ .x = 0, .y = 0, .width = 1024, .height = 768 };
     const web_view = send(ObjcId, send(ObjcId, objcClass("WKWebView"), "alloc", .{}), "initWithFrame:configuration:", .{ frame, configuration });
 
-    const window_class = objc.allocateClassPair(objcClass("NSWindow"), "BroderFixtureWindow", 0);
+    const window_class = objc.allocateClassPair(objcClass("NSWindow"), "OrigamiFixtureWindow", 0);
     _ = objc.addMethod(window_class, objc.registerName("isVisible"), @ptrCast(&windowVisible), "B@:");
     _ = objc.addMethod(window_class, objc.registerName("occlusionState"), @ptrCast(&windowOcclusion), "Q@:");
     objc.registerClassPair(window_class);
@@ -1539,9 +1539,9 @@ fn showInWebView(url: [:0]const u8) !void {
 /// The fake app's build number. The installer tests make build 2 by rewriting
 /// the last character in a copy of this program, which the packager then
 /// signs again.
-export var app_version = "broder-fixture-app-version=1".*;
+export var app_version = "origami-fixture-app-version=1".*;
 
-/// Broder.app's executable, for the installer tests: it reports its build,
+/// Origami.app's executable, for the installer tests: it reports its build,
 /// then answers each byte on stdin until stdin closes.
 fn fakeApp() !void {
     const version: *const volatile [app_version.len]u8 = &app_version;
@@ -1552,9 +1552,9 @@ fn fakeApp() !void {
 }
 
 /// /usr/bin/codesign, except that it rejects every signature it is asked to
-/// verify while BRODER_TEST_CODESIGN_FAILURE=1.
+/// verify while ORIGAMI_TEST_CODESIGN_FAILURE=1.
 fn codesign(environ: *std.process.Environ.Map, args: []const [:0]const u8) !void {
-    if (eql(u8, environ.get("BRODER_TEST_CODESIGN_FAILURE") orelse "", "1") and args.len > 0 and eql(u8, args[0], "--verify")) std.process.exit(65);
+    if (eql(u8, environ.get("ORIGAMI_TEST_CODESIGN_FAILURE") orelse "", "1") and args.len > 0 and eql(u8, args[0], "--verify")) std.process.exit(65);
     const argv = try gpa.alloc([]const u8, args.len + 1);
     argv[0] = "/usr/bin/codesign";
     for (args, argv[1..]) |arg, *slot| slot.* = arg;
@@ -2186,10 +2186,10 @@ fn tlsReadExactly(fd: c.fd_t, buffer: []u8) TlsError!bool {
 }
 
 // Tests: the installer ----------------------------------------------------------
-// build/package.zig signs Broder.app, then publishes it over the installed
+// build/package.zig signs Origami.app, then publishes it over the installed
 // copy. These tests install a stand-in, a copy of this program that answers
-// to the name Broder, into a temporary Applications folder; the user's own
-// Broder is never involved.
+// to the name Origami, into a temporary Applications folder; the user's own
+// Origami is never involved.
 
 const internal_assets = [_][]const u8{
     "settings/index.html",   "settings/page.js",   "history/index.html",   "history/page.js",
@@ -2197,7 +2197,7 @@ const internal_assets = [_][]const u8{
     "shared/client.js",      "shared/style.css",
 };
 
-/// One installer test's folder: the stand-in app at `broder`, the codesign
+/// One installer test's folder: the stand-in app at `origami`, the codesign
 /// wrapper at `tools/codesign`, the signed app the packager caches at
 /// `signed.app` and the installed one in `Applications`.
 const Installation = struct {
@@ -2215,13 +2215,13 @@ const Installation = struct {
         const codesign_path = try std.fs.path.join(work.alloc(), &.{ tools, "codesign" });
         // Build paths are relative to the repository; the link needs a whole one.
         try cwd.symLink(io, try cwd.realPathFileAlloc(io, paths.fixture, work.alloc()), codesign_path, .{});
-        const bundle = try work.path("Applications/Broder.app");
+        const bundle = try work.path("Applications/Origami.app");
         return .{
             .work = work,
             .codesign = codesign_path,
             .signed = try work.path("signed.app"),
             .bundle = bundle,
-            .executable = try std.fs.path.join(work.alloc(), &.{ bundle, "Contents/MacOS/Broder" }),
+            .executable = try std.fs.path.join(work.alloc(), &.{ bundle, "Contents/MacOS/Origami" }),
         };
     }
 
@@ -2233,19 +2233,19 @@ const Installation = struct {
     /// marker set.
     fn build(it: *Installation, version: u8) !void {
         const program = try cwd.readFileAlloc(io, paths.fixture, it.work.alloc(), .limited(64 << 20));
-        const marker = "broder-fixture-app-version=";
+        const marker = "origami-fixture-app-version=";
         const at = std.mem.indexOf(u8, program, marker) orelse return fail("no version marker in {s}", .{paths.fixture});
         if (std.mem.indexOfPos(u8, program, at + 1, marker) != null) return fail("two version markers in {s}", .{paths.fixture});
         program[at + marker.len] = '0' + version;
-        try cwd.writeFile(io, .{ .sub_path = try it.work.path("broder"), .data = program, .flags = .{ .permissions = .executable_file } });
+        try cwd.writeFile(io, .{ .sub_path = try it.work.path("origami"), .data = program, .flags = .{ .permissions = .executable_file } });
     }
 
     /// The packager's environment, without anything that would change how it signs.
     fn environment(it: *Installation, failing_verification: bool) !std.process.Environ.Map {
         var map = try std.testing.environ.createMap(it.work.alloc());
         _ = map.swapRemove("PROVISIONING_PROFILE");
-        _ = map.swapRemove("BRODER_TEST_CODESIGN_FAILURE");
-        if (failing_verification) try map.put("BRODER_TEST_CODESIGN_FAILURE", "1");
+        _ = map.swapRemove("ORIGAMI_TEST_CODESIGN_FAILURE");
+        if (failing_verification) try map.put("ORIGAMI_TEST_CODESIGN_FAILURE", "1");
         return map;
     }
 
@@ -2270,7 +2270,7 @@ const Installation = struct {
         try cwd.deleteTree(io, unsigned);
         try cwd.deleteTree(io, it.signed);
         const files = [_]struct { []const u8, []const u8 }{
-            .{ try it.work.path("broder"), "Contents/MacOS/Broder" },
+            .{ try it.work.path("origami"), "Contents/MacOS/Origami" },
             .{ "resources/Info.plist", "Contents/Info.plist" },
             .{ "resources/AppIcon.icns", "Contents/Resources/AppIcon.icns" },
             .{ "src/unicode/LICENSE.txt", "Contents/Resources/Unicode-LICENSE.txt" },
@@ -2285,7 +2285,7 @@ const Installation = struct {
             } else try cwd.copyFile(try std.fs.path.join(it.work.alloc(), &.{ "resources/internal", asset }), cwd, target, io, .{ .make_path = true });
         }
         try cwd.writeFile(io, .{ .sub_path = try std.fs.path.join(it.work.alloc(), &.{ unsigned, "Contents/PkgInfo" }), .data = "APPL????" });
-        const signing = try it.packager(&.{ "sign", unsigned, "resources/Broder.entitlements", "-", it.signed, it.codesign }, options.failing_verification);
+        const signing = try it.packager(&.{ "sign", unsigned, "resources/Origami.entitlements", "-", it.signed, it.codesign }, options.failing_verification);
         if (signing.code != 0) return signing;
         const before = try bundleHashes(it.work.alloc(), it.signed);
         const publishing = try it.packager(&.{ "publish", it.signed, it.bundle, it.codesign }, options.failing_verification);
@@ -2339,7 +2339,7 @@ fn expectNoStagedBundles(it: *Installation) !void {
     defer applications.close(io);
     var entries = applications.iterate();
     while (try entries.next(io)) |entry| {
-        if (startsWith(u8, entry.name, ".broder-bundle-")) return fail("{s} was left in Applications", .{entry.name});
+        if (startsWith(u8, entry.name, ".origami-bundle-")) return fail("{s} was left in Applications", .{entry.name});
     }
 }
 
@@ -2416,9 +2416,9 @@ test "installer: the app's identity, resources and URL registration" {
     const converted = try std.process.run(arena, io, .{ .argv = &.{ "/usr/bin/plutil", "-convert", "json", "-o", "-", info_path }, .timeout = test_timeout });
     if (!converted.term.success()) return fail("plutil failed: {s}", .{converted.stderr});
     const info = try std.json.parseFromSliceLeaky(Value, arena, converted.stdout, .{});
-    try std.testing.expectEqualStrings("org.libred.broder", try requireString(try requireField(info, "CFBundleIdentifier")));
-    try std.testing.expectEqualStrings("Broder", try requireString(try requireField(info, "CFBundleName")));
-    try std.testing.expectEqualStrings("Broder", try requireString(try requireField(info, "CFBundleExecutable")));
+    try std.testing.expectEqualStrings("org.libred.origami", try requireString(try requireField(info, "CFBundleIdentifier")));
+    try std.testing.expectEqualStrings("Origami", try requireString(try requireField(info, "CFBundleName")));
+    try std.testing.expectEqualStrings("Origami", try requireString(try requireField(info, "CFBundleExecutable")));
     try std.testing.expectEqualStrings("27.0", try requireString(try requireField(info, "LSMinimumSystemVersion")));
     const url_types = try requireArray(try requireField(info, "CFBundleURLTypes"));
     if (url_types.len == 0) return fail("no CFBundleURLTypes", .{});
@@ -2641,7 +2641,7 @@ test "UI API: valid programs compile and mistakes fail with their own diagnostic
 
 // Tests: extension packages ---------------------------------------------------------
 // Extension packages: original signed CRX3 files, made here and often broken
-// on purpose, are handed to Broder's package code through `paths.package_helper`.
+// on purpose, are handed to Origami's package code through `paths.package_helper`.
 // No extension code runs and no profile is used.
 
 const KeyAlgorithm = enum { rsa, ec };
@@ -3056,7 +3056,7 @@ test "extension package: patterns normalize and match identically during review 
     defer w.deinit();
     const Case = struct { raw: []const []const u8, normalized: []const []const u8, urls: []const []const u8, matches: []const bool };
     const cases = [_]Case{
-        .{ .raw = &.{"<all_urls>"}, .normalized = &.{ "http://*/*", "https://*/*" }, .urls = &.{ "http://example.test/", "https://other.test/a", "file:///secret", "broder://settings/" }, .matches = &.{ true, true, false, false } },
+        .{ .raw = &.{"<all_urls>"}, .normalized = &.{ "http://*/*", "https://*/*" }, .urls = &.{ "http://example.test/", "https://other.test/a", "file:///secret", "origami://settings/" }, .matches = &.{ true, true, false, false } },
         .{ .raw = &.{"*://*.EXAMPLE.test/a*"}, .normalized = &.{ "http://*.example.test/a*", "https://*.example.test/a*" }, .urls = &.{ "https://example.test/abc", "http://sub.example.test/a/b", "https://example.test/other", "https://example.test.evil/a" }, .matches = &.{ true, true, false, false } },
         .{ .raw = &.{ "https://BÜCHER.de/*", "https://xn--bcher-kva.de/*" }, .normalized = &.{"https://xn--bcher-kva.de/*"}, .urls = &.{ "https://bücher.de/a", "https://xn--bcher-kva.de/a", "https://books.de/" }, .matches = &.{ true, true, false } },
         .{ .raw = &.{"http://[::1]/*"}, .normalized = &.{"http://[::1]/*"}, .urls = &.{ "http://[::1]:8000/a", "http://[::2]/a" }, .matches = &.{ true, false } },
@@ -3103,7 +3103,7 @@ test "extension package: malformed patterns are rejected at every pattern bounda
         "\"\"",                                               "\"https://example.test\"",            "\"https://user@example.test/*\"",
         "\"https://example.test:443/*\"",                     "\"https://bad*host/*\"",              "\"https://exa%6dple.test/*\"",
         "\"https://example.test?query/*\"",                   "\"https://example.test#fragment/*\"", "\"https://example.test/\\u0000*\"",
-        "\"https://example.test/\\n*\"",                      "\"file://missing-path\"",             "\"broder://settings/*\"",
+        "\"https://example.test/\\n*\"",                      "\"file://missing-path\"",             "\"origami://settings/*\"",
         "\"https://" ++ @as([1024]u8, @splat('a')) ++ "/*\"", "true",                                "null",
         "{}",
     };

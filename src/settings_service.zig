@@ -649,10 +649,10 @@ test "settings mutations reject unknown keys wrong types and malformed entire pa
         "{\"zoom.default\":2,\"permissions.camera\":\"allow\\u0000ignored\"}",                                 "{\"zoom.default\":2,\"permissions.camera\":false}",                                       "{\"zoom.default\":2,\"adblock.enabled\":1}",
         "{\"zoom.default\":2,\"adblock.enabled\":\"false\"}",                                                  "{\"zoom.default\":2,\"display.highRefreshRate\":1}",                                      "{\"zoom.default\":2,\"downloads.directory\":\"\"}",
         "{\"zoom.default\":2,\"downloads.directory\":\"~/Downloads\"}",                                        "{\"zoom.default\":2,\"downloads.directory\":\"file:///tmp\"}",                            "{\"zoom.default\":2,\"downloads.directory\":\"https://example.test\"}",
-        "{\"zoom.default\":2,\"downloads.directory\":\"/etc/hosts\"}",                                         "{\"zoom.default\":2,\"downloads.directory\":\"/tmp\\u0000ignored\"}",                     "{\"zoom.default\":2,\"downloads.directory\":\"/broder-nonexistent-directory-fixture/child\"}",
+        "{\"zoom.default\":2,\"downloads.directory\":\"/etc/hosts\"}",                                         "{\"zoom.default\":2,\"downloads.directory\":\"/tmp\\u0000ignored\"}",                     "{\"zoom.default\":2,\"downloads.directory\":\"/origami-nonexistent-directory-fixture/child\"}",
         "{\"zoom.default\":2,\"zoom.sites\":{\"https://example.test/path\":1}}",                               "{\"zoom.default\":2,\"zoom.sites\":{\"https://example.test\\u0000evil\":1}}",             "{\"zoom.default\":2,\"zoom.sites\":{\"HTTPS://example.test\":1}}",
         "{\"zoom.default\":2,\"zoom.sites\":{\"https://Example.test\":1}}",                                    "{\"zoom.default\":2,\"zoom.sites\":{\"https://example.test:443\":1}}",                    "{\"zoom.default\":2,\"zoom.sites\":{\"https://example.test:0443\":1}}",
-        "{\"zoom.default\":2,\"zoom.sites\":{\"https://example.test:65536\":1}}",                              "{\"zoom.default\":2,\"zoom.sites\":{\"https://user@example.test\":1}}",                   "{\"zoom.default\":2,\"zoom.sites\":{\"broder://settings\":1}}",
+        "{\"zoom.default\":2,\"zoom.sites\":{\"https://example.test:65536\":1}}",                              "{\"zoom.default\":2,\"zoom.sites\":{\"https://user@example.test\":1}}",                   "{\"zoom.default\":2,\"zoom.sites\":{\"origami://settings\":1}}",
         "{\"zoom.default\":2,\"zoom.sites\":{\"https://[::gg]\":1}}",                                          "{\"zoom.default\":2,\"search.agent\":\"google\"}",                                        "{\"zoom.default\":2,\"search.agent\":true}",
     };
     for (cases) |text| {
@@ -936,7 +936,7 @@ test "settings mutations revalidate directory existence before any typed patch w
     defer db.deinit();
     const manager = o.send(o.cls("NSFileManager"), "defaultManager", Id, .{});
     const unique = o.send(o.send(o.cls("NSUUID"), "UUID", Id, .{}), "UUIDString", Id, .{});
-    const path = o.send(o.string("/tmp/broder-settings-"), "stringByAppendingString:", Id, .{unique});
+    const path = o.send(o.string("/tmp/origami-settings-"), "stringByAppendingString:", Id, .{unique});
     var failure: Id = null;
     try std.testing.expect(o.send(manager, "createDirectoryAtPath:withIntermediateDirectories:attributes:error:", bool, .{ path, false, @as(Id, null), &failure }));
     defer _ = o.send(manager, "removeItemAtPath:error:", bool, .{ path, &failure });
@@ -1080,13 +1080,13 @@ test "settings list sites allowed to open app links and only remove them" {
     const db = try sql.Database.openEphemeral();
     defer db.deinit();
     try app_links.remember(db, "https://a.test", "magnet", null);
-    try app_links.remember(db, "https://a.test", "x-broder-fixture", "com.apple.TextEdit");
-    try app_links.remember(db, "https://b.test", "magnet", "org.broder.missing-fixture");
+    try app_links.remember(db, "https://a.test", "x-origami-fixture", "com.apple.TextEdit");
+    try app_links.remember(db, "https://b.test", "magnet", "org.origami.missing-fixture");
     try app_links.remember(db, "https://c.test", "magnet", null);
     const links = j.get(j.get(try snapshot(db, testStatus()), "values"), "links.sites");
     const a_site = j.get(links, "https://a.test");
     try std.testing.expect(try j.boolValue(j.get(j.get(a_site, "magnet"), "default")));
-    const chosen = j.get(a_site, "x-broder-fixture");
+    const chosen = j.get(a_site, "x-origami-fixture");
     try std.testing.expectEqualStrings("TextEdit", try j.string(j.get(chosen, "app")));
     try std.testing.expect(!try j.boolValue(j.get(chosen, "default")));
     try std.testing.expectEqualStrings("", try j.string(j.get(j.get(j.get(links, "https://b.test"), "magnet"), "app")));
@@ -1102,7 +1102,7 @@ test "settings list sites allowed to open app links and only remove them" {
     }
     try std.testing.expect((try testApply(db, db, "{\"links.sites\":{\"https://a.test\":{\"magnet\":null},\"https://b.test\":null}}")).links);
     try std.testing.expectEqual(@as(i64, 2), try db.scalar("SELECT count(*) FROM app_link_sites", &.{}));
-    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM app_link_sites WHERE origin='https://a.test' AND scheme='x-broder-fixture'", &.{}));
+    try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM app_link_sites WHERE origin='https://a.test' AND scheme='x-origami-fixture'", &.{}));
     try std.testing.expectEqual(Changes{}, try testApply(db, db, "{\"links.sites\":{}}"));
 }
 

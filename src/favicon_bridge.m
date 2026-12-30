@@ -43,12 +43,12 @@ static NSImage *decode(NSData *data) {
     [NSGraphicsContext restoreGraphicsState];
     return visibleIcon(raster.CGImage);
 }
-@interface BroderIconRequest : NSObject <NSURLSessionDataDelegate>
+@interface OrigamiIconRequest : NSObject <NSURLSessionDataDelegate>
 @property(strong) NSMutableData *data;
 @property void *context;
 @property void (*done)(void *, void *);
 @end
-@implementation BroderIconRequest
+@implementation OrigamiIconRequest
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveResponse:(NSURLResponse *)response completionHandler:(void (^)(NSURLSessionResponseDisposition))completion {
     BOOL valid = [response isKindOfClass:NSHTTPURLResponse.class] && ((NSHTTPURLResponse *)response).statusCode == 200 && response.expectedContentLength <= 256 * 1024;
     completion(valid ? NSURLSessionResponseAllow : NSURLSessionResponseCancel);
@@ -63,8 +63,8 @@ static NSImage *decode(NSData *data) {
     [session finishTasksAndInvalidate];
 }
 @end
-void *broder_icon_fetch_protocol(void *url, void *context, void (*done)(void *, void *), void *protocol) {
-    BroderIconRequest *delegate = [BroderIconRequest new];
+void *origami_icon_fetch_protocol(void *url, void *context, void (*done)(void *, void *), void *protocol) {
+    OrigamiIconRequest *delegate = [OrigamiIconRequest new];
     delegate.context = context;
     delegate.done = done;
     delegate.data = [NSMutableData data];
@@ -80,7 +80,7 @@ void *broder_icon_fetch_protocol(void *url, void *context, void (*done)(void *, 
     [[session dataTaskWithURL:(__bridge NSURL *)url] resume];
     return (__bridge_retained void *)session;
 }
-void *broder_icon_fetch(void *url, void *context, void (*done)(void *, void *)) {
-    return broder_icon_fetch_protocol(url, context, done, NULL);
+void *origami_icon_fetch(void *url, void *context, void (*done)(void *, void *)) {
+    return origami_icon_fetch_protocol(url, context, done, NULL);
 }
-void *broder_icon_decode(void *data) { return (__bridge_retained void *)decode((__bridge NSData *)data); }
+void *origami_icon_decode(void *data) { return (__bridge_retained void *)decode((__bridge NSData *)data); }

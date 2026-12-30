@@ -5,10 +5,10 @@ const o = @import("objc.zig");
 const sql = @import("database.zig");
 const Id = o.Id;
 
-extern "c" fn broder_app_links_open(Id, Id, ?*anyopaque, *const fn (?*anyopaque, Id) callconv(.c) void) void;
-extern "c" fn broder_app_links_set_default(Id, Id) void;
-pub const open = broder_app_links_open;
-pub const setDefault = broder_app_links_set_default;
+extern "c" fn origami_app_links_open(Id, Id, ?*anyopaque, *const fn (?*anyopaque, Id) callconv(.c) void) void;
+extern "c" fn origami_app_links_set_default(Id, Id) void;
+pub const open = origami_app_links_open;
+pub const setDefault = origami_app_links_set_default;
 
 fn workspace() Id {
     return o.send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{});
@@ -21,7 +21,7 @@ fn contains(list: Id, app: Id) bool {
     return false;
 }
 
-/// Apps that can open url, the system default first. Broder never hands a link
+/// Apps that can open url, the system default first. Origami never hands a link
 /// back to itself, which would loop through the OS.
 pub fn handlers(url: Id) Id {
     const result = o.send(o.cls("NSMutableArray"), "array", Id, .{});
@@ -153,7 +153,7 @@ test "app link names, schemes and the trusted list" {
     defer o.release(p);
     try std.testing.expectEqualStrings("TextEdit", o.text(name(o.send(o.cls("NSURL"), "fileURLWithPath:", Id, .{o.string("/System/Applications/TextEdit.app")}))));
     try std.testing.expectEqualStrings("Missing Fixture", o.text(name(o.send(o.cls("NSURL"), "fileURLWithPath:", Id, .{o.string("/nonexistent/Missing Fixture.app")}))));
-    try std.testing.expect(appName("magnet", "org.broder.missing-fixture") == null);
+    try std.testing.expect(appName("magnet", "org.origami.missing-fixture") == null);
     try std.testing.expectEqualStrings("TextEdit", o.text(appName("magnet", "com.apple.TextEdit")));
     for ([_][]const u8{ "magnet", "zoommtg", "ms-word", "web+app", "x.y", "a1" }) |scheme| try std.testing.expect(validScheme(scheme));
     for ([_][]const u8{ "", "Magnet", "1magnet", "mag net", "magnet:", "m\x00", "-x" }) |scheme| try std.testing.expect(!validScheme(scheme));

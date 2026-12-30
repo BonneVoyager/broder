@@ -1,16 +1,16 @@
 # WebExtensions: implementation and observed compatibility
 
-Broder installs Manifest V3 Chrome Web Store packages through WebKit's public
+Origami installs Manifest V3 Chrome Web Store packages through WebKit's public
 `WKWebExtension` APIs. This is partial compatibility, not a Chromium runtime or
 a promise that every store extension works.
 
 ## Production installation and boundaries
 
 Open a Chrome Web Store listing in a regular browser tab and choose the native
-**Add to Broder** toolbar action. Broder downloads the CRX3 package, verifies its
+**Add to Origami** toolbar action. Origami downloads the CRX3 package, verifies its
 signature, extension identity and Chrome Web Store publisher proof, then extracts
 it into isolated staging with archive/path/resource checks. Preparation reads
-metadata without activating extension code. **`broder://extensions/`** shows the
+metadata without activating extension code. **`origami://extensions/`** shows the
 requested permissions, supported website access and compatibility warnings;
 **Install** activates the reviewed package and **Cancel** discards it. Store
 webpages have no privileged internal-page bridge or installation API.
@@ -47,12 +47,12 @@ error the moment it was installed. They had separate causes.
 **"Invalid call to runtime.sendMessage(). Tab not found."** On the tested
 engine, WebKit takes no tabs at all from a window whose active tab is missing
 from its tab list; it logs `Array returned by tabsForWebExtensionContext: does
-not contain the active tab`. Broder left internal pages out of that list, and
-an installation always happens with `broder://extensions/` selected. A context
+not contain the active tab`. Origami left internal pages out of that list, and
+an installation always happens with `origami://extensions/` selected. A context
 loaded then learned of none of the window's tabs, so content scripts in every
-one of them failed `runtime.sendMessage` and `runtime.connect` until Broder
+one of them failed `runtime.sendMessage` and `runtime.connect` until Origami
 restarted. The same happened at startup when a window's selected tab was an
-internal page. Broder now reports such a tab without a page, address or title:
+internal page. Origami now reports such a tab without a page, address or title:
 extensions can count it and see it selected, and can neither read, load,
 activate nor close it. Private windows are still not reported.
 
@@ -67,25 +67,25 @@ ways:
 - **Pages** (popup, options, offscreen document, an extension's own windows)
   get it as a user script on the configuration WebKit uses for extension pages
   only. Website, internal and private views never use that configuration.
-- **The service worker** has no such hook. When an extension loads, Broder
+- **The service worker** has no such hook. When an extension loads, Origami
   turns the worker file into a two-line loader that imports the script and then
   the extension's own script, which moves beside it as
-  `<name>.broder-original.js` so that its relative paths still resolve. The
-  script is stored in the package's `_broder` folder, a name Chrome reserves, so
+  `<name>.origami-original.js` so that its relative paths still resolve. The
+  script is stored in the package's `_origami` folder, a name Chrome reserves, so
   no store package contains one. The manifest is not changed. WebKit picks up
   the rewritten worker of an already-installed extension on the next launch.
 
-The script asks Broder itself over `runtime.sendNativeMessage`, under the host
-name `org.libred.broder.extensions`. WebKit hides that function without the
-`nativeMessaging` permission, so Broder grants it to every loaded extension;
+The script asks Origami itself over `runtime.sendNativeMessage`, under the host
+name `org.libred.origami.extensions`. WebKit hides that function without the
+`nativeMessaging` permission, so Origami grants it to every loaded extension;
 an extension that requests it in its manifest still cannot be installed, and
 every other host name is answered "Specified native messaging host not found."
 Each request is checked against the permissions the user reviewed, not against
 what the script defined.
 
-| API | What Broder does | Not done |
+| API | What Origami does | Not done |
 | --- | --- | --- |
-| `runtime.OnInstalledReason` and related constants, `runtime.onUpdateAvailable`, `runtime.onRestartRequired` | Chromium's values; the two events accept listeners | The events never fire: Broder does not update extensions |
+| `runtime.OnInstalledReason` and related constants, `runtime.onUpdateAvailable`, `runtime.onRestartRequired` | Chromium's values; the two events accept listeners | The events never fire: Origami does not update extensions |
 | `identity.launchWebAuthFlow`, `identity.getRedirectURL` | Opens the page in a pop-up window over the current one, the kind a website's own sign-in pop-up gets: no tab strip, the page's address in its header. When the page heads for `https://<id>.chromiumapp.org/…`, the load is cancelled, the address goes to the extension and the window closes. Closing the window first reports "The user did not approve access." The worker is kept awake meanwhile, because WebKit stops an idle worker after 30 seconds | `interactive: false` is refused; `getAuthToken` and the `oauth2` manifest key are not implemented |
 | `offscreen.createDocument`, `closeDocument`, `hasDocument`; `runtime.getContexts` | One hidden extension page per extension, answered once it has loaded | `getContexts` reports only the offscreen document, never popups or tabs. The page is not in a window, so it reports `visibilityState` "hidden" |
 | `idle.queryState` | The system's idle time and screen lock | `onStateChanged` never fires |
@@ -140,17 +140,17 @@ its toolbar button, and only until that tab leaves the site: Chromium's
 `activeTab` rule. `getMediaStreamId` answers with a stream ID that works once,
 for ten seconds, for the same extension. Refusals use Chromium's words.
 
-Broder injects nothing into the recorded page. The stream is put together in
-the extension page that asked for it, from two things Broder sends there:
+Origami injects nothing into the recorded page. The stream is put together in
+the extension page that asked for it, from two things Origami sends there:
 
-- **Picture.** Broder takes a snapshot of the tab, sends it as a JPEG, and takes
+- **Picture.** Origami takes a snapshot of the tab, sends it as a JPEG, and takes
   the next one only after the page has drawn the last. A busy machine therefore
   gets fewer pictures and never a queue of them. The picture is never larger
   than the tab on screen, the sizes and frame rate the extension asked for are
   kept as upper limits, and the track keeps the size it started with.
 - **Sound.** macOS cannot hand over the sound of one web page. It can hand over
-  everything one process plays, and all of Broder's pages play through a single
-  WebKit process. Broder listens to that process (a Core Audio process tap) and
+  everything one process plays, and all of Origami's pages play through a single
+  WebKit process. Origami listens to that process (a Core Audio process tap) and
   **mutes every page except the recorded tab** for as long as the recording
   runs, so that what it hears is that tab alone. The tab itself goes on sounding
   for the user.
@@ -170,16 +170,16 @@ What follows from the sound being one mix:
   menu item says. A private tab can stop a recording and cannot join it. The
   exceptions are forgotten when the recording ends.
 - Recording pictures alone mutes nothing.
-- While anything is recorded, Broder does not replace WebKit's GPU process to
-  free memory. If that process is replaced anyway, Broder listens to the new one.
+- While anything is recorded, Origami does not replace WebKit's GPU process to
+  free memory. If that process is replaced anyway, Origami listens to the new one.
 
-macOS asks the user once whether Broder may record audio, when the first
+macOS asks the user once whether Origami may record audio, when the first
 recording with sound starts. Where the answer is no, a recording with sound
-does not start, or stops, and Broder says what to allow under **System
+does not start, or stops, and Origami says what to allow under **System
 Settings › Privacy & Security**; a recording of pictures alone still works.
-After a yes Broder starts listening anew, in case what it listened to before
+After a yes Origami starts listening anew, in case what it listened to before
 the answer stays silent. The review of an extension that requests `tabCapture` says
-that other tabs are muted while it records. Extensions reviewed before Broder
+that other tabs are muted while it records. Extensions reviewed before Origami
 had this API get it without a new review, as with `identity` and `offscreen`.
 
 Evidence, macOS **27.0 (26A428)**, WebKit **22625.1.29.11.27**, 2026-12-06.
@@ -188,7 +188,7 @@ the stereo sound arrive at their level, no sample is lost or doubled where
 pieces meet, a page that is held up catches up instead of drifting, a
 `MediaRecorder` in the muted extension page saves a file with the tab's sound
 and picture, and every rule above. `--tap` runs the same against the real
-Core Audio tap for two minutes, including a killed GPU process. Broder's own
+Core Audio tap for two minutes, including a killed GPU process. Origami's own
 tests cover the tab marks, the menu and the muting of regular and private tabs.
 
 **Not tested:** macOS's question and a real refusal in the installed app (the
@@ -199,11 +199,11 @@ and a call.
 
 ### Cookies and mymind
 
-Broder now grants WebKit's native `cookies` permission when it is both requested
+Origami now grants WebKit's native `cookies` permission when it is both requested
 by the manifest and present in the reviewed installation permissions. The
 runtime had omitted it from its supported-permissions list, which made
 `browser.cookies` undefined for mymind despite its reviewed request. Restarting
-Broder applies the fix to existing installations without reinstalling or clearing
+Origami applies the fix to existing installations without reinstalling or clearing
 their data. Cookie access still requires a reviewed website grant; private
 data access remains disabled. The controller uses the regular profile's
 [website data store](https://developer.apple.com/documentation/webkit/wkwebextensioncontroller/configuration-swift.class/defaultwebsitedatastore).
@@ -257,10 +257,10 @@ extension identity, install counter and saved values. An extension that requests
 `unlimitedStorage` in its own manifest still follows normal permission review.
 
 **The system WebKit quota bug remains unresolved.** Removing the toggle does not
-repair its calculation. Broder continues to link the system framework; there is
+repair its calculation. Origami continues to link the system framework; there is
 no WebKit patch, fork or bundled engine. The chosen approach is to retain WebKit's
 storage implementation and document the limitation, without introducing a
-replacement Broder storage backend or compatibility adapter. Affected extensions
+replacement Origami storage backend or compatibility adapter. Affected extensions
 can still report false quota errors; this release does not resolve that behavior.
 
 A strict engine regression, removed from the tests on 2026-12-09, checked UTF-8
@@ -284,14 +284,14 @@ installed internal-page assets matched source. Relaunching applies the removal.
 
 On the tested WebKit engine, reloading an unloaded extension into an existing
 controller emits `runtime.onInstalled` with reason `install` again. Are.na handles
-that event by clearing saved authentication. Broder therefore persists re-enabling
+that event by clearing saved authentication. Origami therefore persists re-enabling
 as a pending request and loads it on the next browser launch, avoiding this reload
 path. The checkbox remains checked with **Enabled after restart**; Options are
 disabled until active. Turning it off cancels the pending request. Disable remains
 immediate, and a new installation still activates after explicit consent.
 
 WebKit recognizes fresh-controller restoration only within a five-second window.
-Broder checks elapsed startup time immediately before loading an existing context:
+Origami checks elapsed startup time immediately before loading an existing context:
 at four seconds or later, it refuses restoration. The extension remains inactive
 with its requested enabled state, a restart-required notice and a retry error.
 Saved data stays intact because the context is not loaded. A slow startup can
@@ -302,7 +302,7 @@ safety boundary is the refusal to load outside the conservative time window.
 ### Sidebar boundary
 
 The tested macOS 27.0.1 WebKit engine has `sidePanel`/`sidebarAction` compiled out.
-Broder reports this in compatibility warnings, denies the sidebar grant and does
+Origami reports this in compatibility warnings, denies the sidebar grant and does
 not advertise a working programmatic sidebar. A guarded native pane adapter uses
 WebKit SPI when a compatible engine exposes the required APIs; that branch has
 not been tested on a sidebar-capable engine. Are.na's injected overlay, described
@@ -310,7 +310,7 @@ below, is a different mechanism and provides no evidence for sidebar API support
 
 ### Persistent diagnostics
 
-`broder://extensions/` displays the manager and per-extension log paths with
+`origami://extensions/` displays the manager and per-extension log paths with
 **Show in Finder** actions. Logs live inside the active profile at
 `Extensions/Logs/runtime.jsonl` and `Extensions/Logs/<extension-id>.jsonl`. Each
 rotates at 2 MiB, retaining one `.1` predecessor; the directory is mode `0700` and
@@ -460,7 +460,7 @@ saved counter preservation through the deferred re-enable flow, not accessibilit
 or physical mouse handling.
 
 The computer-use mouse automation sent its event to the owning browser window;
-Broder logged that as an outside click. That automation result cannot establish
+Origami logged that as an outside click. That automation result cannot establish
 whether a physical mouse click inside the popup works.
 
 ## Remaining compatibility checks

@@ -4,9 +4,9 @@ const std = @import("std");
 const ui = @import("ui.zig");
 const o = @import("objc.zig");
 const n = @import("ui_native.zig");
-extern "c" fn broder_ui_hover_swap(o.Id, o.Id, o.Id) void;
-extern "c" fn broder_ui_hover_normal(o.Id, o.Id) void;
-extern "c" fn broder_ui_hover_observe(o.Id, ?*const HoverObserver, ?*anyopaque) void;
+extern "c" fn origami_ui_hover_swap(o.Id, o.Id, o.Id) void;
+extern "c" fn origami_ui_hover_normal(o.Id, o.Id) void;
+extern "c" fn origami_ui_hover_observe(o.Id, ?*const HoverObserver, ?*anyopaque) void;
 /// Told when the pointer enters or leaves a tab, with the tab's root view.
 pub const HoverObserver = fn (?*anyopaque, o.Id, bool) callconv(.c) void;
 const motion = @import("tab_animation.zig");
@@ -18,7 +18,7 @@ extern "c" fn getenv([*:0]const u8) ?[*:0]const u8;
 pub const SelectionStyle = enum { soft, classic, contrast, filled, underline, outline };
 
 fn configuredStyle() SelectionStyle {
-    const value = getenv("BRODER_TAB_STYLE") orelse return .classic;
+    const value = getenv("ORIGAMI_TAB_STYLE") orelse return .classic;
     return std.meta.stringToEnum(SelectionStyle, std.mem.span(value)) orelse .classic;
 }
 
@@ -98,11 +98,11 @@ pub const Cell = struct {
     revealing: bool = false,
     pub fn init(scope: *ui.Scope, parent: ui.View, context: anytype, comptime select: anytype, comptime close: anytype, comptime toggle: anytype, symbol: []const u8) Cell {
         const style = configuredStyle();
-        const root = ui.native.view(n.view("BroderUIHoverHost", o.rect(0, 5, 234, 30)));
+        const root = ui.native.view(n.view("OrigamiUIHoverHost", o.rect(0, 5, 234, 30)));
         n.add(ui.native.id(parent), ui.native.id(root));
         o.release(ui.native.id(root));
         const glass = if (style == .classic) n.glassBackdrop(ui.native.id(root), n.bounds(ui.native.id(root)), 15) else null;
-        const button = ui.native.button(scope, root, "BroderTabButton", .{ .frame = o.rect(0, 0, 234, 30), .on_click = ui.onClick(context, select), .alignment = .left });
+        const button = ui.native.button(scope, root, "OrigamiTabButton", .{ .frame = o.rect(0, 0, 234, 30), .on_click = ui.onClick(context, select), .alignment = .left });
         o.send(ui.native.id(button), "setGlass:", void, .{glass});
         const close_button = scope.button(root, .{ .frame = o.rect(10, 0, control_width, 30), .on_click = ui.onClick(context, close), .accessibility_label = "Close Tab" });
         _ = ui.image(close_button.view(), .{ .symbol = "xmark", .point_size = 11, .frame = o.rect(3, 7, 14, 16) });
@@ -118,7 +118,7 @@ pub const Cell = struct {
         o.send(indicator, "setHidden:", void, .{true});
         o.send(o.send(ui.native.id(root), "layer", o.Id, .{}), "addSublayer:", void, .{indicator});
         o.release(indicator);
-        broder_ui_hover_swap(ui.native.id(root), ui.native.id(contents.glyph), ui.native.id(close_button));
+        origami_ui_hover_swap(ui.native.id(root), ui.native.id(contents.glyph), ui.native.id(close_button));
         return .{ .root = root, .glass = glass, .button = button, .close = close_button, .trail = trail, .trail_icon = trail_icon, .contents = contents, .indicator = indicator, .style = style };
     }
     pub fn setStyle(self: *Cell, style: SelectionStyle) void {
@@ -176,10 +176,10 @@ pub const Cell = struct {
         o.send(ui.native.id(self.trail_icon), "setContentTintColor:", void, .{foreground});
     }
     pub fn observeHover(self: *Cell, observer: *const HoverObserver, context: ?*anyopaque) void {
-        broder_ui_hover_observe(ui.native.id(self.root), observer, context);
+        origami_ui_hover_observe(ui.native.id(self.root), observer, context);
     }
     pub fn remove(self: *Cell) void {
-        broder_ui_hover_observe(ui.native.id(self.root), null, null);
+        origami_ui_hover_observe(ui.native.id(self.root), null, null);
         self.root.remove();
     }
     pub fn layout(self: *Cell, geometry: strip.Layout, animate: bool) void {
@@ -225,12 +225,12 @@ pub const Cell = struct {
         self.revealing = false;
         if (fresh and self.opening and !revealing and motion.enabled()) {
             self.root.setFrame(o.rect(target.origin.x, target.origin.y, @min(opening_width, width), 30));
-            motion.scalar(o.send(ui.native.id(self.contents.glyph), "layer", o.Id, .{}), "opacity", "broder.tab-appear", 0, 1, 0.12, 0);
-            motion.scalar(self.contents.title_mask, "bounds.size.width", "broder.tab-title-reveal", 0, mask_frame.size.width, 0.30, 0.12);
-            motion.scalar(o.send(ui.native.id(self.contents.title), "layer", o.Id, .{}), "opacity", "broder.tab-title-fade", 0, 1, 0.20, 0.12);
+            motion.scalar(o.send(ui.native.id(self.contents.glyph), "layer", o.Id, .{}), "opacity", "origami.tab-appear", 0, 1, 0.12, 0);
+            motion.scalar(self.contents.title_mask, "bounds.size.width", "origami.tab-title-reveal", 0, mask_frame.size.width, 0.30, 0.12);
+            motion.scalar(o.send(ui.native.id(self.contents.title), "layer", o.Id, .{}), "opacity", "origami.tab-title-fade", 0, 1, 0.20, 0.12);
         }
         if (fresh or !std.meta.eql(self.root.frame(), target)) motion.frame(ui.native.id(self.root), target, !revealing and (animate or (fresh and self.opening)));
-        if (revealing and motion.enabled()) motion.scalar(o.send(ui.native.id(self.root), "layer", o.Id, .{}), "opacity", "broder.trail-reveal", 0, 1, 0.18, 0);
+        if (revealing and motion.enabled()) motion.scalar(o.send(ui.native.id(self.root), "layer", o.Id, .{}), "opacity", "origami.trail-reveal", 0, 1, 0.18, 0);
         self.opening = false;
     }
 
@@ -244,7 +244,7 @@ pub const Cell = struct {
     pub fn layoutClose(self: *Cell) void {
         const width = self.button.view().frame().size.width;
         const compact = width < trailing_close_width;
-        broder_ui_hover_normal(ui.native.id(self.root), if (compact) ui.native.id(self.contents.glyph) else null);
+        origami_ui_hover_normal(ui.native.id(self.root), if (compact) ui.native.id(self.contents.glyph) else null);
         const folding = self.fold != .none and !compact;
         self.trail.view().setHidden(!folding);
         if (compact) {

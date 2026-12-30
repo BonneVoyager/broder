@@ -7,7 +7,7 @@ const passkeys = @import("passkeys.zig");
 extern "c" var NSURLErrorDomain: o.Id;
 extern "c" var NSURLErrorFailingURLErrorKey: o.Id;
 extern "c" var NSURLErrorFailingURLStringErrorKey: o.Id;
-extern "c" fn broder_geolocation_configure(o.Id) void;
+extern "c" fn origami_geolocation_configure(o.Id) void;
 
 /// Keep a failed redirect's destination attached to WebKit's error document,
 /// instead of displaying the previous page under the attempted address.
@@ -70,7 +70,7 @@ pub fn near60FPSFeature() o.Id {
     return Cache.feature;
 }
 pub fn configure(config: o.Id, website_data: o.Id, blocker: ?*adblock.Blocker, high_refresh_rate: bool) void {
-    broder_geolocation_configure(config);
+    origami_geolocation_configure(config);
     o.send(config, "_setMediaCaptureEnabled:", void, .{true});
     if (website_data != null) o.send(config, "setWebsiteDataStore:", void, .{website_data});
     const preferences = o.send(config, "preferences", o.Id, .{});
@@ -83,7 +83,7 @@ pub fn configure(config: o.Id, website_data: o.Id, blocker: ?*adblock.Blocker, h
     if (blocker) |b| b.apply(o.send(config, "userContentController", o.Id, .{}));
 }
 pub fn create(frame: o.Rect, config: o.Id, delegate: o.Id, private: bool, user_agent: o.Id) o.Id {
-    const web = o.send(o.send(o.cls("BroderWebView"), "alloc", o.Id, .{}), "initWithFrame:configuration:", o.Id, .{ frame, config });
+    const web = o.send(o.send(o.cls("OrigamiWebView"), "alloc", o.Id, .{}), "initWithFrame:configuration:", o.Id, .{ frame, config });
     _ = passkeys.register(web);
     _ = inspector.configureWindow(web, delegate);
     o.send(web, "setNavigationDelegate:", void, .{delegate});

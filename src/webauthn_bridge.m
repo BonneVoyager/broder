@@ -2,12 +2,12 @@
 #import <objc/runtime.h>
 #import <string.h>
 
-extern void broder_webauthn_finish(id, id, id);
-extern void broder_webauthn_deliver(id);
+extern void origami_webauthn_finish(id, id, id);
+extern void origami_webauthn_deliver(id);
 
 // Private constructors are signature-checked at runtime. No AuthenticationServices daemon
 // calls or credential-store access: the data comes from our hybrid authenticator.
-@interface NSObject (BroderHybridPrivate)
+@interface NSObject (OrigamiHybridPrivate)
 - (id)initWithRelyingPartyIdentifier:(NSString *)rp authenticatorData:(NSData *)data signature:(NSData *)signature userHandle:(nullable NSData *)user rawClientDataJSON:(NSData *)json credentialID:(NSData *)credential extensions:(nullable id)extensions attachment:(NSString *)attachment isExternal:(BOOL)external;
 - (id)initWithRelyingPartyIdentifier:(NSString *)rp attestationObject:(NSData *)attestation rawClientDataJSON:(NSData *)json credentialID:(NSData *)credential transports:(NSArray *)transports extensions:(nullable id)extensions attachment:(NSString *)attachment isExternal:(BOOL)external;
 - (id)initWithCorePlatformKeyCredentialAssertion:(id)credential;
@@ -66,9 +66,9 @@ extern void broder_webauthn_deliver(id);
 @implementation BRWebAuthnOperation
 - (NSArray<ASAuthorizationRequest *> *)requests { return self.controller.authorizationRequests; }
 - (void)finishWithResponse:(NSDictionary<NSString *,id> *)response error:(NSError *)error {
-    broder_webauthn_finish(self, response, error);
+    origami_webauthn_finish(self, response, error);
 }
-- (void)deliver { broder_webauthn_deliver(self); }
+- (void)deliver { origami_webauthn_deliver(self); }
 
 @end
 
@@ -79,7 +79,7 @@ id BRWebAuthnValue(id object, NSString *key) {
 
 // Construct private framework objects inside an exception boundary. Routing,
 // validation, lifetime and completion policy are implemented in webauthn.zig.
-id broder_webauthn_authorization(NSDictionary *response) {
+id origami_webauthn_authorization(NSDictionary *response) {
     ASAuthorization *authorization = nil;
     if (response) {
         @try {
@@ -109,6 +109,6 @@ id broder_webauthn_authorization(NSDictionary *response) {
     }
     return authorization;
 }
-void broder_webauthn_invoke(void *block, void *operation) {
+void origami_webauthn_invoke(void *block, void *operation) {
     ((__bridge void (^)(BRWebAuthnOperation *))block)((__bridge BRWebAuthnOperation *)operation);
 }

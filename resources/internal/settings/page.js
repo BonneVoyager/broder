@@ -285,10 +285,10 @@ function renderSearch(values, status) {
   const hint = element('search-agent-status');
   if (!chosen) {
     hint.textContent = values['search.default'] === 'agent'
-      ? 'Broder uses your search engine until you choose an agent.'
+      ? 'Origami uses your search engine until you choose an agent.'
       : 'Choose a search agent before making it the default.';
   } else if (!chosen.available) {
-    hint.textContent = `${chosen.name} is not installed. Broder uses your search engine.`;
+    hint.textContent = `${chosen.name} is not installed. Origami uses your search engine.`;
   } else if (current === values['search.engine']) {
     hint.textContent = `${chosen.name} appears once because it is both your engine and your agent.`;
   } else if (status.private && current !== 'duckai') {
@@ -353,7 +353,7 @@ function render(data) {
   element('settings').hidden = false;
   element('scope').textContent = status.private ? 'Private session · Preferences are temporary unless marked as applying across all windows.' : 'Preferences for your browsing on this Mac.';
   const browser = status.defaultBrowser;
-  element('default-browser-status').textContent = browser.error || (browser.pending ? 'Waiting for macOS to confirm…' : browser.isDefault ? 'Broder opens web links by default.' : 'Make Broder the app that opens web links.');
+  element('default-browser-status').textContent = browser.error || (browser.pending ? 'Waiting for macOS to confirm…' : browser.isDefault ? 'Origami opens web links by default.' : 'Make Origami the app that opens web links.');
   element('default-browser-status').className = browser.error ? 'error' : 'secondary';
   element('default-browser').textContent = browser.isDefault ? 'Default Browser' : 'Set as Default Browser';
   disabled(element('default-browser'), browser.isDefault || browser.pending);

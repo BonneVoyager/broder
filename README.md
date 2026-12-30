@@ -1,4 +1,4 @@
-# Broder
+# Origami
 
 > Browser I always wanted, but never had.
 
@@ -17,13 +17,13 @@ JavaScript package-manager dependency. This toolchain names optimization modes
 Run from the repository root:
 
 ```sh
-zig build install                      # build/sign/install production Broder.app
+zig build install                      # build/sign/install production Origami.app
 zig build                              # same as install (default step)
 zig build install -Dstrip=true          # production build without debug information
 zig build bundle                       # build cached signed app; do not install
-zig build exe                          # just zig-out/bin/broder
+zig build exe                          # just zig-out/bin/origami
 zig build check                        # semantic checks of the app and tests, without code generation
-zig build run                          # install and open Broder.app
+zig build run                          # install and open Origami.app
 zig build test --summary all            # hidden native, frontend, package/runtime tests
 ```
 
@@ -41,16 +41,16 @@ zig build check -Doptimize=debug --watch -fincremental
 The watch command checks semantics without launching windows. Use Zig directly;
 there is no Makefile wrapper.
 
-The normal install location is **`~/Applications/Broder.app`**, with bundle ID
-**`org.libred.broder`**, the original icon, and HTTP/HTTPS URL registration.
+The normal install location is **`~/Applications/Origami.app`**, with bundle ID
+**`org.libred.origami`**, the original icon, and HTTP/HTTPS URL registration.
 Installing does not launch or restart the application. Rebuilding atomically
 replaces the bundle and leaves any running executable's mapped bytes intact.
 
 ```sh
-zig build -Dbundle-dir=/tmp/Broder.app -Dsign-identity=-
+zig build -Dbundle-dir=/tmp/Origami.app -Dsign-identity=-
 ```
 
-`BRODER_BUNDLE_DIRECTORY` and `SIGN_IDENTITY` are also supported. Explicit
+`ORIGAMI_BUNDLE_DIRECTORY` and `SIGN_IDENTITY` are also supported. Explicit
 build options take precedence. Signing defaults to the existing `kbdcmd-dev`
 identity when available, otherwise ad hoc. Local credential-store provisioning
 is not supported by this implementation.
@@ -59,7 +59,7 @@ is not supported by this implementation.
 
 `build.zig` defines the app, SDK/framework configuration, tests, and installation.
 It declares the bundle file tree and exports the signed output as the named lazy
-path **`Broder.app`**:
+path **`Origami.app`**:
 
 ```text
 executable + Info.plist + icon + Unicode license + internal-page assets
@@ -67,9 +67,9 @@ executable + Info.plist + icon + Unicode license + internal-page assets
              unsigned bundle tree
                    + entitlements + signing identity
                    ↓ cached signing step
-             Broder.app artifact
+             Origami.app artifact
                    ↓ atomic publication
-         ~/Applications/Broder.app
+         ~/Applications/Origami.app
 ```
 
 Zig caches assembly and signing using their declared inputs. An unchanged
@@ -82,7 +82,7 @@ build graph stays entirely in `build.zig`.
 
 `resources/AppIcon.icns` is the checked-in final icon. Asset generation happens
 outside the build; neither `sips` nor `iconutil` runs during compilation or
-packaging. Other build steps/packages can consume the `Broder.app` named path.
+packaging. Other build steps/packages can consume the `Origami.app` named path.
 
 Settings, History and Extensions assets are declared build inputs, embedded in the executable
 for deterministic loading, and copied into `Contents/Resources/internal` before
@@ -92,7 +92,7 @@ server or a dependency on the working directory.
 ## Internal pages
 
 Settings, History and Extensions open as bundled webpages at
-**`broder://settings/`**, **`broder://history/`** and **`broder://extensions/`**. Open them through the menus, command palette or their
+**`origami://settings/`**, **`origami://history/`** and **`origami://extensions/`**. Open them through the menus, command palette or their
 canonical addresses. The native shell retains windows, tabs, navigation, menus
 and OS dialogs; Downloads still uses its native page.
 
@@ -127,7 +127,7 @@ choose **Codex** if installed, **Duck.ai**, or **None** for the engine alone.
 the agent first for ordinary queries. Press Return to use the first result,
 ↓ then Return to use the other, or ⌘↵ to open the selected result in a
 background tab. The choice applies to all windows. If the agent is unavailable
-or disabled, Broder uses the engine and keeps your preference.
+or disabled, Origami uses the engine and keeps your preference.
 
 Private windows allow Duck.ai and exclude Codex. Duck.ai opens an ordinary
 tab at `https://duck.ai/chat?q=…&bang=true&prompt=1` and sends the query as
@@ -144,7 +144,7 @@ The chat tab renders Markdown answers as they arrive, shows the agent's web
 searches and reasoning summaries, takes follow-up questions, and can stop a
 running answer (the send button, or Escape). Reloading the tab shows the same
 conversation without asking again. Codex saves each conversation as one of its
-own threads, so a chat tab restored after Broder restarts shows its conversation
+own threads, so a chat tab restored after Origami restarts shows its conversation
 and continues it, and the conversation is also listed in Codex itself. Chats
 are not added to browsing history. Closing a chat tab, or leaving the chat for
 another page, even another chat, stops an answer that is still running and
@@ -163,22 +163,22 @@ by every chat. It starts when **Ask Agent** is highlighted in the palette
 (including by default) or you open a chat tab, and stops after half an
 hour without use. See [agent search](docs/agent-search.md) for the
 architecture, the bridge protocol, what the port exposes and how to add another
-agent. Set `BRODER_CODEX_PATH` to use a specific `codex` executable.
+agent. Set `ORIGAMI_CODEX_PATH` to use a specific `codex` executable.
 
 This is a proof of concept. Answers come from ChatGPT's Instant model (GPT-6
 Sol at low reasoning effort) until you pick another model or effort from the
 picker beside the chat's input. A pick applies to that chat and to chats you
-open afterwards; the chats already open keep theirs. Broder leaves out your
+open afterwards; the chats already open keep theirs. Origami leaves out your
 plugins, MCP servers and the other tools an answer does not need. File and
 image attachments are not supported.
 
 ## Extensions
 
 Browse the Chrome Web Store in a regular tab, open an extension listing, then
-choose **Add to Broder** in the browser toolbar. Broder downloads and verifies the
+choose **Add to Origami** in the browser toolbar. Origami downloads and verifies the
 signed package, stages it without executing extension code, and opens
-**`broder://extensions/`** for a permissions review. Choose **Install** to activate
-it, or **Cancel** to discard it. The store page never receives Broder's privileged
+**`origami://extensions/`** for a permissions review. Choose **Install** to activate
+it, or **Cancel** to discard it. The store page never receives Origami's privileged
 internal bridge.
 
 Installed extension action icons appear on the right side of the native toolbar.
@@ -189,7 +189,7 @@ private windows, internal pages and local files are excluded. Extensions run thr
 public `WKWebExtension` APIs, so Chrome compatibility is partial. Automatic
 updates, native messaging and optional permission grants are not supported.
 
-WebKit lacks several APIs that Chrome Web Store extensions call. Broder runs a
+WebKit lacks several APIs that Chrome Web Store extensions call. Origami runs a
 small compatibility script ahead of each extension's own code to supply them:
 Chromium's install and update constants, sign-in windows
 (`identity.launchWebAuthFlow`), an offscreen document, the idle state, display
@@ -205,12 +205,12 @@ as in Chrome, because store extensions build such addresses themselves. One
 installed earlier keeps its `webkit-extension://` address and its saved data;
 remove it and add it again to move it.
 
-Re-enabling an installed extension takes effect after restarting Broder. The
+Re-enabling an installed extension takes effect after restarting Origami. The
 checkbox stays on with an **Enabled after restart** label; turn it off to cancel.
 Options stay unavailable while activation is pending. Deferring activation avoids
 the immediate WebKit reload path that repeats an install event and can cause
 extensions such as Are.na to clear saved authentication. If startup is too slow
-for safe restoration, Broder leaves the extension inactive, preserves its data
+for safe restoration, Origami leaves the extension inactive, preserves its data
 and asks you to restart again. Initial installation still activates after consent.
 
 The Extensions page also shows persistent diagnostic log paths and **Show in
@@ -233,9 +233,9 @@ measured behavior and unresolved probes. See the
 
 ## Profile and implementation
 
-Broder uses the existing **`~/Library/Application Support/Broder/Broder.sqlite`**
-and WebKit's default persistent website data store. `BRODER_PROFILE_DIRECTORY`
-selects an alternate profile. The former `Broder Zig` development profile is
+Origami uses the existing **`~/Library/Application Support/Origami/Origami.sqlite`**
+and WebKit's default persistent website data store. `ORIGAMI_PROFILE_DIRECTORY`
+selects an alternate profile. The former `Origami Zig` development profile is
 left alone. Older schemas migrate to version 9, preserving existing history IDs and data.
 Version 6 adds tab source tracking; version 7 adds recently closed window
 snapshots; version 8 adds visit origins, focus/blur events, and retained tab
@@ -391,7 +391,7 @@ window closures. Window titles also follow page title and selection changes.
 
 The Edit menu includes Redo (`⇧⌘Z`), Paste and Match Style (`⌥⇧⌘V`), and Use
 Selection for Find (`⌘E`). Hide (`⌘H`), Hide Others (`⌥⌘H`) and Show All are in
-the Broder menu. Open File, Save Page, Print, Full Screen and Minimize are also
+the Origami menu. Open File, Save Page, Print, Full Screen and Minimize are also
 available through the command palette.
 
 Page context menus start with Back and Forward, disabled when unavailable.
@@ -400,11 +400,11 @@ an image, video, or audio adds Copy Image URL, Copy Video URL, or Copy Audio URL
 including media inside links. Use
 **Develop → Show Web Inspector** (`⌥⌘I`) or a non-link menu's **Inspect Element**
 to inspect a page in WebKit's separate inspector window. The inspector's Open in
-New Window action opens resources in Broder, using the inspected page's browsing
+New Window action opens resources in Origami, using the inspected page's browsing
 session.
 
 Trackpad pinches and **⌘**-scroll use one native WebKit magnification path.
-Broder converts Command-wheel into native gestures, so websites such as Figma
+Origami converts Command-wheel into native gestures, so websites such as Figma
 can handle Safari's gesture events whether Mac Mouse Fix is enabled or disabled.
 If the website does not cancel the gesture, WebKit magnifies around the pointer
 (100% to 300%). Ordinary scrolling still scrolls.
@@ -447,7 +447,7 @@ unknown. Private profiles keep all of this in their existing in-memory database.
 ## Website permissions
 
 Settings provides Ask, Allow, and Block defaults and per-site overrides for
-location, camera, and microphone. Requests use Broder's permission dialog;
+location, camera, and microphone. Requests use Origami's permission dialog;
 Allow and Block save the site's decision, while Not Now dismisses only that
 request. Navigating, switching tabs, or closing the page cancels an unfinished
 prompt. Private windows keep these decisions in their temporary profile.
@@ -457,7 +457,7 @@ WebKit may report `prompt` before a feature has been requested, to limit
 fingerprinting. macOS access is still required independently of a site's saved
 Allow decision and can be managed in Privacy & Security.
 
-Broder registers a Core Location provider for each WebKit process pool on
+Origami registers a Core Location provider for each WebKit process pool on
 macOS. After website approval, it requests system authorization when needed
 and forwards location updates and failures to WebKit. High accuracy requests
 use Core Location's best accuracy; updates stop when the last page stops
@@ -480,10 +480,10 @@ document through the Downloads manager.
 
 ## Phone passkeys
 
-Broder supports QR-based FIDO hybrid authentication and registration using a
+Origami supports QR-based FIDO hybrid authentication and registration using a
 nearby phone. Scan the QR code with the phone's camera, leave Bluetooth on on
 both devices, and approve the request on the phone. Each request uses a fresh
-QR code; Broder does not save credentials or phone pairing secrets.
+QR code; Origami does not save credentials or phone pairing secrets.
 
 The Zig protocol implementation handles CBOR, caBLE v2 advertisements, the
 Noise handshake, encrypted CTAP messages, account selection, PRF and largeBlob
@@ -531,7 +531,7 @@ keyboard events, and native bitmap screenshots. They do not move the pointer
 or activate the application. `zig build test` never installs the normal app.
 
 ```sh
-zig build test -Dsnapshot=/tmp/broder.png --summary all
+zig build test -Dsnapshot=/tmp/origami.png --summary all
 zig build test-ui                      # frontend behavior with mocked native replies
 zig build test-services -Doptimize=debug
 zig build test-internal -Doptimize=debug

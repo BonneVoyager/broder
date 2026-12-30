@@ -2,7 +2,7 @@
 
 static BOOL changingDefaultBrowser = NO;
 
-bool broder_is_default_browser(void) {
+bool origami_is_default_browser(void) {
     NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
     NSURL *application = NSBundle.mainBundle.bundleURL;
     if (!application) return false;
@@ -14,11 +14,11 @@ bool broder_is_default_browser(void) {
     return true;
 }
 
-bool broder_default_browser_pending(void) {
+bool origami_default_browser_pending(void) {
     return changingDefaultBrowser;
 }
 
-void broder_set_default_browser(void (*completed)(void *error)) {
+void origami_set_default_browser(void (*completed)(void *error)) {
     if (changingDefaultBrowser) return;
     NSURL *application = NSBundle.mainBundle.bundleURL;
     if (!application) {

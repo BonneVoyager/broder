@@ -9,14 +9,14 @@ static BOOL until(BOOL (^predicate)(void), NSTimeInterval seconds) {
     return predicate();
 }
 
-extern const char *broder_test_fixture(void);
+extern const char *origami_test_fixture(void);
 
-bool broder_test_fido_transport(void) {
+bool origami_test_fido_transport(void) {
     NSTask *server = [NSTask new];
-    server.executableURL = [NSURL fileURLWithPath:@(broder_test_fixture())];
+    server.executableURL = [NSURL fileURLWithPath:@(origami_test_fixture())];
     server.arguments = @[@"serve"];
     NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
-    env[@"BRODER_WATCH_STDIN"] = @"1";
+    env[@"ORIGAMI_WATCH_STDIN"] = @"1";
     server.environment = env;
     NSPipe *input = [NSPipe pipe], *output = [NSPipe pipe];
     server.standardInput = input; server.standardOutput = output; server.standardError = NSFileHandle.fileHandleWithNullDevice;
@@ -84,7 +84,7 @@ bool broder_test_fido_transport(void) {
 - (void)authorizationController:(ASAuthorizationController *)controller didCompleteWithError:(NSError *)error { self.error = error; self.count++; }
 @end
 
-bool broder_test_fido_native_credentials(void) {
+bool origami_test_fido_native_credentials(void) {
     if (!BRWebAuthnIsAvailable()) return false;
     NSData *credential = [NSData dataWithBytes:(uint8_t[]){1,2,3} length:3];
     NSData *client = [@"{\"type\":\"webauthn.get\"}" dataUsingEncoding:NSUTF8StringEncoding];
@@ -124,7 +124,7 @@ bool broder_test_fido_native_credentials(void) {
     return true;
 }
 
-@interface WKWebView (BroderFidoTestClose)
+@interface WKWebView (OrigamiFidoTestClose)
 - (void)_close;
 @end
 
@@ -135,7 +135,7 @@ static NSString *javascript(WKWebView *view, NSString *source) {
     }];
     return until(^BOOL{ return done; }, 5) ? result : @"test-evaluation-timeout";
 }
-bool broder_test_fido_webkit_routing(void) {
+bool origami_test_fido_webkit_routing(void) {
     [NSApplication sharedApplication];
     WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
     configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
@@ -185,7 +185,7 @@ bool broder_test_fido_webkit_routing(void) {
     return valid;
 }
 
-bool broder_test_fido_webkit_response(void) {
+bool origami_test_fido_webkit_response(void) {
     [NSApplication sharedApplication];
     WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
     configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
@@ -230,11 +230,11 @@ bool broder_test_fido_webkit_response(void) {
 - (void)start;
 - (void)finish:(NSDictionary *)response error:(NSString *)message;
 @end
-extern void *broder_fido_create(id, NSString **);
-extern void broder_fido_destroy(void *);
-extern NSString *broder_fido_qr(void *, uint64_t, NSString **);
+extern void *origami_fido_create(id, NSString **);
+extern void origami_fido_destroy(void *);
+extern NSString *origami_fido_qr(void *, uint64_t, NSString **);
 
-bool broder_test_fido_passive_session(void) {
+bool origami_test_fido_passive_session(void) {
     ASAuthorizationPlatformPublicKeyCredentialProvider *provider = [[ASAuthorizationPlatformPublicKeyCredentialProvider alloc] initWithRelyingPartyIdentifier:@"example.com"];
     ASAuthorizationRequest *request = [provider createCredentialAssertionRequestWithChallenge:[NSMutableData dataWithLength:32]];
     ASAuthorizationController *controller = [[ASAuthorizationController alloc] initWithAuthorizationRequests:@[request]];
@@ -252,11 +252,11 @@ bool broder_test_fido_passive_session(void) {
     NSDictionary *parameters = @{@"registration":@NO, @"rpID":@"example.com", @"origin":@"https://example.com",
         @"clientDataJSON":[@"client" dataUsingEncoding:NSUTF8StringEncoding], @"credentialIDs":@[]};
     for (int i = 0; i < 3; i++) {
-        void *context = broder_fido_create(parameters, &error);
+        void *context = origami_fido_create(parameters, &error);
         if (!context || error) return false;
-        NSString *qr = broder_fido_qr(context, 1700000000, &error);
+        NSString *qr = origami_fido_qr(context, 1700000000, &error);
         valid &= !error && [qr hasPrefix:@"FIDO:/"];
-        broder_fido_destroy(context);
+        origami_fido_destroy(context);
     }
     return valid;
 }

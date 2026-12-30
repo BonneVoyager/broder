@@ -74,7 +74,7 @@ function createRow(item) {
   const revealLog = button('Show in Finder', `Show log for ${item.name} in Finder`, 'extensions.revealLog', { id: item.id });
   const logs = node('div', undefined, 'extension-logs');
   logs.append(node('h3', 'Extension Log'), path, revealLog);
-  const restart = node('p', 'Restart Broder to enable this extension. Turn it off to cancel.', 'hint');
+  const restart = node('p', 'Restart Origami to enable this extension. Turn it off to cancel.', 'hint');
   restart.id = `restart-${item.id}`;
   restart.setAttribute('role', 'status');
   enabled.setAttribute('aria-describedby', restart.id);

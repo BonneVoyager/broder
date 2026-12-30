@@ -1,8 +1,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <zlib.h>
-size_t broder_blob_bound(size_t length) { return compressBound(length); }
-bool broder_blob_compress(const unsigned char *input, size_t length, unsigned char *output, size_t *size) {
+size_t origami_blob_bound(size_t length) { return compressBound(length); }
+bool origami_blob_compress(const unsigned char *input, size_t length, unsigned char *output, size_t *size) {
     z_stream stream = {0};
     if (deflateInit2(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) return false;
     stream.next_in = (Bytef *)input; stream.avail_in = (uInt)length;
@@ -12,7 +12,7 @@ bool broder_blob_compress(const unsigned char *input, size_t length, unsigned ch
     deflateEnd(&stream);
     return status == Z_STREAM_END;
 }
-bool broder_blob_decompress(const unsigned char *input, size_t length, unsigned char *output, size_t capacity, size_t expected) {
+bool origami_blob_decompress(const unsigned char *input, size_t length, unsigned char *output, size_t capacity, size_t expected) {
     z_stream stream = {0};
     if (inflateInit2(&stream, -MAX_WBITS) != Z_OK) return false;
     stream.next_in = (Bytef *)input; stream.avail_in = (uInt)length;

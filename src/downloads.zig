@@ -6,9 +6,9 @@ const model = @import("store.zig");
 const observations = @import("observations.zig");
 const Id = o.Id;
 const alloc = std.heap.c_allocator;
-extern "c" fn broder_destination(Id, Id) void;
-extern "c" fn broder_download_cancel(Id, ?*anyopaque, *const fn (?*anyopaque, Id) callconv(.c) void) void;
-extern "c" fn broder_download_start(Id, Id, Id, ?*anyopaque, *const fn (?*anyopaque, Id) callconv(.c) void) void;
+extern "c" fn origami_destination(Id, Id) void;
+extern "c" fn origami_download_cancel(Id, ?*anyopaque, *const fn (?*anyopaque, Id) callconv(.c) void) void;
+extern "c" fn origami_download_start(Id, Id, Id, ?*anyopaque, *const fn (?*anyopaque, Id) callconv(.c) void) void;
 fn value(id: Id) sql.Value {
     return if (id == null) .null else .{ .text = o.text(id) };
 }
@@ -20,7 +20,7 @@ fn bytes(data: Id) sql.Value {
 }
 pub fn discard(download: Id) void {
     o.send(download, "setDelegate:", void, .{@as(Id, null)});
-    if (download != null) broder_download_cancel(download, null, ignoredCancellation);
+    if (download != null) origami_download_cancel(download, null, ignoredCancellation);
 }
 fn ignoredCancellation(_: ?*anyopaque, _: Id) callconv(.c) void {}
 pub const Manager = struct {
@@ -39,7 +39,7 @@ pub const Manager = struct {
         self.items.deinit(alloc);
     }
     pub fn restore(self: *Manager) !void {
-        try self.db.exec("UPDATE downloads SET status='interrupted',error='Download interrupted when Broder quit.' WHERE status='downloading'");
+        try self.db.exec("UPDATE downloads SET status='interrupted',error='Download interrupted when Origami quit.' WHERE status='downloading'");
     }
     pub fn directory(self: *Manager) Id {
         const saved = self.db.setting("downloads.directory") catch null;
@@ -72,14 +72,14 @@ pub const Manager = struct {
     }
     pub fn destination(self: *Manager, download: Id, name: Id, handler: Id) void {
         self.chooseDestination(download, name, handler) catch {
-            broder_destination(handler, null);
+            origami_destination(handler, null);
         };
     }
     fn chooseDestination(self: *Manager, download: Id, name: Id, handler: Id) !void {
         const item = self.itemFor(download) orelse return error.UnknownDownload;
         const chosen = try self.availableDestination(name);
         try self.db.execute("UPDATE downloads SET destination=?,name=? WHERE id=?", &.{ .{ .text = a.absolute(chosen) }, value(o.send(chosen, "lastPathComponent", Id, .{})), value(item.id) });
-        broder_destination(handler, chosen);
+        origami_destination(handler, chosen);
         self.notify();
     }
     pub fn saveData(self: *Manager, source: Id, name: Id, data: Id) !void {
@@ -142,13 +142,13 @@ pub const Manager = struct {
     }
     pub fn cancel(self: *Manager, id: []const u8) void {
         for (self.items.items) |item| if (item.active and std.mem.eql(u8, o.text(item.id), id)) {
-            item.saveProgress() catch |err| std.debug.print("Broder download progress: {s}\n", .{@errorName(err)});
+            item.saveProgress() catch |err| std.debug.print("Origami download progress: {s}\n", .{@errorName(err)});
             item.stopObserving();
             item.active = false;
             // A retry's creation callback owns this item until it returns.
             if (item.pending) return;
             item.pending = true;
-            broder_download_cancel(item.download, item, cancelled);
+            origami_download_cancel(item.download, item, cancelled);
             return;
         };
     }
@@ -168,7 +168,7 @@ pub const Manager = struct {
         self.notify();
         // WebKit can resume from the blob alone; NSURLRequest rejects a nil URL.
         const request = if (source != null) o.send(o.cls("NSURLRequest"), "requestWithURL:", Id, .{source}) else null;
-        broder_download_start(web, request, resume_data, item, retried);
+        origami_download_start(web, request, resume_data, item, retried);
     }
     fn notify(self: *Manager) void {
         if (self.changed) |callback| callback();
@@ -218,10 +218,10 @@ const Item = struct {
     observation: Id = null,
     fn observe(self: *Item) void {
         self.stopObserving();
-        self.observation = observations.broder_observe_progress(o.send(self.download, "progress", Id, .{}), self, progressChanged);
+        self.observation = observations.origami_observe_progress(o.send(self.download, "progress", Id, .{}), self, progressChanged);
     }
     fn stopObserving(self: *Item) void {
-        observations.broder_observation_stop(self.observation);
+        observations.origami_observation_stop(self.observation);
         self.observation = null;
     }
     fn saveProgress(self: *Item) !void {
@@ -238,7 +238,7 @@ const Item = struct {
     fn progressChanged(raw: ?*anyopaque, _: Id, _: c_uint) callconv(.c) void {
         std.debug.assert(o.send(o.cls("NSThread"), "isMainThread", bool, .{}));
         const self: *Item = @ptrCast(@alignCast(raw.?));
-        self.saveProgress() catch |err| std.debug.print("Broder download progress: {s}\n", .{@errorName(err)});
+        self.saveProgress() catch |err| std.debug.print("Origami download progress: {s}\n", .{@errorName(err)});
     }
     fn destroy(self: *Item) void {
         self.stopObserving();
@@ -259,8 +259,8 @@ test "downloads restore as interrupted and folder is persisted as a URL" {
     try manager.restore();
     try std.testing.expectEqualStrings("interrupted", o.text(try db.string("SELECT status FROM downloads WHERE id='one'", &.{})));
     try std.testing.expectEqualStrings("completed", o.text(try db.string("SELECT status FROM downloads WHERE id='two'", &.{})));
-    try db.setSetting("downloads.directory", "file:///tmp/broder%20downloads/");
-    try std.testing.expectEqualStrings("/tmp/broder downloads", o.text(o.send(manager.directory(), "path", Id, .{})));
+    try db.setSetting("downloads.directory", "file:///tmp/origami%20downloads/");
+    try std.testing.expectEqualStrings("/tmp/origami downloads", o.text(o.send(manager.directory(), "path", Id, .{})));
 }
 
 test "download callbacks after window storage closes discard their detached state" {
@@ -282,9 +282,9 @@ test "download callbacks after window storage closes discard their detached stat
     Manager.retried(retry_item, null);
 }
 
-extern "c" fn broder_test_private_download() Id;
-extern "c" fn broder_test_progress_background(Id, i64, i64) void;
-extern "c" fn broder_test_resume_web(Id) Id;
+extern "c" fn origami_test_private_download() Id;
+extern "c" fn origami_test_progress_background(Id, i64, i64) void;
+extern "c" fn origami_test_resume_web(Id) Id;
 fn drainProgressCallbacks() void {
     const until = o.send(o.cls("NSDate"), "dateWithTimeIntervalSinceNow:", Id, .{@as(f64, 0.03)});
     o.send(o.send(o.cls("NSRunLoop"), "mainRunLoop", Id, .{}), "runUntilDate:", void, .{until});
@@ -298,9 +298,9 @@ test "retry uses resume data without manufacturing a request for a missing sourc
         var manager = Manager{ .db = db, .delegate = null };
         defer manager.deinit();
         try db.exec("INSERT INTO downloads(id,name,status,started_at,resume_data) VALUES ('resume-only','report','interrupted',0,X'726573756d65'),('no-source','report','failed',0,NULL)");
-        const download = broder_test_private_download();
+        const download = origami_test_private_download();
         defer o.release(download);
-        const web = broder_test_resume_web(download);
+        const web = origami_test_resume_web(download);
         defer o.release(web);
         try manager.retry("no-source", web);
         try std.testing.expectEqual(@as(usize, 0), manager.items.items.len);
@@ -308,7 +308,7 @@ test "retry uses resume data without manufacturing a request for a missing sourc
         try std.testing.expectEqual(@as(usize, 1), manager.items.items.len);
         try std.testing.expect(manager.contains(download));
         try std.testing.expectEqualStrings("resume", bytes(o.send(web, "resumeData", Id, .{})).blob);
-        broder_test_progress_background(o.send(download, "progress", Id, .{}), 45, 100);
+        origami_test_progress_background(o.send(download, "progress", Id, .{}), 45, 100);
         drainProgressCallbacks();
         try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT received_bytes=45 AND status='downloading' FROM downloads WHERE id='resume-only'", &.{}));
         manager.cancel("resume-only");
@@ -328,38 +328,38 @@ test "progress observations persist on main, deduplicate and stop at every termi
             db.deinit();
         };
         try db.exec("CREATE TEMP TABLE progress_writes(n); CREATE TEMP TRIGGER progress_write AFTER UPDATE OF received_bytes,total_bytes,fraction ON downloads BEGIN INSERT INTO progress_writes VALUES (1); END");
-        const download = broder_test_private_download();
+        const download = origami_test_private_download();
         defer o.release(download);
         const progress = o.send(download, "progress", Id, .{});
         try manager.accept(download);
         const item = manager.itemFor(download).?;
         // Several KVO keys and worker-thread notifications produce one snapshot.
-        broder_test_progress_background(progress, 25, 100);
+        origami_test_progress_background(progress, 25, 100);
         drainProgressCallbacks();
         try std.testing.expectEqual(@as(i64, 25), try db.scalar("SELECT received_bytes FROM downloads", &.{}));
         try std.testing.expectEqual(@as(i64, 100), try db.scalar("SELECT total_bytes FROM downloads", &.{}));
         try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM progress_writes", &.{}));
-        broder_test_progress_background(progress, 25, 100);
+        origami_test_progress_background(progress, 25, 100);
         drainProgressCallbacks();
         try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT count(*) FROM progress_writes", &.{}));
         // Capture bytes synchronously in the terminal callback, before queued KVO.
-        broder_test_progress_background(progress, 100, 100);
+        origami_test_progress_background(progress, 100, 100);
         try manager.finish(download);
         try std.testing.expect(item.observation == null and !item.active);
-        broder_test_progress_background(progress, 12, 200);
+        origami_test_progress_background(progress, 12, 200);
         drainProgressCallbacks();
         try std.testing.expectEqual(@as(i64, 100), try db.scalar("SELECT received_bytes FROM downloads", &.{}));
         try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT fraction=1 AND status='completed' FROM downloads", &.{}));
 
-        const failed = broder_test_private_download();
+        const failed = origami_test_private_download();
         defer o.release(failed);
         try manager.accept(failed);
         const failed_item = manager.itemFor(failed).?;
         const failed_progress = o.send(failed, "progress", Id, .{});
-        broder_test_progress_background(failed_progress, 37, 100);
+        origami_test_progress_background(failed_progress, 37, 100);
         const resume_data = o.send(o.cls("NSData"), "dataWithBytes:length:", Id, .{ "resume".ptr, @as(usize, 6) });
         try manager.fail(failed, null, resume_data);
-        broder_test_progress_background(failed_progress, 99, 100);
+        origami_test_progress_background(failed_progress, 99, 100);
         drainProgressCallbacks();
         try std.testing.expect(failed_item.observation == null);
         try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT received_bytes=37 AND status='failed' AND length(resume_data)=6 FROM downloads WHERE id=?", &.{value(failed_item.id)}));
@@ -369,11 +369,11 @@ test "progress observations persist on main, deduplicate and stop at every termi
         retry_item.* = .{ .manager = &manager, .id = o.retain(failed_item.id), .download = null, .pending = true };
         try manager.items.append(alloc, retry_item);
         try db.execute("UPDATE downloads SET status='downloading' WHERE id=?", &.{value(retry_item.id)});
-        const retry_download = broder_test_private_download();
+        const retry_download = origami_test_private_download();
         defer o.release(retry_download);
         Manager.retried(retry_item, retry_download);
         try std.testing.expect(retry_item.observation != null);
-        broder_test_progress_background(o.send(retry_download, "progress", Id, .{}), 42, 100);
+        origami_test_progress_background(o.send(retry_download, "progress", Id, .{}), 42, 100);
         drainProgressCallbacks();
         try std.testing.expectEqual(@as(i64, 42), try db.scalar("SELECT received_bytes FROM downloads WHERE id=?", &.{value(retry_item.id)}));
         manager.cancel(o.text(retry_item.id));
@@ -381,7 +381,7 @@ test "progress observations persist on main, deduplicate and stop at every termi
         // Late finish/failure/progress may not resurrect a cancelled attempt.
         try manager.finish(retry_download);
         try manager.fail(retry_download, null, null);
-        broder_test_progress_background(o.send(retry_download, "progress", Id, .{}), 100, 100);
+        origami_test_progress_background(o.send(retry_download, "progress", Id, .{}), 100, 100);
         drainProgressCallbacks();
         try std.testing.expectEqual(@as(i64, 1), try db.scalar("SELECT received_bytes=42 AND status='cancelled' FROM downloads WHERE id=?", &.{value(retry_item.id)}));
 
@@ -390,22 +390,22 @@ test "progress observations persist on main, deduplicate and stop at every termi
         try manager.items.append(alloc, pending_item);
         try db.execute("UPDATE downloads SET status='downloading' WHERE id=?", &.{value(pending_item.id)});
         manager.cancel(o.text(pending_item.id));
-        const cancelled_retry = broder_test_private_download();
+        const cancelled_retry = origami_test_private_download();
         defer o.release(cancelled_retry);
         Manager.retried(pending_item, cancelled_retry);
         try std.testing.expect(pending_item.observation == null and !pending_item.active);
         try std.testing.expectEqualStrings("cancelled", o.text(try db.string("SELECT status FROM downloads WHERE id=?", &.{value(pending_item.id)})));
 
-        const closing = broder_test_private_download();
+        const closing = origami_test_private_download();
         defer o.release(closing);
         try manager.accept(closing);
         const closing_progress = o.send(closing, "progress", Id, .{});
-        broder_test_progress_background(closing_progress, 10, 100);
+        origami_test_progress_background(closing_progress, 10, 100);
         manager.deinit();
         db.deinit();
         disposed = true;
         // A queued delivery and fresh worker-thread changes after storage closes.
-        broder_test_progress_background(closing_progress, 20, 100);
+        origami_test_progress_background(closing_progress, 20, 100);
         drainProgressCallbacks();
     }
 }

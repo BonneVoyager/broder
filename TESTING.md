@@ -69,7 +69,7 @@ fixture tests above. It runs in one of these modes:
   temporary directory, serves its pages, runs the extension runtime program
   and removes the WebKit data the program leaves behind.
 
-Started as `Broder` it is the stand-in app the installer tests package, and
+Started as `Origami` it is the stand-in app the installer tests package, and
 started as `codesign` it wraps `/usr/bin/codesign` so the installer tests can
 make signature checks fail.
 
@@ -108,7 +108,7 @@ zig build test -Doptimize=debug -Dtab-snapshots="$PWD/.build/tab-snapshots" --su
 zig build test -Doptimize=debug -Dupdate-tab-snapshots=true --summary all
 ```
 
-`BRODER_TAB_STYLE=underline zig-out/bin/broder` (after `zig build exe`) tries a
+`ORIGAMI_TAB_STYLE=underline zig-out/bin/origami` (after `zig build exe`) tries a
 selected-tab style other than the default `classic`: `soft`, `contrast`,
 `filled`, `underline` or `outline`.
 
@@ -130,7 +130,7 @@ which macOS asks permission for the first time.
 
 Runtime diagnostics for a real profile are under
 `<profile>/Extensions/Logs/runtime.jsonl` and `<extension-id>.jsonl`, also
-reachable with **Show in Finder** on `broder://extensions/`. Compatibility
+reachable with **Show in Finder** on `origami://extensions/`. Compatibility
 results for real extensions are in
 [docs/extensions-compatibility.md](docs/extensions-compatibility.md).
 
@@ -160,5 +160,5 @@ person or a visible test session:
 - macOS permission prompts and real location, camera and microphone.
 
 When checking extensions by hand, use a separately signed test app with its
-own bundle identifier, `BRODER_PROFILE_DIRECTORY` and WebKit data, and never
+own bundle identifier, `ORIGAMI_PROFILE_DIRECTORY` and WebKit data, and never
 your working browser or its accounts.

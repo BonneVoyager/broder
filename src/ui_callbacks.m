@@ -2,15 +2,15 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 
-@class BroderUIAction;
-@interface BroderUIScope : NSObject
+@class OrigamiUIAction;
+@interface OrigamiUIScope : NSObject
 @property BOOL active;
-@property(strong) NSHashTable<BroderUIAction *> *actions;
+@property(strong) NSHashTable<OrigamiUIAction *> *actions;
 - (void)cancel;
 @end
 
-@interface BroderUIAction : NSObject
-@property(strong) BroderUIScope *scope;
+@interface OrigamiUIAction : NSObject
+@property(strong) OrigamiUIScope *scope;
 @property void *context;
 @property BOOL (*invoke)(void *, void *, NSUInteger);
 @property void (*destroy)(void *);
@@ -19,11 +19,11 @@
 - (BOOL)dispatch:(id)sender event:(NSUInteger)event;
 - (void)perform:(id)sender;
 @end
-@implementation BroderUIAction
+@implementation OrigamiUIAction
 - (BOOL)dispatch:(id)sender event:(NSUInteger)event {
     // A callback may rebuild its own view tree. Keep the sender, target and payload
     // alive until it returns even if that removes the last hierarchy reference.
-    __attribute__((objc_precise_lifetime)) BroderUIAction *keep = self;
+    __attribute__((objc_precise_lifetime)) OrigamiUIAction *keep = self;
     __attribute__((objc_precise_lifetime)) id source = sender;
     if (!keep.scope.active) return NO;
     keep.dispatchDepth += 1;
@@ -44,21 +44,21 @@
 - (void)dealloc { if (_destroy) _destroy(_context); }
 @end
 
-@implementation BroderUIScope
+@implementation OrigamiUIScope
 - (void)cancel {
     NSCAssert(NSThread.isMainThread, @"UI scopes must be cancelled on the main thread");
     self.active = NO;
     // Native field editors can retain a control after its window closes. Release
     // callback storage now, except for a handler currently on the call stack.
-    for (BroderUIAction *action in self.actions.allObjects) [action invalidate];
+    for (OrigamiUIAction *action in self.actions.allObjects) [action invalidate];
 }
 @end
 
-@interface BroderUIFieldDelegate : NSObject <NSTextFieldDelegate>
-@property(strong) BroderUIAction *change;
-@property(strong) BroderUIAction *command;
+@interface OrigamiUIFieldDelegate : NSObject <NSTextFieldDelegate>
+@property(strong) OrigamiUIAction *change;
+@property(strong) OrigamiUIAction *command;
 @end
-@implementation BroderUIFieldDelegate
+@implementation OrigamiUIFieldDelegate
 - (void)controlTextDidChange:(NSNotification *)notification {
     [self.change dispatch:notification.object event:0];
 }
@@ -77,23 +77,23 @@
 @end
 
 static char actionKey, fieldDelegateKey;
-void *broder_ui_scope_create(void) {
+void *origami_ui_scope_create(void) {
     NSCAssert(NSThread.isMainThread, @"UI scopes must be created on the main thread");
-    BroderUIScope *scope = [BroderUIScope new];
+    OrigamiUIScope *scope = [OrigamiUIScope new];
     scope.active = YES;
     scope.actions = [NSHashTable weakObjectsHashTable];
     return (__bridge_retained void *)scope;
 }
-void broder_ui_scope_cancel(void *value) { [(__bridge BroderUIScope *)value cancel]; }
-void broder_ui_scope_release(void *value) {
-    BroderUIScope *scope = (__bridge_transfer BroderUIScope *)value;
+void origami_ui_scope_cancel(void *value) { [(__bridge OrigamiUIScope *)value cancel]; }
+void origami_ui_scope_release(void *value) {
+    OrigamiUIScope *scope = (__bridge_transfer OrigamiUIScope *)value;
     [scope cancel];
 }
-void broder_ui_bind(void *view, unsigned slot, void *scope, void *context,
+void origami_ui_bind(void *view, unsigned slot, void *scope, void *context,
                     BOOL (*invoke)(void *, void *, NSUInteger), void (*destroy)(void *)) {
     NSCAssert(NSThread.isMainThread, @"UI handlers must be bound on the main thread");
-    BroderUIAction *action = [BroderUIAction new];
-    action.scope = (__bridge BroderUIScope *)scope;
+    OrigamiUIAction *action = [OrigamiUIAction new];
+    action.scope = (__bridge OrigamiUIScope *)scope;
     action.context = context;
     action.invoke = invoke;
     action.destroy = destroy;
@@ -105,9 +105,9 @@ void broder_ui_bind(void *view, unsigned slot, void *scope, void *context,
         control.target = action;
         control.action = @selector(perform:);
     } else {
-        BroderUIFieldDelegate *delegate = objc_getAssociatedObject(control, &fieldDelegateKey);
+        OrigamiUIFieldDelegate *delegate = objc_getAssociatedObject(control, &fieldDelegateKey);
         if (!delegate) {
-            delegate = [BroderUIFieldDelegate new];
+            delegate = [OrigamiUIFieldDelegate new];
             objc_setAssociatedObject(control, &fieldDelegateKey, delegate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             ((NSTextField *)control).delegate = delegate;
         }
@@ -117,7 +117,7 @@ void broder_ui_bind(void *view, unsigned slot, void *scope, void *context,
 }
 
 // Tracking-area ownership/event routing; Zig supplies both persistent controls.
-@interface BroderUIHoverHost : NSView
+@interface OrigamiUIHoverHost : NSView
 @property(weak) NSView *normal;
 @property(weak) NSView *hover;
 // Lies beneath everything else, and is in the view tree, only while hovered.
@@ -129,7 +129,7 @@ void broder_ui_bind(void *view, unsigned slot, void *scope, void *context,
 @property(nonatomic) void (*observer)(void *, void *, BOOL);
 @property(nonatomic) void *observerContext;
 @end
-@implementation BroderUIHoverHost
+@implementation OrigamiUIHoverHost
 - (BOOL)isFlipped { return YES; }
 - (void)setHovering:(BOOL)value {
     BOOL changed = _hovering != value;
@@ -179,33 +179,33 @@ void broder_ui_bind(void *view, unsigned slot, void *scope, void *context,
     [self setHovering:hovering];
 }
 @end
-void broder_ui_hover_swap(void *parent, void *normal, void *hover) {
-    BroderUIHoverHost *host = (__bridge BroderUIHoverHost *)parent;
+void origami_ui_hover_swap(void *parent, void *normal, void *hover) {
+    OrigamiUIHoverHost *host = (__bridge OrigamiUIHoverHost *)parent;
     host.normal = (__bridge NSView *)normal;
     host.hover = (__bridge NSView *)hover;
     [host setHovering:NO];
 }
 // The view hidden while hovered, or none; the old one is shown again.
-void broder_ui_hover_normal(void *parent, void *normal) {
-    BroderUIHoverHost *host = (__bridge BroderUIHoverHost *)parent;
+void origami_ui_hover_normal(void *parent, void *normal) {
+    OrigamiUIHoverHost *host = (__bridge OrigamiUIHoverHost *)parent;
     NSView *view = (__bridge NSView *)normal;
     if (host.normal == view) return;
     host.normal.hidden = NO;
     host.normal = view;
     view.hidden = host.hovering;
 }
-void broder_ui_hover_observe(void *parent, void (*observer)(void *, void *, BOOL), void *context) {
-    BroderUIHoverHost *host = (__bridge BroderUIHoverHost *)parent;
+void origami_ui_hover_observe(void *parent, void (*observer)(void *, void *, BOOL), void *context) {
+    OrigamiUIHoverHost *host = (__bridge OrigamiUIHoverHost *)parent;
     host.observer = observer;
     host.observerContext = context;
 }
 
 // A button can reveal a decorative tab backdrop without drawing an AppKit bezel.
-@interface BroderUIHoverButton : NSButton
+@interface OrigamiUIHoverButton : NSButton
 @property(weak) NSView *hoverBackground;
 @property(strong) NSTrackingArea *hoverArea;
 @end
-@implementation BroderUIHoverButton
+@implementation OrigamiUIHoverButton
 - (BOOL)isFlipped { return YES; }
 - (void)mouseEntered:(NSEvent *)event { self.hoverBackground.hidden=NO; }
 - (void)mouseExited:(NSEvent *)event { self.hoverBackground.hidden=YES; }

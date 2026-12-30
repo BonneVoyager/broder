@@ -45,7 +45,7 @@ function createResponse() {
 }
 
 /** A new workspace name; the fixture keeps each workspace's saved threads apart. */
-const newWorkspace = () => `broder-agent-${crypto.randomUUID()}`;
+const newWorkspace = () => `origami-agent-${crypto.randomUUID()}`;
 
 /**
  * @param {{ harnesses?: string[], verbose?: boolean, idle?: number, grace?: number, workspace?: string }} options

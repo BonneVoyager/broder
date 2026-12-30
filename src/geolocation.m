@@ -20,7 +20,7 @@ extern void WKGeolocationManagerProviderDidFailToDeterminePositionWithErrorMessa
 extern const void *WKStringCreateWithCFString(CFStringRef);
 extern void WKRelease(const void *);
 
-@interface BroderLocationProvider : NSObject <CLLocationManagerDelegate>
+@interface OrigamiLocationProvider : NSObject <CLLocationManagerDelegate>
 // The process pool owns this object and the WebKit manager. Do not retain either
 // from the provider, which would keep a private browsing session alive forever.
 @property const void *webManager;
@@ -34,7 +34,7 @@ extern void WKRelease(const void *);
 - (void)applyAuthorization;
 @end
 
-@implementation BroderLocationProvider
+@implementation OrigamiLocationProvider
 - (CLLocationManager *)makeLocationManager { return [CLLocationManager new]; }
 - (void)fail:(NSString *)message {
     if (!self.active) return;
@@ -69,7 +69,7 @@ extern void WKRelease(const void *);
         case kCLAuthorizationStatusRestricted:
             [self.locationManager stopUpdatingLocation];
             self.updating = NO;
-            [self fail:@"Allow Broder to use Location Services in System Settings → Privacy & Security → Location Services."];
+            [self fail:@"Allow Origami to use Location Services in System Settings → Privacy & Security → Location Services."];
             return;
         case kCLAuthorizationStatusAuthorized:
             if (!self.updating) {
@@ -111,22 +111,22 @@ extern void WKRelease(const void *);
 @end
 
 static void startLocation(const void *manager, const void *context) {
-    [(__bridge BroderLocationProvider *)context start];
+    [(__bridge OrigamiLocationProvider *)context start];
 }
 static void stopLocation(const void *manager, const void *context) {
-    [(__bridge BroderLocationProvider *)context stop];
+    [(__bridge OrigamiLocationProvider *)context stop];
 }
 static void setAccuracy(const void *manager, bool highAccuracy, const void *context) {
-    BroderLocationProvider *provider = (__bridge BroderLocationProvider *)context;
+    OrigamiLocationProvider *provider = (__bridge OrigamiLocationProvider *)context;
     provider.highAccuracy = highAccuracy;
     provider.locationManager.desiredAccuracy = highAccuracy ? kCLLocationAccuracyBest : kCLLocationAccuracyHundredMeters;
 }
 static char providerKey;
-void broder_geolocation_configure(void *value) {
+void origami_geolocation_configure(void *value) {
     WKWebViewConfiguration *configuration = (__bridge WKWebViewConfiguration *)value;
     WKProcessPool *pool = configuration.processPool;
     if (objc_getAssociatedObject(pool, &providerKey)) return;
-    BroderLocationProvider *provider = [BroderLocationProvider new];
+    OrigamiLocationProvider *provider = [OrigamiLocationProvider new];
     provider.webManager = WKContextGetGeolocationManager((__bridge const void *)pool);
     objc_setAssociatedObject(pool, &providerKey, provider, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     GeolocationProvider callbacks = { {1, (__bridge const void *)provider}, startLocation, stopLocation, setAccuracy };

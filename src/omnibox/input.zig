@@ -60,7 +60,7 @@ const Interpretation = union(enum) { search, navigation: Id, ambiguous: Id };
 
 fn classify(text: []const u8, trimmed: Id, whitespace: Id) Interpretation {
     inline for (.{ "settings", "history", "extensions" }) |page| {
-        if (std.mem.eql(u8, text, "broder://" ++ page) or std.mem.eql(u8, text, "broder://" ++ page ++ "/")) return .{ .navigation = address.url("broder://" ++ page ++ "/") };
+        if (std.mem.eql(u8, text, "origami://" ++ page) or std.mem.eql(u8, text, "origami://" ++ page ++ "/")) return .{ .navigation = address.url("origami://" ++ page ++ "/") };
     }
     if (std.ascii.eqlIgnoreCase(text, "about:blank")) return .{ .navigation = address.url("about:blank") };
     if (std.mem.startsWith(u8, text, "/") or std.mem.startsWith(u8, text, "~/")) {
@@ -286,9 +286,9 @@ test "unspecified addresses the user types reach loopback" {
 test "trusted address input canonicalizes only known internal pages" {
     const pool = o.pool();
     defer o.release(pool);
-    try std.testing.expectEqualStrings("broder://settings/", address.absolute(resolve("broder://settings")));
-    try std.testing.expectEqualStrings("broder://history/", address.absolute(resolve("broder://history/")));
-    try std.testing.expectEqualStrings("broder://extensions/", address.absolute(resolve("broder://extensions")));
-    for ([_][]const u8{ "broder://settings/evil", "broder://user@settings/", "broder://settings.evil/", "broder://settings/?profile=regular" }) |input|
+    try std.testing.expectEqualStrings("origami://settings/", address.absolute(resolve("origami://settings")));
+    try std.testing.expectEqualStrings("origami://history/", address.absolute(resolve("origami://history/")));
+    try std.testing.expectEqualStrings("origami://extensions/", address.absolute(resolve("origami://extensions")));
+    for ([_][]const u8{ "origami://settings/evil", "origami://user@settings/", "origami://settings.evil/", "origami://settings/?profile=regular" }) |input|
         try std.testing.expectEqual(.search, interpret(input).?.kind);
 }

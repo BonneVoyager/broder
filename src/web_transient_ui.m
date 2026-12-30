@@ -1,12 +1,12 @@
 #import <WebKit/WebKit.h>
 
-@interface BroderFrameTreeNode : NSObject
+@interface OrigamiFrameTreeNode : NSObject
 @property (nonatomic, readonly) WKFrameInfo *info;
-@property (nonatomic, readonly) NSArray<BroderFrameTreeNode *> *childFrames;
+@property (nonatomic, readonly) NSArray<OrigamiFrameTreeNode *> *childFrames;
 @end
 
-@interface WKWebView (BroderTransientUI)
-- (void)_frames:(void (^)(BroderFrameTreeNode *))completion;
+@interface WKWebView (OrigamiTransientUI)
+- (void)_frames:(void (^)(OrigamiFrameTreeNode *))completion;
 - (void)_dismissContentRelativeChildWindows;
 @end
 
@@ -20,14 +20,14 @@ static void blurControl(WKWebView *web, WKFrameInfo *frame) {
          completionHandler:nil];
 }
 
-static void blurChildFrames(WKWebView *web, BroderFrameTreeNode *node) {
-    for (BroderFrameTreeNode *child in node.childFrames) {
+static void blurChildFrames(WKWebView *web, OrigamiFrameTreeNode *node) {
+    for (OrigamiFrameTreeNode *child in node.childFrames) {
         blurControl(web, child.info);
         blurChildFrames(web, child);
     }
 }
 
-void broder_web_dismiss_transient_ui(void *value) {
+void origami_web_dismiss_transient_ui(void *value) {
     WKWebView *web = (__bridge WKWebView *)value;
     if (!web) return;
     if ([web respondsToSelector:@selector(_dismissContentRelativeChildWindows)])
@@ -36,7 +36,7 @@ void broder_web_dismiss_transient_ui(void *value) {
     // Evaluate in each frame's own world, including cross-origin frames.
     if ([web respondsToSelector:@selector(_frames:)]) {
         __weak WKWebView *weakWeb = web;
-        [web _frames:^(BroderFrameTreeNode *root) {
+        [web _frames:^(OrigamiFrameTreeNode *root) {
             WKWebView *owner = weakWeb;
             if (owner) blurChildFrames(owner, root);
         }];

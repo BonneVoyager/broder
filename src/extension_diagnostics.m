@@ -122,7 +122,7 @@ static NSString *BRLogText(NSString *value) {
 }
 - (BOOL)revealExtension:(NSString *)identifier error:(NSError **)error {
     NSString *path = [self pathForExtension:identifier];
-    if (!path) { if (error) *error = [NSError errorWithDomain:@"BroderExtensionDiagnostics" code:1 userInfo:@{NSLocalizedDescriptionKey:@"The extension log is unavailable."}]; return NO; }
+    if (!path) { if (error) *error = [NSError errorWithDomain:@"OrigamiExtensionDiagnostics" code:1 userInfo:@{NSLocalizedDescriptionKey:@"The extension log is unavailable."}]; return NO; }
     [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]]; return YES;
 }
 - (void)close {

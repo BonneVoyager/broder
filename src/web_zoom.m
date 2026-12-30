@@ -4,19 +4,19 @@
 
 // NSEvent has no public magnify-event constructor. Keep a real event backing,
 // as WebKit's native gesture tests do, and override only the gesture fields.
-@interface NSEvent (BroderMagnifyBacking)
+@interface NSEvent (OrigamiMagnifyBacking)
 - (instancetype)_initWithCGEvent:(CGEventRef)event eventRef:(void *)eventRef;
 @end
-@interface WKWebView (BroderNativeMagnification)
+@interface WKWebView (OrigamiNativeMagnification)
 - (void)_doAfterNextPresentationUpdate:(void (^)(void))completion;
 @end
-@interface BroderMagnifyEvent : NSEvent
+@interface OrigamiMagnifyEvent : NSEvent
 @property NSPoint zoomLocation;
 @property CGFloat zoomAmount;
 @property NSEventPhase zoomPhase;
 @property(weak) NSWindow *zoomWindow;
 @end
-@implementation BroderMagnifyEvent
+@implementation OrigamiMagnifyEvent
 - (NSEventType)type { return NSEventTypeMagnify; }
 - (NSPoint)locationInWindow { return self.zoomLocation; }
 - (CGFloat)magnification { return self.zoomAmount; }
@@ -27,7 +27,7 @@
 
 // Normalize Command-wheel into the same gesture stream as a physical pinch.
 // WebKit owns DOM cancellation, native magnification, limits and anchoring.
-@interface BroderWebZoom : NSObject
+@interface OrigamiWebZoom : NSObject
 @property(weak) WKWebView *web;
 @property(strong) NSMutableArray *events;
 @property(strong) NSEvent *wheel;
@@ -41,7 +41,7 @@
 @end
 
 static NSEvent *magnify(NSEvent *source, WKWebView *web, NSEventPhase phase, CGFloat amount) {
-    BroderMagnifyEvent *event = [[BroderMagnifyEvent alloc] _initWithCGEvent:source.CGEvent eventRef:NULL];
+    OrigamiMagnifyEvent *event = [[OrigamiMagnifyEvent alloc] _initWithCGEvent:source.CGEvent eventRef:NULL];
     event.zoomLocation = source.locationInWindow;
     event.zoomWindow = web.window;
     event.zoomAmount = amount;
@@ -49,7 +49,7 @@ static NSEvent *magnify(NSEvent *source, WKWebView *web, NSEventPhase phase, CGF
     return event;
 }
 
-@implementation BroderWebZoom
+@implementation OrigamiWebZoom
 - (void)enqueue:(id)event {
     if (!self.events) self.events = [NSMutableArray new];
     NSEvent *previous = self.events.lastObject;
@@ -65,9 +65,9 @@ static NSEvent *magnify(NSEvent *source, WKWebView *web, NSEventPhase phase, CGF
     [self drain];
 }
 - (void)afterPresentation:(NSUInteger)count generation:(NSUInteger)generation {
-    __weak BroderWebZoom *weak = self;
+    __weak OrigamiWebZoom *weak = self;
     [self.web _doAfterNextPresentationUpdate:^{
-        BroderWebZoom *zoom = weak;
+        OrigamiWebZoom *zoom = weak;
         if (!zoom || zoom.generation != generation) return;
         if (count > 1) {
             [zoom afterPresentation:count - 1 generation:generation];
@@ -111,46 +111,46 @@ static NSEvent *magnify(NSEvent *source, WKWebView *web, NSEventPhase phase, CGF
 @end
 
 static char zoomKey;
-static BroderWebZoom *controller(WKWebView *web) {
-    BroderWebZoom *zoom = objc_getAssociatedObject(web, &zoomKey);
+static OrigamiWebZoom *controller(WKWebView *web) {
+    OrigamiWebZoom *zoom = objc_getAssociatedObject(web, &zoomKey);
     if (!zoom) {
-        zoom = [BroderWebZoom new];
+        zoom = [OrigamiWebZoom new];
         zoom.web = web;
         objc_setAssociatedObject(web, &zoomKey, zoom, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     return zoom;
 }
 
-void broder_web_zoom_cancel(void *value) {
+void origami_web_zoom_cancel(void *value) {
     [objc_getAssociatedObject((__bridge WKWebView *)value, &zoomKey) finish];
 }
-void broder_web_zoom_discard(void *value) {
-    BroderWebZoom *zoom = objc_getAssociatedObject((__bridge WKWebView *)value, &zoomKey);
+void origami_web_zoom_discard(void *value) {
+    OrigamiWebZoom *zoom = objc_getAssociatedObject((__bridge WKWebView *)value, &zoomKey);
     [zoom finish];
     zoom.generation += 1;
     zoom.waiting = NO;
     [zoom.events removeAllObjects];
 }
-void broder_web_zoom_reset(void *value) {
+void origami_web_zoom_reset(void *value) {
     WKWebView *web = (__bridge WKWebView *)value;
     if (!web) return;
-    BroderWebZoom *zoom = controller(web);
+    OrigamiWebZoom *zoom = controller(web);
     [zoom finish];
     [zoom enqueue:NSNull.null];
 }
-bool broder_web_zoom_is_pinching(void *value) {
-    BroderWebZoom *zoom = objc_getAssociatedObject((__bridge WKWebView *)value, &zoomKey);
+bool origami_web_zoom_is_pinching(void *value) {
+    OrigamiWebZoom *zoom = objc_getAssociatedObject((__bridge WKWebView *)value, &zoomKey);
     return zoom.pinch != nil;
 }
-bool broder_web_zoom_is_idle(void *value) {
-    BroderWebZoom *zoom = objc_getAssociatedObject((__bridge WKWebView *)value, &zoomKey);
+bool origami_web_zoom_is_idle(void *value) {
+    OrigamiWebZoom *zoom = objc_getAssociatedObject((__bridge WKWebView *)value, &zoomKey);
     return !zoom || (!zoom.wheel && !zoom.pinch && !zoom.waiting && !zoom.events.count);
 }
 
-void broder_web_zoom_event(void *value, void *eventValue) {
+void origami_web_zoom_event(void *value, void *eventValue) {
     WKWebView *web = (__bridge WKWebView *)value;
     NSEvent *event = (__bridge NSEvent *)eventValue;
-    BroderWebZoom *zoom = controller(web);
+    OrigamiWebZoom *zoom = controller(web);
     if (event.type == NSEventTypeMagnify) {
         if (!isfinite(event.magnification)) return;
         if (event.phase & NSEventPhaseBegan) [zoom finish];

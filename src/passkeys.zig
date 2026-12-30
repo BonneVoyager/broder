@@ -9,8 +9,8 @@ const Session = @import("fido/session.zig").Session;
 const Id = o.Id;
 const send = o.send;
 const webauthn = @import("webauthn.zig");
-extern "c" fn broder_passkeys_handler(Id) Id;
-extern "c" fn broder_block_release(Id) void;
+extern "c" fn origami_passkeys_handler(Id) Id;
+extern "c" fn origami_block_release(Id) void;
 extern "c" fn objc_getAssociatedObject(Id, *const anyopaque) Id;
 extern "c" fn objc_setAssociatedObject(Id, *const anyopaque, Id, usize) void;
 var session_methods = false;
@@ -27,8 +27,8 @@ pub fn available() bool {
 }
 pub fn register(view: Id) bool {
     installSessionMethods();
-    const handler = broder_passkeys_handler(view);
-    defer broder_block_release(handler);
+    const handler = origami_passkeys_handler(view);
+    defer origami_block_release(handler);
     return webauthn.register(view, handler);
 }
 pub fn cancel(view: Id) void {
@@ -41,7 +41,7 @@ pub fn unregister(view: Id) void {
     cancel(view);
     webauthn.unregister(view);
 }
-export fn broder_passkeys_begin(view: Id, operation: Id) void {
+export fn origami_passkeys_begin(view: Id, operation: Id) void {
     if (view == null) {
         webauthn.finish(operation, null, webauthn.authError(true));
         return;
@@ -85,7 +85,7 @@ fn finishSession(self: Id, _: o.Sel, response_object: Id, message: Id) callconv(
     dismissSession(self, o.sel("dismiss"));
     if (send(self, "context", ?*Context, .{})) |ctx| {
         send(self, "setContext:", void, .{@as(?*Context, null)});
-        broder_fido_destroy(ctx);
+        origami_fido_destroy(ctx);
     }
     const operation = o.retain(send(self, "operation", Id, .{}));
     defer o.release(operation);
@@ -210,38 +210,38 @@ fn create(dict: Id) !*Context {
     ctx.session = .{ .allocator = a, .request = r, .qr = try crypto.QR.init() };
     return ctx;
 }
-export fn broder_fido_create(dict: Id, err: *Id) ?*Context {
+export fn origami_fido_create(dict: Id, err: *Id) ?*Context {
     return create(dict) catch |e| {
         failure(err, e);
         return null;
     };
 }
-export fn broder_fido_destroy(ctx: *Context) void {
+export fn origami_fido_destroy(ctx: *Context) void {
     ctx.arena.deinit();
     std.crypto.secureZero(u8, std.mem.asBytes(&ctx.session));
     std.heap.c_allocator.destroy(ctx);
 }
-export fn broder_fido_qr(ctx: *Context, timestamp: u64, err: *Id) Id {
+export fn origami_fido_qr(ctx: *Context, timestamp: u64, err: *Id) Id {
     const uri = ctx.session.qr.uri(ctx.arena.allocator(), ctx.session.request.registration, timestamp) catch |e| {
         failure(err, e);
         return null;
     };
     return o.string(uri);
 }
-export fn broder_fido_advert(ctx: *Context, advert: Id, err: *Id) Id {
+export fn origami_fido_advert(ctx: *Context, advert: Id, err: *Id) Id {
     const url = ctx.session.discover(slice(advert)) catch |e| {
         failure(err, e);
         return null;
     };
     return if (url) |v| o.string(v) else null;
 }
-export fn broder_fido_open(ctx: *Context, err: *Id) Id {
+export fn origami_fido_open(ctx: *Context, err: *Id) Id {
     return nsdata(ctx.session.opened() catch |e| {
         failure(err, e);
         return null;
     });
 }
-export fn broder_fido_receive(ctx: *Context, frame: Id, err: *Id) Id {
+export fn origami_fido_receive(ctx: *Context, frame: Id, err: *Id) Id {
     const action = ctx.session.receive(slice(frame)) catch |e| {
         failure(err, e);
         return null;
@@ -267,34 +267,34 @@ test {
     _ = @import("fido/tests.zig");
 }
 
-extern "c" fn broder_test_fido_transport() bool;
-extern "c" fn broder_test_fido_native_credentials() bool;
+extern "c" fn origami_test_fido_transport() bool;
+extern "c" fn origami_test_fido_native_credentials() bool;
 test "FIDO Foundation WebSocket handles fragmented binary messages and rejects unsafe responses" {
     const pool = o.pool();
     defer o.release(pool);
-    try std.testing.expect(broder_test_fido_transport());
+    try std.testing.expect(origami_test_fido_transport());
 }
 test "FIDO native credential conversion preserves data, extensions and idempotent completion" {
     const pool = o.pool();
     defer o.release(pool);
-    try std.testing.expect(broder_test_fido_native_credentials());
+    try std.testing.expect(origami_test_fido_native_credentials());
 }
-extern "c" fn broder_test_fido_webkit_routing() bool;
+extern "c" fn origami_test_fido_webkit_routing() bool;
 test "FIDO WebKit routes passive requests to the exact view and cancels native AbortSignal" {
     const pool = o.pool();
     defer o.release(pool);
-    try std.testing.expect(broder_test_fido_webkit_routing());
+    try std.testing.expect(origami_test_fido_webkit_routing());
 }
-extern "c" fn broder_test_fido_webkit_response() bool;
+extern "c" fn origami_test_fido_webkit_response() bool;
 test "FIDO WebKit returns native assertion prototypes and preserves registration focus checks" {
     const pool = o.pool();
     defer o.release(pool);
-    try std.testing.expect(broder_test_fido_webkit_response());
+    try std.testing.expect(origami_test_fido_webkit_response());
 }
-extern "c" fn broder_test_fido_passive_session() bool;
+extern "c" fn origami_test_fido_passive_session() bool;
 test "FIDO passive native sessions avoid UI, radio and network and cancel exactly once" {
     _ = available();
     const pool = o.pool();
     defer o.release(pool);
-    try std.testing.expect(broder_test_fido_passive_session());
+    try std.testing.expect(origami_test_fido_passive_session());
 }

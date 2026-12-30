@@ -1,4 +1,4 @@
--- Original Broder schema, before the Zig cutover.
+-- Original Origami schema, before the Zig cutover.
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS windows (
   id TEXT PRIMARY KEY, position INTEGER NOT NULL, selected_tab_id TEXT, frame TEXT

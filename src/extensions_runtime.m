@@ -14,7 +14,7 @@
 #import <dlfcn.h>
 #import <sys/stat.h>
 
-static NSError *BRError(NSString *message) { return [NSError errorWithDomain:@"BroderExtensions" code:1 userInfo:@{NSLocalizedDescriptionKey:message}]; }
+static NSError *BRError(NSString *message) { return [NSError errorWithDomain:@"OrigamiExtensions" code:1 userInfo:@{NSLocalizedDescriptionKey:message}]; }
 static id BRValue(id value) { return value == NSNull.null ? nil : value; }
 static double BRBounded(id value, double low, double high, double fallback) { return [value isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)value)!=CFBooleanGetTypeID() && isfinite([value doubleValue]) ? MIN(high,MAX(low,[value doubleValue])) : fallback; }
 static NSString *BROrigin(NSURL *url) { return url ? [NSString stringWithFormat:@"%@://%@:%@",url.scheme.lowercaseString,url.host.lowercaseString ?: @"",url.port ?: @""] : nil; }
@@ -24,12 +24,12 @@ static NSSet<NSString *> *BRSupportedPermissions(void) {
     dispatch_once(&once, ^{ permissions=[NSSet setWithArray:@[@"activeTab",@"tabs",@"scripting",@"storage",WKWebExtensionPermissionCookies,@"contextMenus",@"menus",@"sidePanel",@"alarms",@"webNavigation",@"webRequest",@"declarativeNetRequest",@"declarativeNetRequestWithHostAccess",@"declarativeNetRequestFeedback",@"clipboardRead",@"clipboardWrite",@"unlimitedStorage",@"identity",@"offscreen",@"idle",@"system.display",@"notifications",@"tabCapture"]]; });
     return permissions;
 }
-// An extension installed before Broder used Chromium's scheme keeps WebKit's,
+// An extension installed before Origami used Chromium's scheme keeps WebKit's,
 // because its pages' stored data belongs to the address it was installed under.
 // New installs get Chromium's: store extensions build chrome-extension:// addresses
 // themselves, and bundlers find an extension's own files by looking for that scheme.
 static NSArray<NSString *> *BRExtensionSchemes(void) { return @[@"webkit-extension",@"chrome-extension"]; }
-static NSString * const BRCaptureWarning=@"While this extension records the sound of a tab, Broder mutes every other tab: macOS hands Broder the sound of all its tabs as one mix.";
+static NSString * const BRCaptureWarning=@"While this extension records the sound of a tab, Origami mutes every other tab: macOS hands Origami the sound of all its tabs as one mix.";
 static BOOL BRKeys(NSDictionary *params, NSArray *keys) { return [params isKindOfClass:NSDictionary.class] && params.count == keys.count && [[NSSet setWithArray:params.allKeys] isEqual:[NSSet setWithArray:keys]]; }
 static NSString *BRIcon(NSImage *image) {
     NSData *tiff = image.TIFFRepresentation;
@@ -44,10 +44,10 @@ static BOOL BRDirectory(NSURL *url, NSError **error) {
     return [NSFileManager.defaultManager createDirectoryAtURL:url withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:error];
 }
 // Chromium APIs the system WebKit lacks. extension_compat.js defines them in an
-// extension's worker and pages, and asks Broder over the native-message channel,
+// extension's worker and pages, and asks Origami over the native-message channel,
 // which WebKit only opens to an extension holding the nativeMessaging permission.
-static NSString * const BRCompatHost=@"org.libred.broder.extensions";
-static NSString * const BRCompatLoaderMark=@"// Broder loads its extension compatibility script ahead of this worker's own script.\n";
+static NSString * const BRCompatHost=@"org.libred.origami.extensions";
+static NSString * const BRCompatLoaderMark=@"// Origami loads its extension compatibility script ahead of this worker's own script.\n";
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wc23-extensions"
 static const char BRCompatScript[]={
@@ -61,7 +61,7 @@ static BOOL BRWriteFile(NSURL *url, NSData *data, NSError **error) {
 // WebKit has no hook that runs before a service worker's own script. The
 // worker file therefore becomes a loader for the compatibility script and for
 // the extension's script, which moves beside it so that its relative paths hold.
-// Chrome reserves names starting with "_", so no store package has a _broder folder.
+// Chrome reserves names starting with "_", so no store package has a _origami folder.
 static BOOL BRInstallCompat(NSURL *package, NSError **error) {
     NSData *manifestData=[NSData dataWithContentsOfURL:[package URLByAppendingPathComponent:@"manifest.json"] options:0 error:error];
     NSDictionary *manifest=manifestData ? [NSJSONSerialization JSONObjectWithData:manifestData options:0 error:error] : nil;
@@ -71,7 +71,7 @@ static BOOL BRInstallCompat(NSURL *package, NSError **error) {
     // The name carries the script's hash, so the loader changes whenever the script
     // does and a worker can never keep an older copy that was cached with it.
     NSString *name=[NSString stringWithFormat:@"compat-%02x%02x%02x%02x%02x%02x%02x%02x.js",digest[0],digest[1],digest[2],digest[3],digest[4],digest[5],digest[6],digest[7]];
-    NSURL *folder=[package URLByAppendingPathComponent:@"_broder" isDirectory:YES];
+    NSURL *folder=[package URLByAppendingPathComponent:@"_origami" isDirectory:YES];
     if (!BRDirectory(folder,error) || !BRWriteFile([folder URLByAppendingPathComponent:name],script,error)) return NO;
     for (NSURL *stale in [NSFileManager.defaultManager contentsOfDirectoryAtURL:folder includingPropertiesForKeys:nil options:0 error:nil]) if (![stale.lastPathComponent isEqual:name]) [NSFileManager.defaultManager removeItemAtURL:stale error:nil];
     NSDictionary *background=[manifest[@"background"] isKindOfClass:NSDictionary.class] ? manifest[@"background"] : nil;
@@ -80,7 +80,7 @@ static BOOL BRInstallCompat(NSURL *package, NSError **error) {
     NSArray<NSString *> *parts=[path componentsSeparatedByString:@"/"];
     if ([path hasPrefix:@"/"] || [parts containsObject:@".."] || [parts containsObject:@""]) { if (error) *error=BRError(@"The extension's service worker path is not a package file."); return NO; }
     NSURL *worker=[package URLByAppendingPathComponent:path];
-    NSString *extension=path.pathExtension, *movedPath=[[path stringByDeletingPathExtension] stringByAppendingFormat:@".broder-original%@%@",extension.length ? @"." : @"",extension];
+    NSString *extension=path.pathExtension, *movedPath=[[path stringByDeletingPathExtension] stringByAppendingFormat:@".origami-original%@%@",extension.length ? @"." : @"",extension];
     NSURL *moved=[package URLByAppendingPathComponent:movedPath];
     struct stat info;
     BOOL workerExists=lstat(worker.fileSystemRepresentation,&info)==0;
@@ -97,7 +97,7 @@ static BOOL BRInstallCompat(NSURL *package, NSError **error) {
         NSString *encoded=[@"/" stringByAppendingString:[resource stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet] ?: @""];
         return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:encoded options:NSJSONWritingFragmentsAllowed|NSJSONWritingWithoutEscapingSlashes error:nil] encoding:NSUTF8StringEncoding];
     };
-    NSString *compat=quoted([@"_broder/" stringByAppendingString:name]), *original=quoted(movedPath);
+    NSString *compat=quoted([@"_origami/" stringByAppendingString:name]), *original=quoted(movedPath);
     NSString *body=[background[@"type"] isEqual:@"module"] ? [NSString stringWithFormat:@"import %@;\nimport %@;\n",compat,original] : [NSString stringWithFormat:@"importScripts(%@, %@);\n",compat,original];
     return BRWriteFile(worker,[[BRCompatLoaderMark stringByAppendingString:body] dataUsingEncoding:NSUTF8StringEncoding],error);
 }
@@ -116,22 +116,22 @@ static BOOL BRInstallCompat(NSURL *package, NSError **error) {
 - (void)willOpenSidebarFromUserInteraction:(BOOL)userInteraction;
 - (void)willCloseSidebar;
 @end
-@interface WKWebExtensionContext (BroderSidebarSPI)
+@interface WKWebExtensionContext (OrigamiSidebarSPI)
 - (id<BRSidebarSPI>)sidebarForTab:(id<WKWebExtensionTab>)tab;
 @end
-@interface WKWebView (BroderCloseSPI)
+@interface WKWebView (OrigamiCloseSPI)
 - (void)_close;
 - (pid_t)_gpuProcessIdentifier;
 - (NSInteger)_mediaMutedState;
 - (void)_setPageMuted:(NSInteger)state;
 @end
-@interface WKWebExtensionContext (BroderBackgroundSPI)
+@interface WKWebExtensionContext (OrigamiBackgroundSPI)
 - (WKWebView *)_backgroundWebView;
 @end
 @protocol BRFeatureSPI <NSObject>
 @property(readonly) NSString *key;
 @end
-@interface WKPreferences (BroderSidebarFeatureSPI)
+@interface WKPreferences (OrigamiSidebarFeatureSPI)
 + (NSArray<id<BRFeatureSPI>> *)_features;
 - (void)_setEnabled:(BOOL)enabled forFeature:(id<BRFeatureSPI>)feature;
 @end
@@ -177,7 +177,7 @@ static BOOL BRSidebarAvailable(void) {
 // then. Chromium lets an extension capture only such a tab.
 @property(strong) NSMutableDictionary<NSString *, NSString *> *invoked;
 // WebKit numbers tabs itself and cannot turn a number back into one of
-// Broder's tabs. While this set exists, a tab WebKit asks for its zoom joins
+// Origami's tabs. While this set exists, a tab WebKit asks for its zoom joins
 // it, so a tabs.getZoom call between two of the compatibility script's
 // messages shows which tab the script means.
 @property(strong) NSMutableSet<NSString *> *zoomAsked;
@@ -229,7 +229,7 @@ static BOOL BRSidebarAvailable(void) {
 - (void)stop;
 @end
 // Listens to everything WebKit's GPU process plays. That one process plays the
-// sound of every page in Broder, already mixed together, and macOS offers no
+// sound of every page in Origami, already mixed together, and macOS offers no
 // tap on a single page. Listening changes nothing about what the user hears.
 @interface BRETap : NSObject <BRECaptureSound>
 @end
@@ -260,7 +260,7 @@ static double BRTapRate(AudioObjectID tap) {
     // A process that has played nothing yet is unknown to Core Audio.
     if (AudioObjectGetPropertyData(kAudioObjectSystemObject,&address,sizeof process,&process,&size,&player) || player==kAudioObjectUnknown) return nil;
     CATapDescription *description=[[CATapDescription alloc] initStereoMixdownOfProcesses:@[@(player)]];
-    description.name=@"Broder tab capture"; description.privateTap=YES; description.muteBehavior=CATapUnmuted;
+    description.name=@"Origami tab capture"; description.privateTap=YES; description.muteBehavior=CATapUnmuted;
     if (AudioHardwareCreateProcessTap(description,&_tap)) { _tap=kAudioObjectUnknown; return nil; }
     _rate=BRTapRate(_tap);
     // A tap is read through a device made for it, which nothing else on the Mac can see.
@@ -269,7 +269,7 @@ static double BRTapRate(AudioObjectID tap) {
     _size=2*(size_t)_rate; _ring=malloc(_size*sizeof(float));
     if (!_ring) { [self stop]; return nil; }
     // The block keeps this object alive until stop takes the block back from Core Audio.
-    OSStatus failure=AudioDeviceCreateIOProcIDWithBlock(&_reader,_device,dispatch_queue_create("org.libred.broder.tabcapture.sound",DISPATCH_QUEUE_SERIAL),^(const AudioTimeStamp *now,const AudioBufferList *input,const AudioTimeStamp *inputTime,AudioBufferList *output,const AudioTimeStamp *outputTime) {
+    OSStatus failure=AudioDeviceCreateIOProcIDWithBlock(&_reader,_device,dispatch_queue_create("org.libred.origami.tabcapture.sound",DISPATCH_QUEUE_SERIAL),^(const AudioTimeStamp *now,const AudioBufferList *input,const AudioTimeStamp *inputTime,AudioBufferList *output,const AudioTimeStamp *outputTime) {
         if (!input->mNumberBuffers || !input->mBuffers[0].mData) return;
         const float *arrived=input->mBuffers[0].mData; size_t count=(input->mBuffers[0].mDataByteSize/sizeof(float))&~(size_t)1;
         if (!count) return;
@@ -315,7 +315,7 @@ static double BRTapRate(AudioObjectID tap) {
 }
 - (void)dealloc { free(_ring); }
 @end
-// Whether macOS lets Broder record what it plays: 0 yes, 1 no, 2 not asked
+// Whether macOS lets Origami record what it plays: 0 yes, 1 no, 2 not asked
 // yet, in which case macOS asks the user when the first tap is made. A tap
 // that may not listen is handed silence and no error. macOS offers apps no
 // way to find out which it is, so this asks its privacy database the way it
@@ -340,7 +340,7 @@ static void BRSilence(WKWebView *web, BOOL silent) {
 }
 // A tab being captured for the extension page at the other end of the port.
 // Video is a JPEG picture of the tab's page per frame. At most one frame is
-// being made, one waits and one is on its way, so a slow tab, a busy Broder or
+// being made, one waits and one is on its way, so a slow tab, a busy Origami or
 // a busy receiving page lowers the frame rate and never builds a backlog.
 // Sound comes in short pieces, and a page that stops taking them is owed no
 // more than about a second.
@@ -373,7 +373,7 @@ static CGFloat BRCaptureShrink(BRECapture *capture, WKWebView *web) {
 }
 @interface BREReply : NSObject
 @property void *token;
-@property BroderExtensionsReply callback;
+@property OrigamiExtensionsReply callback;
 @property BOOL done;
 @property(weak) BREManager *manager;
 - (void)finish:(id)result error:(NSError *)error;
@@ -392,8 +392,8 @@ static CGFloat BRCaptureShrink(BRECapture *capture, WKWebView *web) {
 @property(weak) BREWindow *focused;
 @property(strong) NSMapTable<NSWindow *, BREToolbar *> *toolbars;
 @property(strong) NSMutableSet<BREReply *> *replies;
-@property BroderExtensionsChanged changed;
-@property BroderExtensionsNavigate navigate;
+@property OrigamiExtensionsChanged changed;
+@property OrigamiExtensionsNavigate navigate;
 @property BOOL disposed;
 @property BOOL busy;
 @property(copy) NSString *installError;
@@ -422,7 +422,7 @@ static CGFloat BRCaptureShrink(BRECapture *capture, WKWebView *web) {
 @property(strong) NSMutableArray<BRECapture *> *captures;
 @property(strong) dispatch_queue_t captureQueue;
 @property(strong) NSTimer *captureWatch;
-// Keeps macOS from slowing Broder's timers while it sits behind other apps,
+// Keeps macOS from slowing Origami's timers while it sits behind other apps,
 // which is where a browser recording a meeting often is.
 @property(strong) id<NSObject> captureActivity;
 @property(strong) Class captureSoundClass;
@@ -622,15 +622,15 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
 - (void)refresh {
     if (!self.manager || self.manager.disposed) return;
     BOOL install = [self canInstall];
-    if (!self.add) self.add = [self button:@"Add to Broder" action:@selector(addClicked:)];
+    if (!self.add) self.add = [self button:@"Add to Origami" action:@selector(addClicked:)];
     CGFloat available=MAX(0,NSWidth(self.bounds)-BRToolbarLeading);
     NSUInteger slots=(NSUInteger)floor((available+BRToolbarGap)/(BRToolbarButtonWidth+BRToolbarGap));
     CGFloat addWidth=MIN(BRToolbarInstallWidth,MAX(0,available-BRToolbarButtonWidth-BRToolbarGap));
     self.add.hidden = !install || slots<2; self.add.enabled = !self.manager.busy;
-    self.add.title=addWidth>=110 ? @"Add to Broder" : @"";
+    self.add.title=addWidth>=110 ? @"Add to Origami" : @"";
     self.add.image=addWidth>=110 ? nil : [NSImage imageWithSystemSymbolName:@"plus" accessibilityDescription:nil];
     self.add.imagePosition=addWidth>=110 ? NSNoImage : NSImageOnly;
-    self.add.toolTip=@"Add to Broder";
+    self.add.toolTip=@"Add to Origami";
     [self placeButton:self.add x:0 width:addWidth];
     BREWindow *window = [self.manager windowForNative:self.native];
     NSArray *actions = [self actions];
@@ -690,7 +690,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
 - (void)manage:(id)sender { if (!self.manager.disposed) self.manager.navigate(5, (__bridge void *)self.native, NULL, NULL); }
 - (void)moreClicked:(NSButton *)sender {
     NSMenu *menu = [NSMenu new];
-    if (self.canInstall && self.add.hidden) { NSMenuItem *install=[[NSMenuItem alloc] initWithTitle:@"Add to Broder" action:@selector(addClicked:) keyEquivalent:@""]; install.target=self; install.enabled=!self.manager.busy; [menu addItem:install]; }
+    if (self.canInstall && self.add.hidden) { NSMenuItem *install=[[NSMenuItem alloc] initWithTitle:@"Add to Origami" action:@selector(addClicked:) keyEquivalent:@""]; install.target=self; install.enabled=!self.manager.busy; [menu addItem:install]; }
     for (BREEntry *entry in [self actions]) { NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:entry.extension.displayName ?: entry.identifier action:@selector(menuAction:) keyEquivalent:@""]; item.target = self; item.representedObject = entry.identifier; item.enabled = [self.manager liveTab:[self.manager windowForNative:self.native].active]; NSMenu *extra=[self menuForExtension:entry.identifier]; if (extra) { NSMenuItem *open=item.copy; open.title=@"Open"; [extra insertItem:NSMenuItem.separatorItem atIndex:0]; [extra insertItem:open atIndex:0]; item.submenu=extra; } [menu addItem:item]; }
     if (menu.numberOfItems) [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *manage = [[NSMenuItem alloc] initWithTitle:@"Manage Extensions…" action:@selector(manage:) keyEquivalent:@""]; manage.target=self; [menu addItem:manage];
@@ -705,7 +705,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         _sidebars=[NSMutableDictionary new]; _toolbars=[NSMapTable weakToStrongObjectsMapTable]; _replies=[NSMutableSet new]; _options=[NSMutableDictionary new]; _installError=@"";
         _authFlows=[NSMutableArray new]; _offscreen=[NSMutableDictionary new]; _notifications=[NSMutableDictionary new]; _pages=[NSMutableArray new];
         _captureTickets=[NSMutableDictionary new]; _captureTicketLifetime=10; _captures=[NSMutableArray new]; _captureSoundClass=BRETap.class; _captureHeard=[NSMutableSet new];
-        _captureQueue=dispatch_queue_create("org.libred.broder.tabcapture",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INITIATED,0));
+        _captureQueue=dispatch_queue_create("org.libred.origami.tabcapture",dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INITIATED,0));
     } return self;
 }
 - (BREWindow *)windowForNative:(NSWindow *)native { for (BREWindow *window in self.orderedWindows) if (window.native==native) return window; return nil; }
@@ -755,7 +755,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     if (!BRSidebarAvailable() && ([permissions containsObject:@"sidePanel"] || extension.manifest[@"side_panel"] || extension.manifest[@"sidebar_action"])) [warnings addObject:@"This installed WebKit build does not implement sidebarAction / sidePanel. Extension sidebars cannot open on this system."];
     if ([permissions containsObject:@"tabCapture"]) [warnings addObject:BRCaptureWarning];
     NSMutableArray *denied=[NSMutableArray new]; for (NSString *permission in permissions) if (![BRSupportedPermissions() containsObject:permission]) [denied addObject:permission];
-    if (denied.count) [warnings addObject:[@"Requested permissions unavailable in Broder: " stringByAppendingString:[denied componentsJoinedByString:@", "]]];
+    if (denied.count) [warnings addObject:[@"Requested permissions unavailable in Origami: " stringByAppendingString:[denied componentsJoinedByString:@", "]]];
     if ([package[@"optionalPermissions"] count] || [package[@"optionalHostPermissions"] count]) [warnings addObject:@"Optional permissions are not granted. Runtime permission requests are currently denied."];
     [warnings addObject:@"New tabs are appended to the tab strip. Tab positioning, opener relationships and multiple selection are unsupported."];
     NSMutableDictionary *item=[@{@"scheme":BRExtensionSchemes()[1],@"id":identifier,@"name":extension.displayName ?: package[@"name"] ?: identifier,@"version":extension.version ?: package[@"version"] ?: @"",@"description":extension.displayDescription ?: package[@"description"] ?: @"",@"enabled":@NO,@"icon":BRIcon([extension iconForSize:CGSizeMake(48,48)]) ?: (id)NSNull.null,@"permissions":permissions,@"origins":origins,@"warnings":warnings,@"error":@""} mutableCopy];
@@ -822,7 +822,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     NSURL *directory=[self.packages URLByAppendingPathComponent:entry.identifier isDirectory:YES];
     NSError *compatError=nil;
     if (!BRInstallCompat(directory,&compatError)) {
-        entry.failure=compatError.localizedDescription ?: @"Broder could not prepare this extension's compatibility script.";
+        entry.failure=compatError.localizedDescription ?: @"Origami could not prepare this extension's compatibility script.";
         [self.diagnostics recordExtension:entry.identifier event:@"load-error" message:entry.failure];
         completion(compatError ?: BRError(entry.failure)); return;
     }
@@ -851,7 +851,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         NSSet *supported=BRSupportedPermissions();
         NSSet *reviewed=[NSSet setWithArray:entry.metadata[@"permissions"] ?: @[]];
         for (NSString *permission in extension.requestedPermissions) [context setPermissionStatus:[supported containsObject:permission] && [reviewed containsObject:permission] && (![permission isEqual:@"sidePanel"] || BRSidebarAvailable()) ? WKWebExtensionContextPermissionStatusGrantedExplicitly : WKWebExtensionContextPermissionStatusDeniedExplicitly forPermission:permission];
-        // extension_compat.js reaches Broder through runtime.sendNativeMessage,
+        // extension_compat.js reaches Origami through runtime.sendNativeMessage,
         // which WebKit hides without this permission. No extension that asks for
         // it itself can be installed, and no other host name is ever answered.
         [context setPermissionStatus:WKWebExtensionContextPermissionStatusGrantedExplicitly forPermission:WKWebExtensionPermissionNativeMessaging];
@@ -868,7 +868,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         // Leave a conservative margin and fail closed after slow disk parsing.
         if (startupResume && NSProcessInfo.processInfo.systemUptime-manager.controllerCreatedAt>=4.0) {
             entry.restartRequired=YES;
-            entry.failure=@"Startup took too long to safely restore this extension. Restart Broder to retry; its saved data has been preserved.";
+            entry.failure=@"Startup took too long to safely restore this extension. Restart Origami to retry; its saved data has been preserved.";
             [manager.diagnostics recordExtension:entry.identifier event:@"load.deferred" message:entry.failure];
             [manager.diagnostics forgetContext:context];
             completion(BRError(entry.failure)); [manager publish]; return;
@@ -876,11 +876,11 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         if (![manager.controller loadExtensionContext:context error:&error]) { [manager.diagnostics recordExtension:entry.identifier event:@"load-error" message:error.localizedDescription]; [manager.diagnostics forgetContext:context]; entry.failure=error.localizedDescription ?: @"Extension loading failed."; completion(error ?: BRError(entry.failure)); return; }
         entry.extension=extension; entry.context=context; entry.failure=@""; entry.restartRequired=NO;
         NSMutableArray *warnings=[NSMutableArray new];
-        // Reviews saved before Broder answered these APIs still say it does not.
-        NSArray *answered=@[@"The requested identity API is not supported by Broder.",@"The requested offscreen API is not supported by Broder.",@"Compatibility of the requested idle API has not been verified in Broder.",@"Compatibility of the requested system.display API has not been verified in Broder.",@"The requested tabCapture API is not supported by Broder.",@"Compatibility of the requested tabCapture API has not been verified in Broder."];
-        for (NSString *warning in entry.metadata[@"warnings"]) if (![warning hasPrefix:@"Requested permissions unavailable in Broder:"] && ![answered containsObject:warning]) [warnings addObject:[warning stringByReplacingOccurrencesOfString:@"sync services, context menus and automatic updates" withString:@"sync services and automatic updates"]];
+        // Reviews saved before Origami answered these APIs still say it does not.
+        NSArray *answered=@[@"The requested identity API is not supported by Origami.",@"The requested offscreen API is not supported by Origami.",@"Compatibility of the requested idle API has not been verified in Origami.",@"Compatibility of the requested system.display API has not been verified in Origami.",@"The requested tabCapture API is not supported by Origami.",@"Compatibility of the requested tabCapture API has not been verified in Origami."];
+        for (NSString *warning in entry.metadata[@"warnings"]) if (![warning hasPrefix:@"Requested permissions unavailable in Origami:"] && ![answered containsObject:warning]) [warnings addObject:[warning stringByReplacingOccurrencesOfString:@"sync services, context menus and automatic updates" withString:@"sync services and automatic updates"]];
         NSMutableArray *unavailable=[NSMutableArray new]; for (NSString *permission in reviewed) if (![supported containsObject:permission] || ([permission isEqual:@"sidePanel"] && !BRSidebarAvailable())) [unavailable addObject:permission];
-        if (unavailable.count) [warnings addObject:[@"Requested permissions unavailable in Broder: " stringByAppendingString:[unavailable componentsJoinedByString:@", "]]];
+        if (unavailable.count) [warnings addObject:[@"Requested permissions unavailable in Origami: " stringByAppendingString:[unavailable componentsJoinedByString:@", "]]];
         if ([reviewed containsObject:@"tabCapture"] && ![warnings containsObject:BRCaptureWarning]) [warnings addObject:BRCaptureWarning];
         if (!BRSidebarAvailable() && ([reviewed containsObject:@"sidePanel"] || extension.manifest[@"side_panel"] || extension.manifest[@"sidebar_action"])) {
             NSString *warning=@"This installed WebKit build does not implement sidebarAction / sidePanel. Extension sidebars cannot open on this system.";
@@ -938,7 +938,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         (void)notification;
         BREManager *manager=weakSelf; NSPopover *popover=weakPopover;
         if (!manager || manager.disposed || !popover || manager.popover!=popover) return;
-        [manager.diagnostics recordExtension:manager.popupAction.webExtensionContext.uniqueIdentifier event:@"popup.close" message:@"Closed popup because Broder became inactive."];
+        [manager.diagnostics recordExtension:manager.popupAction.webExtensionContext.uniqueIdentifier event:@"popup.close" message:@"Closed popup because Origami became inactive."];
         [manager closePopup];
     }];
 }
@@ -1163,7 +1163,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
 - (void)webExtensionController:(WKWebExtensionController *)controller promptForPermissionMatchPatterns:(NSSet *)patterns inTab:(id<WKWebExtensionTab>)tab forExtensionContext:(WKWebExtensionContext *)context completionHandler:(void (^)(NSSet<WKWebExtensionMatchPattern *> *,NSDate * _Nullable))completion { completion([NSSet set],nil); }
 - (void)webExtensionController:(WKWebExtensionController *)controller sendMessage:(id)message toApplicationWithIdentifier:(NSString *)identifier forExtensionContext:(WKWebExtensionContext *)context replyHandler:(void (^)(id,NSError *))reply {
     BREEntry *entry=self.entries[context.uniqueIdentifier];
-    // The channel exists for extension_compat.js alone; Broder runs no native hosts.
+    // The channel exists for extension_compat.js alone; Origami runs no native hosts.
     if (self.disposed || ![identifier isEqual:BRCompatHost] || !entry || entry.context!=context || !context.loaded || ![message isKindOfClass:NSDictionary.class]) { reply(nil,BRError(@"Specified native messaging host not found.")); return; }
     [self answerCompat:message entry:entry reply:reply];
 }
@@ -1177,10 +1177,10 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     return ticket;
 }
 // runtime.connectNative, which WebKit shows to every extension that can send
-// a native message, whatever unsupportedAPIs says. Broder runs no native
+// a native message, whatever unsupportedAPIs says. Origami runs no native
 // hosts: the port exists for extension_compat.js, to carry a captured tab to
 // the page that asked for it. WebKit closes it when that page goes away,
-// which is how Broder learns that a capture is over.
+// which is how Origami learns that a capture is over.
 - (void)webExtensionController:(WKWebExtensionController *)controller connectUsingMessagePort:(WKWebExtensionMessagePort *)port forExtensionContext:(WKWebExtensionContext *)context completionHandler:(void (^)(NSError *))completion {
     BREEntry *entry=self.entries[context.uniqueIdentifier];
     if (self.disposed || ![port.applicationIdentifier isEqual:BRCompatHost] || !entry || entry.context!=context || !context.loaded || ![entry.metadata[@"permissions"] containsObject:@"tabCapture"]) { completion(BRError(@"Specified native messaging host not found.")); return; }
@@ -1213,7 +1213,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     BRECaptureTicket *ticket=[body[@"open"] isKindOfClass:NSString.class] ? [self takeCaptureTicket:body[@"open"] extension:identifier] : nil;
     NSDictionary *video=[body[@"video"] isKindOfClass:NSDictionary.class] ? body[@"video"] : nil;
     BOOL audio=[body[@"audio"] isEqual:@YES];
-    // macOS hands over one mix of everything Broder plays, so the sound of one tab is recorded at a time.
+    // macOS hands over one mix of everything Origami plays, so the sound of one tab is recorded at a time.
     if (ticket) for (BRECapture *other in self.captures) if ([other.tab isEqual:ticket.tab] || (audio && other.audio)) ticket=nil;
     if (audio && ticket && (self.captureSoundPermission=BRSoundPermission())==1) { [self reportSoundRefused:identifier tab:ticket.tab]; ticket=nil; }
     WKWebView *web=ticket ? self.tabs[ticket.tab].web : nil;
@@ -1252,7 +1252,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
 - (BRECapture *)soundCapture { for (BRECapture *capture in self.captures) if (capture.audio) return capture; return nil; }
 // What the running captures mean for a tab: 1 when it is recorded, 2 when it
 // is kept silent so that the recording of another tab holds none of its sound,
-// 3 when both, as for a tab recorded in pictures alone. A tab Broder never
+// 3 when both, as for a tab recorded in pictures alone. A tab Origami never
 // told extensions about, as in a private window, is silent like the others.
 - (int)captureState:(NSString *)tab {
     BRECapture *sound=[self soundCapture];
@@ -1261,11 +1261,11 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     return recorded | (sound && !heard)<<1;
 }
 // A recording without its sound helps nobody, so where macOS does not let
-// Broder record sound, such a recording does not start, or stops, and the
+// Origami record sound, such a recording does not start, or stops, and the
 // user reads why.
 - (void)reportSoundRefused:(NSString *)extension tab:(NSString *)tab {
-    [self.diagnostics recordExtension:extension event:@"tabCapture" message:@"macOS does not let Broder record sound, so the tab is not recorded."];
-    NSString *notice=[NSString stringWithFormat:@"macOS does not let Broder record sound, so %@ cannot record this tab. Allow Broder under System Settings › Privacy & Security › Screen & System Audio Recording, then start the recording again.",[self recorder:extension]];
+    [self.diagnostics recordExtension:extension event:@"tabCapture" message:@"macOS does not let Origami record sound, so the tab is not recorded."];
+    NSString *notice=[NSString stringWithFormat:@"macOS does not let Origami record sound, so %@ cannot record this tab. Allow Origami under System Settings › Privacy & Security › Screen & System Audio Recording, then start the recording again.",[self recorder:extension]];
     self.navigate(8,(__bridge void *)self.tabs[tab].window.native,(__bridge void *)tab,(__bridge void *)notice);
 }
 // "Fireflies: AI meeting notes" is "Fireflies" in a menu and in a tab's tooltip.
@@ -1283,7 +1283,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
 // Puts what the user can do about the captures that concern a tab at the top
 // of the menu, in place of what an earlier call put there.
 - (void)fillCaptureMenu:(NSMenu *)menu tab:(NSString *)tab {
-    for (NSMenuItem *item in menu.itemArray) if ([item.identifier isEqual:@"BroderCapture"]) [menu removeItem:item];
+    for (NSMenuItem *item in menu.itemArray) if ([item.identifier isEqual:@"OrigamiCapture"]) [menu removeItem:item];
     int state=[self captureState:tab]; if (!state) return;
     NSMutableArray<NSMenuItem *> *items=[NSMutableArray new]; NSMutableSet<NSString *> *recorders=[NSMutableSet new];
     BOOL heard=[self.captureHeard containsObject:tab];
@@ -1298,7 +1298,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         items.lastObject.representedObject=capture.extension;
     }
     if (menu.numberOfItems) [items addObject:NSMenuItem.separatorItem];
-    for (NSUInteger index=0;index<items.count;index++) { items[index].identifier=@"BroderCapture"; items[index].target=self; [menu insertItem:items[index] atIndex:index]; }
+    for (NSUInteger index=0;index<items.count;index++) { items[index].identifier=@"OrigamiCapture"; items[index].target=self; [menu insertItem:items[index] atIndex:index]; }
 }
 - (void)captureHearClicked:(NSMenuItem *)sender {
     NSString *tab=sender.representedObject;
@@ -1334,11 +1334,11 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
 - (void)tendCaptureSound {
     BRECapture *wanted=[self soundCapture]; pid_t process=0;
     // Not asked yet: macOS asks the user when the tap is made, and the answer may be no.
-    // After a yes Broder listens anew, in case the tap made before it goes on hearing nothing.
+    // After a yes Origami listens anew, in case the tap made before it goes on hearing nothing.
     if (wanted && self.captureSoundPermission==2 && self.captureSoundTicks%48==0 && (self.captureSoundPermission=BRSoundPermission())==0) [self dropCaptureSound];
     if (wanted && self.captureSoundPermission==1) { [self dropCaptureSound]; [self reportSoundRefused:wanted.extension tab:wanted.tab]; [self endCapture:wanted]; return; }
     [self silencePages];
-    // Every page in Broder shares one GPU process, so any tab can name it.
+    // Every page in Origami shares one GPU process, so any tab can name it.
     for (BRETab *tab in self.tabs.allValues) process=process ?: [tab.web _gpuProcessIdentifier];
     if ((self.captureSound || self.captureSoundStarting) && (!wanted || process!=self.captureSoundProcess || self.captureSound.stale)) [self dropCaptureSound];
     __weak BREManager *weakSelf=self;
@@ -1405,7 +1405,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         if (!valid) { capture.shooting=NO; [manager pumpCapture:capture]; return; }
         capture.pixelsPerPoint=CGImageGetWidth(picture)/width;
         CGImageRetain(picture);
-        // Encoding a frame takes milliseconds that Broder's interface should not wait for.
+        // Encoding a frame takes milliseconds that Origami's interface should not wait for.
         dispatch_async(manager.captureQueue,^{
             NSMutableData *jpeg=[NSMutableData new];
             CGImageDestinationRef destination=CGImageDestinationCreateWithData((__bridge CFMutableDataRef)jpeg,(__bridge CFStringRef)UTTypeJPEG.identifier,1,NULL);
@@ -1480,7 +1480,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         if ([parameters[@"consumer"] isEqual:@"missing"]) { reply(nil,BRError(@"Invalid tab specified.")); return; }
         // A tab is always a website here: an extension's own page gets a window, and
         // only such a page runs the script that turns a stream ID into a stream.
-        if (parameters[@"consumer"]) { reply(nil,BRError(@"Broder hands a captured tab only to the extension's own pages, and those are not tabs.")); return; }
+        if (parameters[@"consumer"]) { reply(nil,BRError(@"Origami hands a captured tab only to the extension's own pages, and those are not tabs.")); return; }
         for (BRECapture *capture in self.captures) if ([capture.tab isEqual:tab.identifier]) { reply(nil,BRError(@"Cannot capture a tab with an active stream.")); return; }
         NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
         // A new stream ID for a tab replaces the extension's unused one, as in Chromium.
@@ -1515,7 +1515,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         }
         reply(@{@"displays":displays},nil); return;
     }
-    // Broder keeps an extension's notifications in its log and does not show them yet.
+    // Origami keeps an extension's notifications in its log and does not show them yet.
     NSMutableOrderedSet<NSString *> *shown=self.notifications[identifier] ?: (self.notifications[identifier]=[NSMutableOrderedSet new]);
     NSString *notification=[parameters[@"identifier"] isKindOfClass:NSString.class] ? parameters[@"identifier"] : @"";
     if ([method isEqual:@"notifications.create"] && notification.length && notification.length<=512) {
@@ -1528,12 +1528,12 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     if ([method isEqual:@"notifications.clear"]) { BOOL cleared=[shown containsObject:notification]; [shown removeObject:notification]; reply(@{@"cleared":@(cleared)},nil); return; }
     if ([method isEqual:@"notifications.getAll"]) { reply(@{@"identifiers":shown.array},nil); return; }
     if ([method isEqual:@"notifications.getPermissionLevel"]) { reply(@{@"level":@"granted"},nil); return; }
-    reply(nil,BRError(@"Broder does not answer that request."));
+    reply(nil,BRError(@"Origami does not answer that request."));
 }
 - (void)launchAuthFlow:(NSDictionary *)parameters entry:(BREEntry *)entry reply:(void (^)(id,NSError *))reply {
     NSURL *url=[parameters[@"url"] isKindOfClass:NSString.class] ? [NSURL URLWithString:parameters[@"url"]] : nil;
     if (![@[@"http",@"https"] containsObject:url.scheme.lowercaseString] || !url.host.length) { reply(nil,BRError(@"The authorization page must be an HTTP(S) address.")); return; }
-    // A silent attempt needs a page that redirects by itself. Broder only shows the page.
+    // A silent attempt needs a page that redirects by itself. Origami only shows the page.
     if (![parameters[@"interactive"] isEqual:@YES]) { reply(nil,BRError(@"User interaction required.")); return; }
     for (BREAuthFlow *open in self.authFlows) if ([open.extension isEqual:entry.identifier]) { reply(nil,BRError(@"This extension already has a sign-in window open.")); return; }
     NSSet *before=[NSSet setWithArray:self.orderedWindows];
@@ -1648,7 +1648,7 @@ static BOOL BRUnload(BREManager *manager, BREEntry *entry, NSError **error) {
     if (entry.context.loaded && ![manager.controller unloadExtensionContext:entry.context error:error]) return NO;
     entry.context=nil; entry.extension=nil; return YES;
 }
-void *broder_extensions_create(void *profileURL, void *dataStore, BroderExtensionsChanged changed, BroderExtensionsNavigate navigate) {
+void *origami_extensions_create(void *profileURL, void *dataStore, OrigamiExtensionsChanged changed, OrigamiExtensionsNavigate navigate) {
     NSCAssert(NSThread.isMainThread,@"Extension runtime is main-thread only");
     if (!profileURL || !dataStore || !navigate) return NULL;
     BREManager *manager=[BREManager new]; manager.changed=changed; manager.navigate=navigate;
@@ -1704,7 +1704,7 @@ void *broder_extensions_create(void *profileURL, void *dataStore, BroderExtensio
     for (BREEntry *entry in manager.entries.allValues) if (entry.enabled) [manager loadEntry:entry startupResume:YES completion:^(NSError *loadError) { if (loadError) { entry.failure=loadError.localizedDescription; [manager publish]; } }];
     return (__bridge_retained void *)manager;
 }
-void broder_extensions_destroy(void *pointer) {
+void origami_extensions_destroy(void *pointer) {
     if (!pointer) return;
     BREManager *manager=(__bridge_transfer BREManager *)pointer;
     manager.disposed=YES; manager.changed=NULL; [manager cancelPrepared]; [manager closePopup];
@@ -1717,8 +1717,8 @@ void broder_extensions_destroy(void *pointer) {
     for (BREToolbar *toolbar in manager.toolbars.objectEnumerator) { toolbar.manager=nil; toolbar.glass.effectIsInteractive=NO; toolbar.add.enabled=NO; toolbar.more.enabled=NO; for (NSButton *button in toolbar.buttons.allValues) button.enabled=NO; }
     [manager.entries removeAllObjects]; [manager.tabs removeAllObjects]; [manager.windows removeAllObjects]; manager.orderedWindows=@[]; manager.focused=nil;
 }
-void *broder_extensions_controller(void *pointer) { return (__bridge void *)((__bridge BREManager *)pointer).controller; }
-void broder_extensions_sync(void *pointer, void *snapshot) {
+void *origami_extensions_controller(void *pointer) { return (__bridge void *)((__bridge BREManager *)pointer).controller; }
+void origami_extensions_sync(void *pointer, void *snapshot) {
     BREManager *manager=(__bridge BREManager *)pointer;
     if (!manager || manager.disposed || ![(__bridge id)snapshot isKindOfClass:NSArray.class]) return;
     NSDictionary *oldWindows=[manager.windows copy], *oldTabs=[manager.tabs copy];
@@ -1804,19 +1804,19 @@ void broder_extensions_sync(void *pointer, void *snapshot) {
     [manager refreshSidebars];
     for (BREToolbar *toolbar in manager.toolbars.objectEnumerator) [toolbar refresh];
 }
-void *broder_extensions_toolbar(void *pointer, void *native) {
+void *origami_extensions_toolbar(void *pointer, void *native) {
     BREManager *manager=(__bridge BREManager *)pointer; NSWindow *window=(__bridge NSWindow *)native;
     if (!manager || manager.disposed || !window) return NULL;
     BREToolbar *toolbar=[manager.toolbars objectForKey:window];
     if (!toolbar) { toolbar=[[BREToolbar alloc] initWithFrame:NSMakeRect(0,0,BRToolbarWidth(1),40)]; toolbar.manager=manager; toolbar.native=window; [manager.toolbars setObject:toolbar forKey:window]; }
     [toolbar refresh]; return (__bridge_retained void *)toolbar;
 }
-double broder_extensions_toolbar_width(void *pointer, void *native) {
+double origami_extensions_toolbar_width(void *pointer, void *native) {
     BREManager *manager=(__bridge BREManager *)pointer;
     BREToolbar *toolbar=[manager.toolbars objectForKey:(__bridge NSWindow *)native];
     return toolbar ? [toolbar desiredWidth] : BRToolbarWidth(1);
 }
-void broder_extensions_request(void *pointer, void *methodPointer, void *paramsPointer, void *token, BroderExtensionsReply callback) {
+void origami_extensions_request(void *pointer, void *methodPointer, void *paramsPointer, void *token, OrigamiExtensionsReply callback) {
     BREManager *manager=(__bridge BREManager *)pointer; NSString *method=(__bridge NSString *)methodPointer; NSDictionary *params=(__bridge NSDictionary *)paramsPointer;
     BREReply *reply=[BREReply new]; reply.token=token; reply.callback=callback; reply.manager=manager;
     if (!callback) return;
@@ -1872,7 +1872,7 @@ void broder_extensions_request(void *pointer, void *methodPointer, void *paramsP
             entry.enabled=YES; entry.restartRequired=YES; entry.failure=@"";
             NSError *error=nil;
             if (![manager save:&error]) { entry.enabled=previousEnabled; entry.restartRequired=NO; entry.failure=previousFailure; [reply finish:nil error:error]; return; }
-            [manager.diagnostics recordExtension:entry.identifier event:@"enable.pending" message:@"Extension will enable after restarting Broder, preserving its stored data."];
+            [manager.diagnostics recordExtension:entry.identifier event:@"enable.pending" message:@"Extension will enable after restarting Origami, preserving its stored data."];
             [reply finish:[manager snapshot] error:nil]; [manager publish]; return;
         }
         NSError *error; BOOL wasEnabled=entry.enabled; BOOL requiredRestart=entry.restartRequired;
@@ -1906,7 +1906,7 @@ void broder_extensions_request(void *pointer, void *methodPointer, void *paramsP
     [reply finish:nil error:BRError(@"Unknown extension operation or invalid parameters.")];
 }
 
-bool broder_extensions_claims_navigation(void *pointer, void *webPointer, void *urlPointer) {
+bool origami_extensions_claims_navigation(void *pointer, void *webPointer, void *urlPointer) {
     BREManager *manager=(__bridge BREManager *)pointer; WKWebView *web=(__bridge WKWebView *)webPointer; NSURL *url=(__bridge NSURL *)urlPointer;
     if (!manager || manager.disposed || !manager.authFlows.count || !web || ![url isKindOfClass:NSURL.class] || ![url.scheme.lowercaseString isEqual:@"https"]) return false;
     for (BREAuthFlow *flow in manager.authFlows.copy) {
@@ -1916,37 +1916,37 @@ bool broder_extensions_claims_navigation(void *pointer, void *webPointer, void *
     return false;
 }
 
-void *broder_extensions_sidebar(void *pointer, void *native) {
+void *origami_extensions_sidebar(void *pointer, void *native) {
     BREManager *manager=(__bridge BREManager *)pointer; BREWindow *window=[manager windowForNative:(__bridge NSWindow *)native];
     if (!manager || manager.disposed || ![manager liveTab:window.active]) return NULL;
     return (__bridge void *)manager.sidebars[window.identifier];
 }
-double broder_extensions_sidebar_width(void *pointer, void *native) { return broder_extensions_sidebar(pointer,native) ? 360 : 0; }
-int broder_extensions_capture_state(void *pointer, void *identifier) {
+double origami_extensions_sidebar_width(void *pointer, void *native) { return origami_extensions_sidebar(pointer,native) ? 360 : 0; }
+int origami_extensions_capture_state(void *pointer, void *identifier) {
     BREManager *manager=(__bridge BREManager *)pointer;
     return !manager || manager.disposed || ![(__bridge id)identifier isKindOfClass:NSString.class] ? 0 : [manager captureState:(__bridge NSString *)identifier];
 }
-void *broder_extensions_capture_note(void *pointer, void *identifier) {
+void *origami_extensions_capture_note(void *pointer, void *identifier) {
     BREManager *manager=(__bridge BREManager *)pointer;
     return !manager || manager.disposed || ![(__bridge id)identifier isKindOfClass:NSString.class] ? NULL : (__bridge void *)[manager captureNote:(__bridge NSString *)identifier];
 }
-void broder_extensions_capture_menu(void *pointer, void *identifier, void *menu) {
+void origami_extensions_capture_menu(void *pointer, void *identifier, void *menu) {
     NSMenu *target=(__bridge NSMenu *)menu;
     if (![target isKindOfClass:NSMenu.class]) return;
     BREManager *manager=(__bridge BREManager *)pointer;
     if (!manager || manager.disposed || ![(__bridge id)identifier isKindOfClass:NSString.class]) {
-        for (NSMenuItem *item in target.itemArray) if ([item.identifier isEqual:@"BroderCapture"]) [target removeItem:item];
+        for (NSMenuItem *item in target.itemArray) if ([item.identifier isEqual:@"OrigamiCapture"]) [target removeItem:item];
         return;
     }
     [manager fillCaptureMenu:target tab:(__bridge NSString *)identifier];
 }
-void *broder_extensions_tab_menu(void *pointer, void *identifier) {
+void *origami_extensions_tab_menu(void *pointer, void *identifier) {
     BREManager *manager=(__bridge BREManager *)pointer;
     if (!manager || manager.disposed || ![(__bridge id)identifier isKindOfClass:NSString.class]) return NULL;
     return (__bridge_retained void *)[manager tabMenu:manager.tabs[(__bridge NSString *)identifier]];
 }
 
-bool broder_extensions_allows_subframe(void *pointer, void *webPointer, void *urlPointer) {
+bool origami_extensions_allows_subframe(void *pointer, void *webPointer, void *urlPointer) {
     BREManager *manager=(__bridge BREManager *)pointer; WKWebView *web=(__bridge WKWebView *)webPointer; NSURL *url=(__bridge NSURL *)urlPointer;
     if (!manager || manager.disposed || ![web isKindOfClass:WKWebView.class] || ![url isKindOfClass:NSURL.class] || ![BRExtensionSchemes() containsObject:url.scheme ?: @""] || url.user.length || url.password.length || url.port) return false;
     BRETab *tab=nil; for (BRETab *candidate in manager.tabs.allValues) if (candidate.web==web && [manager liveTab:candidate]) { tab=candidate; break; }

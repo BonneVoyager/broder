@@ -52,9 +52,9 @@ export function extensionFixture() {
     description: 'Tools for reading pages.', enabled: true, active: true, restartRequired: false, icon: null,
     permissions: ['storage', 'activeTab'], origins: ['https://example.com/*'],
     warnings: ['Some WebKit APIs differ from Chrome.'], error: '',
-    logPath: '/Users/example/Library/Logs/Broder/Extensions/abcdefghijklmnopabcdefghijklmnop.log',
+    logPath: '/Users/example/Library/Logs/Origami/Extensions/abcdefghijklmnopabcdefghijklmnop.log',
   };
 }
 export function extensionsFixture() {
-  return { items: [], pending: null, busy: false, private: false, installError: '', logPath: '/Users/example/Library/Logs/Broder/extensions.log' };
+  return { items: [], pending: null, busy: false, private: false, installError: '', logPath: '/Users/example/Library/Logs/Origami/extensions.log' };
 }

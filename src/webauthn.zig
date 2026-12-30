@@ -16,11 +16,11 @@ extern "c" fn ivar_getTypeEncoding(Ivar) [*:0]const u8;
 extern "c" fn ivar_getOffset(Ivar) isize;
 extern "c" fn objc_getAssociatedObject(Id, *const anyopaque) Id;
 extern "c" fn objc_setAssociatedObject(Id, *const anyopaque, Id, usize) void;
-extern "c" fn broder_block_copy(Id) Id;
-extern "c" fn broder_block_release(Id) void;
-extern "c" fn broder_alert_done(Id) void;
-extern "c" fn broder_webauthn_invoke(Id, Id) void;
-extern "c" fn broder_webauthn_authorization(Id) Id;
+extern "c" fn origami_block_copy(Id) Id;
+extern "c" fn origami_block_release(Id) void;
+extern "c" fn origami_alert_done(Id) void;
+extern "c" fn origami_webauthn_invoke(Id, Id) void;
+extern "c" fn origami_webauthn_authorization(Id) Id;
 
 extern "c" var ASAuthorizationErrorDomain: Id;
 var invocation_key: u8 = 0;
@@ -82,8 +82,8 @@ pub fn available() bool {
 }
 pub fn register(view: Id, handler: Id) bool {
     if (!available()) return false;
-    const copy = broder_block_copy(handler);
-    defer broder_block_release(copy);
+    const copy = origami_block_copy(handler);
+    defer origami_block_release(copy);
     send(handlers, "setObject:forKey:", void, .{ copy, view });
     return true;
 }
@@ -156,9 +156,9 @@ fn cancelController(controller: Id, selector: o.Sel) callconv(.c) void {
         original(original_cancel, controller, selector);
         return;
     }
-    const callback = broder_block_copy(send(operation, "cancellationHandler", Id, .{}));
-    defer broder_block_release(callback);
-    if (callback != null) broder_alert_done(callback);
+    const callback = origami_block_copy(send(operation, "cancellationHandler", Id, .{}));
+    defer origami_block_release(callback);
+    if (callback != null) origami_alert_done(callback);
     finish(operation, null, authError(true));
 }
 pub fn finish(operation: Id, response: Id, err: Id) void {
@@ -176,18 +176,18 @@ pub fn finish(operation: Id, response: Id, err: Id) void {
     objc_setAssociatedObject(controller, &invocation_key, null, 1);
     send(pending, "removeObject:", void, .{operation});
     send(operation, "setController:", void, .{@as(Id, null)});
-    const authorization = if (response != null and err == null) broder_webauthn_authorization(response) else null;
+    const authorization = if (response != null and err == null) origami_webauthn_authorization(response) else null;
     if (authorization != null) send(delegate, "authorizationController:didCompleteWithAuthorization:", void, .{ controller, authorization }) else send(delegate, "authorizationController:didCompleteWithError:", void, .{ controller, err orelse authError(false) });
 }
-export fn broder_webauthn_deliver(operation: Id) void {
+export fn origami_webauthn_deliver(operation: Id) void {
     if (send(operation, "completed", bool, .{})) return;
-    const handler = broder_block_copy(send(operation, "handler", Id, .{}));
-    defer broder_block_release(handler);
+    const handler = origami_block_copy(send(operation, "handler", Id, .{}));
+    defer origami_block_release(handler);
     send(operation, "setHandler:", void, .{@as(Id, null)});
-    if (handler != null) broder_webauthn_invoke(handler, operation);
+    if (handler != null) origami_webauthn_invoke(handler, operation);
 }
 // C callers need entry points, but the app calls the Zig functions directly.
-export fn broder_webauthn_finish(operation: Id, response: Id, err: Id) void {
+export fn origami_webauthn_finish(operation: Id, response: Id, err: Id) void {
     finish(operation, response, err);
 }
 export fn BRWebAuthnIsAvailable() bool {

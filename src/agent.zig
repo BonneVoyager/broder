@@ -30,16 +30,16 @@ const alloc = std.heap.c_allocator;
 extern "c" fn getenv([*:0]const u8) ?[*:0]const u8;
 extern "c" fn dispatch_async_f(queue: *anyopaque, context: ?*anyopaque, work: *const fn (?*anyopaque) callconv(.c) void) void;
 extern "c" var _dispatch_main_q: anyopaque;
-extern "c" fn broder_agent_realm_create(Id, *const fn (Id) callconv(.c) Id, *const fn (Id) callconv(.c) void, bool) Id;
-extern "c" fn broder_agent_realm_send(Id, Id) void;
-extern "c" fn broder_agent_realm_destroy(Id) void;
-extern "c" fn broder_agent_process_spawn(c_long, Id, Id, Id, Id, *const fn (c_long, c_int, Id, c_long) callconv(.c) void) Id;
-extern "c" fn broder_agent_process_write(c_long, Id) void;
-extern "c" fn broder_agent_process_kill(c_long) void;
-extern "c" fn broder_agent_processes_stop() void;
-extern "c" fn broder_agent_process_count() c_ulong;
+extern "c" fn origami_agent_realm_create(Id, *const fn (Id) callconv(.c) Id, *const fn (Id) callconv(.c) void, bool) Id;
+extern "c" fn origami_agent_realm_send(Id, Id) void;
+extern "c" fn origami_agent_realm_destroy(Id) void;
+extern "c" fn origami_agent_process_spawn(c_long, Id, Id, Id, Id, *const fn (c_long, c_int, Id, c_long) callconv(.c) void) Id;
+extern "c" fn origami_agent_process_write(c_long, Id) void;
+extern "c" fn origami_agent_process_kill(c_long) void;
+extern "c" fn origami_agent_processes_stop() void;
+extern "c" fn origami_agent_process_count() c_ulong;
 
-/// The agents Broder can launch. The realm names one of these; what runs is
+/// The agents Origami can launch. The realm names one of these; what runs is
 /// decided here alone.
 pub const Harness = enum {
     codex,
@@ -63,12 +63,12 @@ pub const Harness = enum {
     /// Environment variable naming the executable, ahead of any search.
     fn override(self: Harness) [*:0]const u8 {
         return switch (self) {
-            .codex => "BRODER_CODEX_PATH",
+            .codex => "ORIGAMI_CODEX_PATH",
         };
     }
 };
 
-/// What the Agent setting can name: a harness Broder launches, or a chat
+/// What the Agent setting can name: a harness Origami launches, or a chat
 /// website that takes the question in its address and needs nothing installed.
 pub const Provider = enum {
     codex,
@@ -160,7 +160,7 @@ var threaded_ready = false;
 /// unavailable and searches on the search engine.
 pub fn start(db: sql.Database, profile: Id) void {
     if (state != null) return;
-    run(db, profile) catch |err| std.debug.print("Broder agent: {s}\n", .{@errorName(err)});
+    run(db, profile) catch |err| std.debug.print("Origami agent: {s}\n", .{@errorName(err)});
 }
 fn run(db: sql.Database, profile: Id) !void {
     if (!threaded_ready) {
@@ -189,18 +189,18 @@ fn run(db: sql.Database, profile: Id) !void {
     j.set(config, "workspace", workspace);
     j.set(config, "version", if (version != null) version else str("0.0.0"));
     // How long an unused agent process is kept, in seconds, when the default does not suit.
-    if (getenv("BRODER_AGENT_IDLE")) |text| {
+    if (getenv("ORIGAMI_AGENT_IDLE")) |text| {
         const seconds = std.fmt.parseFloat(f64, std.mem.span(text)) catch 0;
         if (seconds > 0 and seconds <= 86400) j.set(config, "idle", j.number(seconds * 1000));
     }
-    const realm = broder_agent_realm_create(config, realmAsset, receive, getenv("BRODER_AGENT_DEBUG") != null) orelse return error.AgentRealmUnavailable;
+    const realm = origami_agent_realm_create(config, realmAsset, receive, getenv("ORIGAMI_AGENT_DEBUG") != null) orelse return error.AgentRealmUnavailable;
     state = .{ .server = server, .realm = realm, .workspace = o.retain(workspace), .origin = o.retain(origin) };
 }
 pub fn stop() void {
     var s = state orelse return;
     state = null;
-    broder_agent_processes_stop();
-    broder_agent_realm_destroy(s.realm);
+    origami_agent_processes_stop();
+    origami_agent_realm_destroy(s.realm);
     s.server.stop();
     var exchanges = s.exchanges.valueIterator();
     while (exchanges.next()) |exchange| exchange.*.end();
@@ -221,7 +221,7 @@ pub fn ready(harness: Harness) bool {
 }
 /// One agent process runs per harness in use, and none once it has been idle.
 pub fn processes() usize {
-    return broder_agent_process_count();
+    return origami_agent_process_count();
 }
 /// A question for `harness` is about to be asked: its process is started, or
 /// kept, and a thread is prepared, so the answer begins without delay. Cheap to
@@ -235,7 +235,7 @@ pub fn warm(harness: Harness) void {
     const message = j.object();
     j.set(message, "type", str("warm"));
     j.set(message, "harness", str(@tagName(harness)));
-    broder_agent_realm_send(s.realm, message);
+    origami_agent_realm_send(s.realm, message);
 }
 /// Starts a chat that asks `prompt`, and returns the address a tab loads to
 /// follow it. The address is the only handle to the chat and cannot be guessed;
@@ -249,7 +249,7 @@ pub fn ask(harness: Harness, prompt: []const u8) Id {
     j.set(message, "id", id);
     j.set(message, "harness", str(@tagName(harness)));
     j.set(message, "prompt", text);
-    broder_agent_realm_send(s.realm, message);
+    origami_agent_realm_send(s.realm, message);
     var path: [64]u8 = undefined;
     const prefix = std.fmt.bufPrint(&path, "/{s}/threads/", .{@tagName(harness)}) catch return null;
     const address = send(send(s.origin, "stringByAppendingString:", Id, .{str(prefix)}), "stringByAppendingString:", Id, .{id});
@@ -267,7 +267,7 @@ pub fn left(address: []const u8, next: []const u8) void {
     j.set(message, "type", str("chat.close"));
     j.set(message, "id", str(id));
     if (chatId(s, next)) |shown| j.set(message, "next", str(shown));
-    broder_agent_realm_send(s.realm, message);
+    origami_agent_realm_send(s.realm, message);
 }
 /// The chat `address` names, if it is a chat page of this server.
 fn chatId(s: *const State, address: []const u8) ?[]const u8 {
@@ -353,7 +353,7 @@ fn requestedOnMain(context: ?*anyopaque) callconv(.c) void {
     j.set(message, "headers", headers);
     if (exchange.body.len > 0) j.set(message, "body", str(exchange.body) orelse return reject(exchange, 400));
     s.exchanges.put(alloc, exchange.id, exchange) catch return reject(exchange, 503);
-    broder_agent_realm_send(s.realm, message);
+    origami_agent_realm_send(s.realm, message);
 }
 fn abortedOnMain(context: ?*anyopaque) callconv(.c) void {
     const s = if (state) |*running| running else return;
@@ -362,7 +362,7 @@ fn abortedOnMain(context: ?*anyopaque) callconv(.c) void {
     const message = j.object();
     j.set(message, "type", str("http.abort"));
     j.set(message, "id", j.number(@floatFromInt(id)));
-    broder_agent_realm_send(s.realm, message);
+    origami_agent_realm_send(s.realm, message);
     entry.value.end();
 }
 
@@ -389,16 +389,16 @@ fn receive(message: Id) callconv(.c) void {
         spawn(s, @intCast(process), j.string(j.get(message, "harness")) catch "");
     } else if (std.mem.eql(u8, op, "process.write")) {
         const data = j.get(message, "data");
-        if (j.is(data, "NSString")) broder_agent_process_write(@intCast(integer(message, "process") orelse return), data);
+        if (j.is(data, "NSString")) origami_agent_process_write(@intCast(integer(message, "process") orelse return), data);
     } else if (std.mem.eql(u8, op, "process.kill")) {
-        broder_agent_process_kill(@intCast(integer(message, "process") orelse return));
+        origami_agent_process_kill(@intCast(integer(message, "process") orelse return));
     } else if (std.mem.eql(u8, op, "log")) {
         const level = j.string(j.get(message, "level")) catch "info";
-        if (!std.mem.eql(u8, level, "debug") or getenv("BRODER_AGENT_DEBUG") != null)
-            std.debug.print("Broder agent [{s}]: {s}\n", .{ level, j.string(j.get(message, "message")) catch "" });
+        if (!std.mem.eql(u8, level, "debug") or getenv("ORIGAMI_AGENT_DEBUG") != null)
+            std.debug.print("Origami agent [{s}]: {s}\n", .{ level, j.string(j.get(message, "message")) catch "" });
     } else if (std.mem.eql(u8, op, "reset")) {
         // The realm crashed and restarts empty: its children and answers are void.
-        broder_agent_processes_stop();
+        origami_agent_processes_stop();
         var exchanges = s.exchanges.valueIterator();
         while (exchanges.next()) |exchange| exchange.*.end();
         s.exchanges.clearRetainingCapacity();
@@ -420,7 +420,7 @@ fn spawn(s: *State, process: c_long, name: []const u8) void {
     for (install_directories) |directory| send(search_path, "addObject:", void, .{send(str(directory), "stringByExpandingTildeInPath", Id, .{})});
     send(search_path, "addObject:", void, .{str("/usr/bin:/bin:/usr/sbin:/sbin")});
     send(environment, "setObject:forKey:", void, .{ send(search_path, "componentsJoinedByString:", Id, .{str(":")}), str("PATH") });
-    const failure = broder_agent_process_spawn(process, path, arguments, environment, s.workspace, processEvent);
+    const failure = origami_agent_process_spawn(process, path, arguments, environment, s.workspace, processEvent);
     if (failure != null) processEvent(process, 2, failure, -1);
 }
 /// Output (0 stdout, 1 stderr) or the end (2) of a harness child.
@@ -436,7 +436,7 @@ fn processEvent(process: c_long, kind: c_int, data: Id, code: c_long) callconv(.
     }));
     if (data != null) j.set(message, if (kind == 2) "message" else "data", data);
     if (kind == 2 and code >= 0) j.set(message, "code", j.number(@floatFromInt(code)));
-    broder_agent_realm_send(s.realm, message);
+    origami_agent_realm_send(s.realm, message);
 }
 
 test "agent page assets resolve chat documents and bundled files only" {

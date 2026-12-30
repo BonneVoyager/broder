@@ -18,7 +18,7 @@ fn checkInsets(insets: Insets) LayoutError!void {
 }
 fn node(parent: ui.View, frame: ui.Rect) ui.View {
     ui.register();
-    const value = n.view("BroderView", frame);
+    const value = n.view("OrigamiView", frame);
     n.add(ui.native.id(parent), value);
     o.release(value);
     return ui.native.view(value);

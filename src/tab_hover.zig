@@ -13,7 +13,7 @@ pub fn register() void {
     if (registered) return;
     registered = true;
     owners = o.retain(send(o.cls("NSHashTable"), "weakObjectsHashTable", Id, .{}));
-    const class = o.cls("BroderTabButton");
+    const class = o.cls("OrigamiTabButton");
     inline for (.{
         .{ "hideHoverPreview", &hide, "v@:" },
         .{ "showHoverPreview", &show, "v@:" },
@@ -34,7 +34,7 @@ fn hide(button: Id, _: o.Sel) callconv(.c) void {
     if (owner() == button) send(owners, "removeAllObjects", void, .{});
     send(send(o.cls("NSNotificationCenter"), "defaultCenter", Id, .{}), "removeObserver:", void, .{button});
     const panel = send(button, "hoverOverlay", Id, .{});
-    drag.broder_tab_overlay_hide(panel);
+    drag.origami_tab_overlay_hide(panel);
     send(button, "setHoverOverlay:", void, .{@as(Id, null)});
 }
 
@@ -82,7 +82,7 @@ fn show(button: Id, selector: o.Sel) callconv(.c) void {
     const screen = send(send(window, "screen", Id, .{}), "visibleFrame", o.Rect, .{});
     const vertical = send(send(button, "strip", Id, .{}), "vertical", bool, .{});
     const frame = previewFrame(tab, screen, vertical);
-    const panel = drag.broder_tab_overlay_create(frame, image, o.rect(0, 0, 320, 220));
+    const panel = drag.origami_tab_overlay_create(frame, image, o.rect(0, 0, 320, 220));
     defer o.release(panel);
     send(panel, "setHasShadow:", void, .{true});
     send(panel, "setLevel:", void, .{@as(isize, 3)}); // NSFloatingWindowLevel

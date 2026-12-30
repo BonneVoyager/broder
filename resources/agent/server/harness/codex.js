@@ -3,7 +3,7 @@
 // `codex app-server generate-ts`.
 //
 // Codex saves threads itself (`~/.codex/sessions`), so a chat's thread id
-// reopens the conversation after the server, or Broder, has restarted.
+// reopens the conversation after the server, or Origami, has restarted.
 //
 // Codex needs about a second to prepare a new thread, so the server starts
 // with a spare thread as soon as a question is about to be asked, keeps a
@@ -24,7 +24,7 @@ export const instant = { model: 'gpt-6-sol', effort: 'low' };
 const modelPages = 5;
 
 const instructions = [
-  'You are answering from the address bar of the Broder web browser, where you take the place of a search engine.',
+  'You are answering from the address bar of the Origami web browser, where you take the place of a search engine.',
   'Answer the question directly and concisely in Markdown. Lead with the answer; skip preamble and offers of further help.',
   'Search the web when the answer needs current, local or sourced information, and link the pages you relied on.',
   'You are not working on a coding task: do not inspect, create or change files unless the user explicitly asks about this computer.',
@@ -130,7 +130,7 @@ export function createCodex({ spawn, workspace, client, idle = idleTimeout, log 
       onRequest: method => {
         if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') return { decision: 'decline' };
         if (method === 'execCommandApproval' || method === 'applyPatchApproval') return { decision: 'denied' };
-        throw new RpcError({ code: -32601, message: `Broder does not support ${method}.` });
+        throw new RpcError({ code: -32601, message: `Origami does not support ${method}.` });
       },
       onInvalid: line => log('debug', `codex: unparsed output: ${line.slice(0, 200)}`),
     });
@@ -420,7 +420,7 @@ export function createCodex({ spawn, workspace, client, idle = idleTimeout, log 
         },
         /**
          * The saved conversation as chat items, or null when Codex has no such
-         * thread or Broder did not start it: a chat page must not be a way into
+         * thread or Origami did not start it: a chat page must not be a way into
          * the user's other Codex work.
          */
         async history() {

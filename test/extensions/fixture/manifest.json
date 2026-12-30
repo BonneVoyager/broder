@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "Broder original compatibility fixture",
-  "description": "Original offline fixture for Broder's public WebKit API compatibility research.",
+  "name": "Origami original compatibility fixture",
+  "description": "Original offline fixture for Origami's public WebKit API compatibility research.",
   "version": "1.0.0",
   "permissions": ["storage", "tabs", "activeTab", "declarativeNetRequest"],
   "host_permissions": ["http://127.0.0.1/*"],

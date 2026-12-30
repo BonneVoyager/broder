@@ -4,13 +4,13 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 
-static NSString *const BRTintLayer = @"BroderTint";
-static NSString *const BRRimLayer = @"BroderRim";
-static NSString *const BRShadowLayer = @"BroderShadow";
+static NSString *const BRTintLayer = @"OrigamiTint";
+static NSString *const BRRimLayer = @"OrigamiRim";
+static NSString *const BRShadowLayer = @"OrigamiShadow";
 
 // Assigning windowBackgroundColor itself makes AppKit install a full-window
 // NSVisualEffectView. Resolve its solid color for the current appearance.
-NSColor *broder_appearance_window_color(void) {
+NSColor *origami_appearance_window_color(void) {
     static NSColor *color;
     if (!color) color = [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
         return [NSColor.windowBackgroundColor colorWithAlphaComponent:1];
@@ -37,7 +37,7 @@ static void endpoints(CAGradientLayer *layer, double degrees) {
     layer.endPoint = CGPointMake(0.5 + dx, flipped ? 0.5 + dy : 0.5 - dy);
 }
 
-void broder_appearance_tint(NSView *view, double r1, double g1, double b1, double r2, double g2, double b2, double strength, double angle) {
+void origami_appearance_tint(NSView *view, double r1, double g1, double b1, double r2, double g2, double b2, double strength, double angle) {
     view.wantsLayer = YES;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -76,7 +76,7 @@ static CGImageRef noise(void) {
     return image;
 }
 
-void broder_appearance_grain(NSView *view, double amount) {
+void origami_appearance_grain(NSView *view, double amount) {
     view.wantsLayer = YES;
     if (!view.layer.backgroundColor) {
         NSImage *tile = [[NSImage alloc] initWithCGImage:noise() size:NSMakeSize(64, 64)];
@@ -86,7 +86,7 @@ void broder_appearance_grain(NSView *view, double amount) {
 }
 
 /// Keeps the tint gradient filling its view after the window resizes.
-void broder_appearance_fill(NSView *view) {
+void origami_appearance_fill(NSView *view) {
     CALayer *layer = named(view.layer, BRTintLayer);
     if (!layer || CGRectEqualToRect(layer.frame, view.layer.bounds)) return;
     [CATransaction begin];
@@ -97,7 +97,7 @@ void broder_appearance_fill(NSView *view) {
 
 /// border: 0 none, 1 subtle hairline (drawn by the content layer), 2 gradient rim.
 /// The rim takes the tint colors when supplied (a < 0 means untinted).
-void broder_appearance_frame(NSView *content, NSView *shadow, long border, double amount, bool visible, double r1, double g1, double b1, double r2, double g2, double b2, double tinted) {
+void origami_appearance_frame(NSView *content, NSView *shadow, long border, double amount, bool visible, double r1, double g1, double b1, double r2, double g2, double b2, double tinted) {
     CAGradientLayer *rim = (CAGradientLayer *)named(content.layer, BRRimLayer);
     if (!shadow && border != 2 && !rim) return;
     const CGFloat radius = content.layer.cornerRadius;

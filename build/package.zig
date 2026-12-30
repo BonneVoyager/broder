@@ -25,7 +25,7 @@ fn copyBundle(init: std.process.Init, source_path: []const u8, destination: []co
         .directory => try output.createDirPath(io, entry.path),
         .file => try source.copyFile(entry.path, output, entry.path, io, .{
             .make_path = true,
-            .permissions = .fromMode(if (std.mem.eql(u8, entry.path, "Contents/MacOS/Broder")) 0o755 else 0o644),
+            .permissions = .fromMode(if (std.mem.eql(u8, entry.path, "Contents/MacOS/Origami")) 0o755 else 0o644),
         }),
         else => return error.UnexpectedBundleEntry,
     };
@@ -39,7 +39,7 @@ fn sign(init: std.process.Init, args: []const [:0]const u8) !void {
     };
     const output = args[5];
     try copyBundle(init, args[2], output);
-    try run(init, &.{ args[6], "--force", "--sign", args[4], "--identifier", "org.libred.broder", "--entitlements", args[3], "--options", "runtime", "--timestamp=none", output });
+    try run(init, &.{ args[6], "--force", "--sign", args[4], "--identifier", "org.libred.origami", "--entitlements", args[3], "--options", "runtime", "--timestamp=none", output });
     try run(init, &.{ args[6], "--verify", "--strict", output });
 }
 
@@ -53,10 +53,10 @@ fn publish(init: std.process.Init, args: []const [:0]const u8) !void {
     try Dir.cwd().createDirPath(io, parent);
     var nonce: [8]u8 = undefined;
     io.random(&nonce);
-    const temporary = try std.fmt.allocPrint(arena, "{s}/.broder-bundle-{s}", .{ parent, std.fmt.bytesToHex(nonce, .lower) });
+    const temporary = try std.fmt.allocPrint(arena, "{s}/.origami-bundle-{s}", .{ parent, std.fmt.bytesToHex(nonce, .lower) });
     try Dir.cwd().createDir(io, temporary, .fromMode(0o700));
     defer Dir.cwd().deleteTree(io, temporary) catch {};
-    const staged = try std.fs.path.join(arena, &.{ temporary, "Broder.app" });
+    const staged = try std.fs.path.join(arena, &.{ temporary, "Origami.app" });
     try copyBundle(init, args[2], staged);
     try run(init, &.{ args[4], "--verify", "--strict", staged });
 
