@@ -15,6 +15,9 @@ static BOOL documentURL(NSURL *url) {
 static NSString *assetKey(NSURL *url) {
     // Compare exact serialization, not decoded filesystem paths. Encodings, ports,
     // credentials, queries and fragments are deliberately outside the allowlist.
+    // The Zig asset callback matches each complete icon key against the embedded previews.
+    if ([url.absoluteString hasPrefix:@"origami://settings/icons/"] && [url.absoluteString hasSuffix:@".webp"])
+        return [url.absoluteString substringFromIndex:@"origami://".length];
     for (NSString *host in @[@"settings", @"history", @"extensions", @"bookmarks"]) {
         NSString *base = [NSString stringWithFormat:@"origami://%@/", host];
         if ([url.absoluteString isEqual:base]) return [host stringByAppendingString:@"/index.html"];
@@ -163,7 +166,8 @@ static NSString *assetKey(NSURL *url) {
         [task didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorResourceUnavailable userInfo:nil]];
         return;
     }
-    NSString *type = [key hasSuffix:@".html"] ? @"text/html; charset=utf-8" : [key hasSuffix:@".css"] ? @"text/css; charset=utf-8" : @"text/javascript; charset=utf-8";
+    NSString *type = [key hasSuffix:@".webp"] ? @"image/webp" :
+        [key hasSuffix:@".html"] ? @"text/html; charset=utf-8" : [key hasSuffix:@".css"] ? @"text/css; charset=utf-8" : @"text/javascript; charset=utf-8";
     NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{@"Content-Type":type, @"Content-Security-Policy":policy, @"X-Content-Type-Options":@"nosniff", @"Cache-Control":@"no-store"}];
     [task didReceiveResponse:response];
     if (![self.tasks containsObject:task]) return;

@@ -8,6 +8,22 @@ static NSString *const BRTintLayer = @"OrigamiTint";
 static NSString *const BRRimLayer = @"OrigamiRim";
 static NSString *const BRShadowLayer = @"OrigamiShadow";
 
+// Draw with the window's current colors so the address field follows changes
+// to macOS appearance and lets the sidebar's tint show through.
+@interface OrigamiSidebarAddress : NSView
+@end
+@implementation OrigamiSidebarAddress
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 0.25, 0.25) xRadius:11 yRadius:11];
+    [[NSColor.labelColor colorWithAlphaComponent:0.065] setFill];
+    [path fill];
+    [[NSColor.labelColor colorWithAlphaComponent:0.12] setStroke];
+    path.lineWidth = 0.5;
+    [path stroke];
+}
+@end
+
 // Assigning windowBackgroundColor itself makes AppKit install a full-window
 // NSVisualEffectView. Resolve its solid color for the current appearance.
 NSColor *origami_appearance_window_color(void) {

@@ -8,6 +8,7 @@ const palette_chrome = @import("palette_chrome.zig");
 const tab_cell = @import("tab_cell.zig");
 const page_contents = @import("page_contents.zig");
 const tab_strip = @import("tab_strip.zig");
+const sidebar_ui = @import("sidebar_toolbar.zig");
 const tab_trails = @import("tab_trails.zig");
 const tab_motion = @import("tab_animation.zig");
 const tab_drag = @import("tab_drag.zig");
@@ -128,8 +129,27 @@ extern "c" fn origami_appearance_frame(Id, Id, c_long, f64, bool, f64, f64, f64,
 fn channels(color: chrome_look.Color) [3]f64 {
     return .{ @as(f64, @floatFromInt(color.r)) / 255, @as(f64, @floatFromInt(color.g)) / 255, @as(f64, @floatFromInt(color.b)) / 255 };
 }
+fn newAppIcon(icon: chrome_look.AppIcon) Id {
+    // Passing nil to AppKit restores the bundle's Classic icon.
+    if (icon == .classic) return null;
+    if (@import("build_options").bundle_icons) {
+        const bundle = send(o.cls("NSBundle"), "mainBundle", Id, .{});
+        const resource = send(bundle, "URLForResource:withExtension:subdirectory:", Id, .{ str(@tagName(icon)), str("webp"), str("AppIcons") }) orelse return null;
+        return send(send(o.cls("NSImage"), "alloc", Id, .{}), "initWithContentsOfURL:", Id, .{resource});
+    }
+    const bytes = icon.embeddedAlternate() orelse return null;
+    const data = send(o.cls("NSData"), "dataWithBytesNoCopy:length:freeWhenDone:", Id, .{ bytes.ptr, bytes.len, false });
+    return send(send(o.cls("NSImage"), "alloc", Id, .{}), "initWithData:", Id, .{data});
+}
+fn setAppIcon(icon: chrome_look.AppIcon) void {
+    const image = newAppIcon(icon);
+    defer o.release(image);
+    send(application, "setApplicationIconImage:", void, .{image});
+}
 pub fn loadLook() void {
+    const previous_icon = look.app_icon;
     look = if (database) |db| chrome_look.load(db) else .{};
+    if (previous_icon != look.app_icon) setAppIcon(look.app_icon);
     content_inset = look.frame_padding;
     const saved = if (database) |db| std.fmt.parseFloat(f64, o.text(db.setting("tabs.sidebarWidth") catch null)) catch tab_strip.sidebar_width else tab_strip.sidebar_width;
     sidebar_width = std.math.clamp(saved, sidebar_min, sidebar_max);
@@ -234,6 +254,7 @@ pub const Tab = struct {
     icon_candidates: Id = null,
     icon_candidate: usize = 0,
     icon_generation: u64 = 0,
+    web_icon_offered: bool = false,
     blocked_popup: ?BlockedPopup = null,
     /// Set when the user cancels an app prompt. The document can ask again only
     /// from a user gesture, so a script cannot reopen the prompt in a loop.
@@ -288,6 +309,13 @@ pub const Tab = struct {
     pub fn stopObserving(self: *Tab) void {
         observations.origami_observation_stop(self.observation);
         self.observation = null;
+    }
+    pub fn invalidateIconLookup(self: *Tab) void {
+        self.icon_generation += 1;
+        self.web_icon_offered = false;
+        o.release(self.icon_candidates);
+        self.icon_candidates = null;
+        self.icon_candidate = 0;
     }
     fn observeNewPage(self: *Tab) void {
         self.awaitPaint();
@@ -388,6 +416,10 @@ pub const Window = struct {
     strip_doc: Id,
     strip_tabs: Id,
     vertical_tabs: bool = false,
+    sidebar_toolbar: ?sidebar_ui.Toolbar = null,
+    navigation_buttons: bool = true,
+    address_bar: bool = true,
+    reload_button: bool = true,
     /// Vertical tabs nest each tab under the one it was opened from.
     trails: bool = false,
     trail_tree: tab_trails.Trails = .{},
@@ -480,6 +512,9 @@ pub const Window = struct {
         const cached = self.iconCache().forPage(url);
         const previous_origin = a.origin(a.url(o.text(tab.url)));
         const same_origin = previous_origin != null and eq(previous_origin, a.origin(url));
+        // A hash change or pushState keeps the document's pending icon.
+        // A new document invalidates it separately in didStart.
+        if (!same_origin) tab.invalidateIconLookup();
         if (cached == null and same_origin and tab.favicon != null) return;
         const image = o.retain(cached);
         o.release(tab.favicon);
@@ -495,6 +530,7 @@ pub const Window = struct {
         std.debug.assert(tab.web == null and tab.kind == .web);
         self.configureWeb(config);
         tab.web = web_host.create(native_ui.bounds(self.content), config, delegate, self.mode == .private, userAgent());
+        self.iconCache().attach(tab.web);
         tab.observeNewPage();
         self.syncCapture(tab);
     }
@@ -821,13 +857,16 @@ pub const Window = struct {
                 tab.cell.?.opening = self.rendered_tab_count != 0;
                 const menu = o.new("NSMenu");
                 send(menu, "setDelegate:", void, .{delegate});
-                _ = menus.menuItem(menu, "Close Tab", "closeTabItem:", "", 0, @intCast(i));
-                _ = menus.menuItem(menu, "Close Other Tabs", "closeOthersItem:", "", 0, @intCast(i));
-                _ = menus.menuItem(menu, "Move to New Window", "moveTabItem:", "", 0, @intCast(i));
-                _ = menus.menuItem(menu, "Copy Address", "copyTabItem:", "", 0, @intCast(i));
+                _ = menus.menuItem(menu, "Close Tab", "closeTabItem:", "", 0, 0);
+                _ = menus.menuItem(menu, "Close Other Tabs", "closeOthersItem:", "", 0, 0);
+                menus.separator(menu);
+                _ = menus.menuItem(menu, "Move to New Window", "moveTabItem:", "", 0, 0);
+                _ = menus.menuItem(menu, "Copy Address", "copyTabItem:", "", 0, 0);
                 for (0..send(menu, "numberOfItems", usize, .{})) |item_index| {
-                    send(send(menu, "itemAtIndex:", Id, .{item_index}), "setRepresentedObject:", void, .{tab.id});
+                    const item = send(menu, "itemAtIndex:", Id, .{item_index});
+                    if (!send(item, "isSeparatorItem", bool, .{})) send(item, "setRepresentedObject:", void, .{tab.id});
                 }
+                menus.separator(menu);
                 self.addTabBarMenuItems(menu);
                 send(ui.native.id(tab.cell.?.button), "setMenu:", void, .{menu});
                 if (tab.cell.?.contents.capture_button) |capture| send(ui.native.id(capture), "setMenu:", void, .{menu});
@@ -881,7 +920,9 @@ pub const Window = struct {
         }
     }
     pub fn updateWindowTitle(self: *Window) void {
-        const title = if (self.selected()) |tab| menus.tabMenuTitle(tab) else str("Origami");
+        const current = self.selected();
+        if (self.sidebar_toolbar) |toolbar| toolbar.update(current);
+        const title = if (current) |tab| menus.tabMenuTitle(tab) else str("Origami");
         const suffix = if (self.mode == .private) " — Origami — Private Browsing" else " — Origami";
         send(self.native, "setTitle:", void, .{send(title, "stringByAppendingString:", Id, .{str(suffix)})});
     }
@@ -940,7 +981,7 @@ pub const Window = struct {
     fn sidebarCut(self: *Window) ?o.Rect {
         if (!sidebar_cut or !self.vertical_tabs or self.popup or self.full_screen) return null;
         const size = native_ui.bounds(self.root).size;
-        const top = content_top + self.tabLayout().buttonX() + tab_strip.row_height + sidebar_cut_margin;
+        const top = v(self.strip).frame().origin.y + self.tabLayout().buttonX() + tab_strip.row_height + sidebar_cut_margin;
         if (size.height - top < sidebar_cut_min) return null;
         return o.rect(0, top, content_inset + self.sidebarWidth(), size.height - top);
     }
@@ -1004,12 +1045,14 @@ pub const Window = struct {
         const extensions_item = menus.menuItem(menu, "Extensions", "tabBarExtensions:", "", 0, 0);
         send(extensions_item, "setIdentifier:", void, .{str("OrigamiExtensionMenu")});
         send(extensions_item, "setRepresentedObject:", void, .{self.store.window});
+        menus.separator(menu);
         const toggle = menus.menuItem(menu, "Vertical Tabs", "toggleVerticalTabs:", "", 0, 0);
         send(toggle, "setRepresentedObject:", void, .{self.store.window});
         send(toggle, "setState:", void, .{@as(isize, if (self.vertical_tabs) 1 else 0)});
         const trails = menus.menuItem(menu, "Trails", "toggleTrails:", "", 0, 0);
         send(trails, "setRepresentedObject:", void, .{self.store.window});
         send(trails, "setState:", void, .{@as(isize, if (self.trails) 1 else 0)});
+        menus.updateSidebarMenu(menu, self);
     }
     /// The tab whose cell is under `location`, in window coordinates.
     fn tabAt(self: *Window, location: o.Point) ?*Tab {
@@ -1044,7 +1087,7 @@ pub const Window = struct {
         return @max(sidebar_min, @min(sidebar_width, available));
     }
     pub fn verticalHeaderMenu(self: *Window, point: o.Point) Id {
-        if (self.popup or !self.vertical_tabs or self.overlay != null or self.file_panel != null or !tab_drag.contains(point, o.rect(0, 0, content_inset + self.sidebarWidth(), content_top))) return null;
+        if (self.popup or !self.vertical_tabs or self.overlay != null or self.file_panel != null or !tab_drag.contains(point, o.rect(0, 0, content_inset + self.sidebarWidth(), v(self.strip).frame().origin.y))) return null;
         const tab = self.selected() orelse return null;
         return if (tab.cell) |cell| send(ui.native.id(cell.button), "menu", Id, .{}) else null;
     }
@@ -1126,20 +1169,39 @@ pub const Window = struct {
             origami_appearance_fill(view);
         }
         var strip_right = size.width - 12;
+        var strip_top = content_top;
+        const accessory_x: f64 = if (vertical and self.navigation_buttons) 82 + sidebar_ui.navigation_width else 82;
+        const sidebar_right = content_inset + tabs_width;
         if (self.private_badge != null) {
             const window_control = send(self.native, "standardWindowButton:", Id, .{@as(usize, 2)});
             const control_frame = send(self.root, "convertRect:fromView:", o.Rect, .{ send(window_control, "frame", o.Rect, .{}), send(window_control, "superview", Id, .{}) });
             const margin = @max(0, 82 + tab_cell.inset - control_frame.origin.x - control_frame.size.width);
             const label_size = send(self.private_badge, "fittingSize", o.Size, .{});
-            const label_x = if (vertical) 82 else size.width - margin - label_size.width;
-            native_ui.frame(self.private_badge, o.rect(label_x, (40 - label_size.height) / 2, label_size.width, label_size.height));
+            const wrap = vertical and accessory_x + label_size.width + 8 > sidebar_right;
+            const label_x = if (vertical) (if (wrap) content_inset + 10 else accessory_x + 4) else size.width - margin - label_size.width;
+            const label_y = if (wrap) strip_top else (40 - label_size.height) / 2;
+            native_ui.frame(self.private_badge, o.rect(label_x, label_y, label_size.width, label_size.height));
+            if (wrap) strip_top += label_size.height + 4;
             strip_right = label_x - margin;
         }
         if (!self.popup and self.extension_toolbar != null and extension_manager != null) {
-            const available = if (vertical) content_inset + tabs_width - 82 else strip_right - 200;
-            const width = @min(@max(0, available), origami_extensions_toolbar_width(extension_manager, self.native));
-            native_ui.frame(self.extension_toolbar, o.rect(if (vertical) 82 else strip_right - width, 0, width, 40));
+            const desired = origami_extensions_toolbar_width(extension_manager, self.native);
+            // The extension overflow button needs at least one 30 pt slot plus its inset.
+            const wrap = vertical and desired > 0 and sidebar_right - accessory_x < 36;
+            const left = if (wrap) content_inset else accessory_x;
+            const available = if (vertical) sidebar_right - left else strip_right - 200;
+            const width = @min(@max(0, available), desired);
+            native_ui.frame(self.extension_toolbar, o.rect(if (vertical) left else strip_right - width, if (wrap) strip_top else 0, width, 40));
+            if (wrap) strip_top += 40;
             if (!vertical) strip_right -= width;
+        }
+        if (vertical and self.sidebar_toolbar == null) {
+            self.sidebar_toolbar = sidebar_ui.Toolbar.init(self);
+            self.sidebar_toolbar.?.update(self.selected());
+        }
+        if (self.sidebar_toolbar) |toolbar| {
+            toolbar.root.setHidden(!vertical);
+            if (vertical) strip_top = toolbar.layout(self, tabs_width, strip_top);
         }
         if (self.popup_header) |*header| {
             const frame = o.rect(82, 5, @max(0, strip_right - 82), 30);
@@ -1147,7 +1209,7 @@ pub const Window = struct {
             header.layout(frame.size.width);
         }
         native_ui.frame(self.strip, if (vertical)
-            o.rect(content_inset, content_top, tabs_width, @max(0, size.height - content_top - content_inset))
+            o.rect(content_inset, strip_top, tabs_width, @max(0, size.height - strip_top - content_inset))
         else
             o.rect(82, 0, @max(0, strip_right - 82), 40));
         native_ui.frame(self.strip_scroll, native_ui.bounds(self.strip));
@@ -1393,6 +1455,7 @@ pub const Window = struct {
         const search_icon = ui.image(v(contents), .{ .symbol = "magnifyingglass", .frame = o.rect(20, 22, 24, 24), .point_size = 20 });
         palette_chrome.secondaryImage(search_icon);
         self.input = ui.native.id(self.ui_scope.textField(v(contents), .{ .placeholder = self.palettePlaceholder(), .frame = o.rect(56, 20, w - 130, 32), .on_change = ui.onChange(ui.TextField, self, textChanged), .on_command = ui.onCommand(self, textCommand), .bordered = false, .draws_background = false, .font_size = 20, .accessibility_label = "Command Palette Input" }));
+        send(self.input, "setIdentifier:", void, .{str("OrigamiPaletteInput")});
         if (self.palette_embedded) {
             if (self.selected()) |tab| {
                 self.bang_input = tab.draft_bang;
@@ -2044,17 +2107,32 @@ pub fn notifyInternal(page: internal_pages.Page, db: ?sql.Database) void {
         for (w.tabs.items) |tab| if (pageForKind(tab.kind) == page and tab.web != null) internal_bridge.notify(tab.web, page);
     }
 }
-/// tabs.vertical or tabs.trails; a private session without its own choice follows the regular profile.
-fn tabSetting(db: sql.Database, key: []const u8) !bool {
-    const choice = try db.setting(key);
-    if (choice == null) if (database) |regular| if (regular.handle != db.handle) return eqText(try regular.setting(key), "1");
-    return eqText(choice, "1");
+/// A private session without its own choice follows the regular profile.
+fn tabSetting(db: sql.Database, key: []const u8, default: bool) !bool {
+    if (try db.setting(key)) |choice| return eqText(choice, "1");
+    if (database) |regular| if (regular.handle != db.handle) {
+        if (try regular.setting(key)) |choice| return eqText(choice, "1");
+    };
+    return default;
 }
-/// Settings wrote tabs.vertical or tabs.trails; show them in every window of that profile.
+/// Only read changed keys. A private window keeps the defaults it inherited
+/// when it opened, even if the regular profile has since changed them.
+pub fn loadSidebarControls(w: *Window, changed: std.EnumSet(settings_service.SidebarControl)) !void {
+    var it = changed.iterator();
+    while (it.next()) |key| {
+        const field = switch (key) {
+            .@"tabs.addressBar" => &w.address_bar,
+            .@"tabs.navigationButtons" => &w.navigation_buttons,
+            .@"tabs.reloadButton" => &w.reload_button,
+        };
+        field.* = try tabSetting(w.store.db, @tagName(key), true);
+    }
+}
+/// Settings wrote tabs.vertical or tabs.trails. Apply them to this profile.
 pub fn tabSettingsChanged(db: sql.Database) !void {
     for (windows.items) |w| if (!w.closed and w.store.db.handle == db.handle) {
-        try w.showTrails(try tabSetting(db, "tabs.trails"));
-        try w.showVerticalTabs(try tabSetting(db, "tabs.vertical"));
+        try w.showTrails(try tabSetting(db, "tabs.trails", false));
+        try w.showVerticalTabs(try tabSetting(db, "tabs.vertical", false));
         return;
     };
 }
@@ -2294,8 +2372,13 @@ pub fn makeWindowConfigured(existing: Id, url: Id, create_initial: bool, mode: W
     if (existing == null and options.popup) try db.execute("UPDATE windows SET popup=1 WHERE id=?", &.{value(w.store.window)});
     w.popup = try db.scalar("SELECT popup FROM windows WHERE id=?", &.{value(w.store.window)}) != 0;
     // A child window the session has no choice for keeps its parent's tabs.
-    w.vertical_tabs = if (parent != null and try db.setting("tabs.vertical") == null) parent.?.vertical_tabs else try tabSetting(db, "tabs.vertical");
-    w.trails = if (parent != null and try db.setting("tabs.trails") == null) parent.?.trails else try tabSetting(db, "tabs.trails");
+    w.vertical_tabs = if (parent != null and try db.setting("tabs.vertical") == null) parent.?.vertical_tabs else try tabSetting(db, "tabs.vertical", false);
+    w.trails = if (parent != null and try db.setting("tabs.trails") == null) parent.?.trails else try tabSetting(db, "tabs.trails", false);
+    if (parent) |p| {
+        w.address_bar = p.address_bar;
+        w.navigation_buttons = p.navigation_buttons;
+        w.reload_button = p.reload_button;
+    } else try loadSidebarControls(w, .full);
     send(doc, "setVertical:", void, .{w.vertical_tabs});
     w.configureTabScroller();
     const strip_menu = o.new("NSMenu");
@@ -2808,7 +2891,7 @@ export fn origami_tab_drag_detach(strip: Id, id: Id, x: f64, y: f64) Id {
     if (found.window != w) return null;
     var frame = v(w.native).frame();
     frame.origin.x = x - (w.tabs.items[found.index].cell.?.root.frame().size.width / 2) - (if (w.vertical_tabs) content_inset + tab_strip.inset else @as(f64, 82));
-    frame.origin.y = y - frame.size.height + (if (w.vertical_tabs) content_top + 20 else @as(f64, 20));
+    frame.origin.y = y - frame.size.height + (if (w.vertical_tabs) v(w.strip).frame().origin.y + 20 else @as(f64, 20));
     const other = makeWindowModeAt(null, null, false, w.mode, w, frame) catch |err| {
         report(err);
         return null;
@@ -3797,6 +3880,7 @@ pub fn register() void {
     o.method(d, "menuNeedsUpdate:", &menus.menuNeedsUpdate, "v@:@");
     o.method(d, "toggleVerticalTabs:", &menus.toggleVerticalTabs, "v@:@");
     o.method(d, "toggleTrails:", &menus.toggleTrails, "v@:@");
+    o.method(d, "toggleSidebarControl:", &menus.toggleSidebarControl, "v@:@");
     o.method(d, "tabBarExtensions:", &menus.tabBarExtensions, "v@:@");
     o.method(d, "_webView:renderingProgressDidChange:", &navigation.renderingProgress, "v@:@Q");
     o.method(d, "webView:didCommitNavigation:", &navigation.didCommit, "v@:@@");

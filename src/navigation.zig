@@ -18,7 +18,8 @@ const send = o.send;
 const str = o.string;
 const alloc = std.heap.c_allocator;
 const origami_web_zoom_discard = app.origami_web_zoom_discard;
-const origami_evaluate = app.origami_evaluate;
+extern "c" fn origami_icon_links(Id, Id, ?*anyopaque, *const fn (?*anyopaque, Id) callconv(.c) void) void;
+extern "c" fn origami_schedule_icon_check(Id, u64) void;
 const command = app.command;
 const shift = app.shift;
 const option = app.option;
@@ -72,9 +73,7 @@ pub fn didStart(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
         o.release(found.tab.navigation);
         found.tab.navigation = o.retain(navigation);
         found.tab.navigation_pending = !found.tab.navigation_recorded;
-        found.tab.icon_generation += 1;
-        o.release(found.tab.icon_candidates);
-        found.tab.icon_candidates = null;
+        found.tab.invalidateIconLookup();
     }
 }
 /// WebKit can ask about a navigation response it no longer has. It moves a page
@@ -152,6 +151,8 @@ pub fn didCommit(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
     found.tab.awaiting_response = false;
     if (found.tab.navigation_recorded) return;
     commitVisit(found.window, found.tab) catch |e| report(e);
+    // Slow subresources can hold up both the icon delegate and didFinish.
+    if (found.tab.favicon == null) origami_schedule_icon_check(web, found.tab.icon_generation);
 }
 pub fn didFailNavigation(_: Id, _: o.Sel, web: Id, navigation: Id, failure: Id) callconv(.c) void {
     const found = forWeb(web) orelse return;
@@ -201,19 +202,32 @@ pub fn didFinish(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
     origami_present_page(web, navigation);
     if (!tab.navigation_recorded) commitVisit(w, tab) catch |e| report(e);
     updateMetadata(w, tab) catch |e| report(e);
-    requestFavicon(tab);
+    if (!tab.web_icon_offered) requestFavicon(tab);
     w.updateTabMetadata(tab);
 }
 const IconLookup = struct { tab_id: Id, generation: u64 };
+export fn origami_check_loading_icon(web: Id, generation: u64) void {
+    const found = forWeb(web) orelse return;
+    if (found.tab.icon_generation == generation and found.tab.favicon == null) requestFavicon(found.tab);
+}
+export fn origami_web_icon(web: Id, url: Id, offer: Id) void {
+    const found = forWeb(web) orelse return;
+    const tab = found.tab;
+    if (tab.awaiting_response or tab.web_icon_offered or tab.kind != .web) return;
+    tab.invalidateIconLookup();
+    tab.web_icon_offered = true;
+    tab.icon_candidates = o.retain(send(o.cls("NSArray"), "arrayWithObject:", Id, .{send(url, "absoluteString", Id, .{})}));
+    advanceIcon(found.window, tab, offer);
+}
+
 pub fn requestFavicon(tab: *Tab) void {
-    tab.icon_generation += 1;
-    o.release(tab.icon_candidates);
-    tab.icon_candidates = null;
+    if (tab.kind != .web or tab.web == null) return;
+    tab.invalidateIconLookup();
     const context = alloc.create(IconLookup) catch return;
     context.* = .{ .tab_id = o.retain(tab.id), .generation = tab.icon_generation };
-    origami_evaluate(tab.web, str("Array.from(document.querySelectorAll('link[rel~=\"icon\"],link[rel=\"apple-touch-icon\"]')).slice(0,4).map(link=>link.href)"), context, iconAddresses);
+    origami_icon_links(tab.web, str(@embedFile("favicon_candidates.js")), context, iconAddresses);
 }
-fn iconAddresses(raw: ?*anyopaque, result: Id, _: Id) callconv(.c) void {
+fn iconAddresses(raw: ?*anyopaque, result: Id) callconv(.c) void {
     const context: *IconLookup = @ptrCast(@alignCast(raw.?));
     defer {
         o.release(context.tab_id);
@@ -237,27 +251,29 @@ fn iconAddresses(raw: ?*anyopaque, result: Id, _: Id) callconv(.c) void {
             o.release(tab.icon_candidates);
             tab.icon_candidates = candidates;
             tab.icon_candidate = 0;
-            advanceIcon(w, tab);
+            advanceIcon(w, tab, null);
             return;
         }
     }
 }
-fn advanceIcon(w: *Window, tab: *Tab) void {
+fn advanceIcon(w: *Window, tab: *Tab, offer: Id) void {
     const count = send(tab.icon_candidates, "count", usize, .{});
     while (tab.icon_candidate < count) {
-        const candidate = send(tab.icon_candidates, "objectAtIndex:", Id, .{tab.icon_candidate});
-        switch (w.iconCache().get(a.url(o.text(candidate)), model.now())) {
+        const candidate = a.url(o.text(send(tab.icon_candidates, "objectAtIndex:", Id, .{tab.icon_candidate})));
+        switch (w.iconCache().getWithOffer(candidate, model.now(), offer)) {
             .pending => return,
             .ready => |image| {
                 tab.icon_candidate += 1;
                 if (image != null) {
                     o.release(tab.favicon);
                     tab.favicon = o.retain(image);
-                    w.iconCache().rememberPage(a.url(o.text(tab.url)), a.url(o.text(candidate)));
+                    w.iconCache().rememberPage(a.url(o.text(tab.url)), candidate);
                     tab.icon_candidate = count;
                     w.updateTabMetadata(tab);
                     return;
                 }
+                // A failed offer can still have other sizes or a usable root icon.
+                if (tab.web_icon_offered) return requestFavicon(tab);
             },
         }
     }
@@ -265,7 +281,7 @@ fn advanceIcon(w: *Window, tab: *Tab) void {
 pub fn iconsChanged() void {
     for (app.windows.items) |w| {
         if (w.closed) continue;
-        for (w.tabs.items) |tab| advanceIcon(w, tab);
+        for (w.tabs.items) |tab| advanceIcon(w, tab, null);
     }
 }
 pub fn updateMetadata(w: *Window, tab: *Tab) !void {
@@ -293,12 +309,7 @@ pub fn updateMetadata(w: *Window, tab: *Tab) !void {
     };
     try db.exec("COMMIT");
     if (update_visit and tab.visit != null) notifyInternal(.history, db);
-    if (url_changed) {
-        tab.icon_generation += 1;
-        o.release(tab.icon_candidates);
-        tab.icon_candidates = null;
-        w.navigationIcon(tab, url);
-    }
+    if (url_changed) w.navigationIcon(tab, url);
     // A chat page that gives way to another page, even another chat, is over;
     // one that renames itself to its thread is not, which the realm can tell.
     if (url_changed) agent.left(o.text(tab.url), o.text(text));

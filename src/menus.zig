@@ -3,6 +3,8 @@
 const app = @import("app.zig");
 const std = @import("std");
 const o = @import("objc.zig");
+const j = @import("internal_json.zig");
+const internal_requests = @import("internal_requests.zig");
 const ui = @import("ui.zig");
 const web_inspector = @import("web_inspector.zig");
 const bookmarks_service = @import("bookmarks_service.zig");
@@ -41,6 +43,10 @@ pub fn menuItem(menu: Id, title: []const u8, action: ?[*:0]const u8, key: []cons
     return item;
 }
 
+pub fn separator(menu: Id) void {
+    send(menu, "addItem:", void, .{send(o.cls("NSMenuItem"), "separatorItem", Id, .{})});
+}
+
 pub fn tabMenuTitle(tab: *Tab) Id {
     if (o.text(tab.title).len > 0) return tab.title;
     if (o.text(tab.url).len > 0) return tab.url;
@@ -76,7 +82,7 @@ pub fn menuNeedsUpdate(self: Id, selector: o.Sel, menu: Id) callconv(.c) void {
         while (send(menu, "numberOfItems", usize, .{}) > 2) send(menu, "removeItemAtIndex:", void, .{@as(usize, 2)});
         const w = active() orelse return;
         if (w.popup) return;
-        send(menu, "addItem:", void, .{send(o.cls("NSMenuItem"), "separatorItem", Id, .{})});
+        separator(menu);
         for (w.tabs.items, 0..) |tab, i| {
             var key: [1]u8 = .{if (i < 8) @intCast('1' + i) else '9'};
             const numbered = i < 8 or i == w.tabs.items.len - 1;
@@ -88,7 +94,7 @@ pub fn menuNeedsUpdate(self: Id, selector: o.Sel, menu: Id) callconv(.c) void {
     }
     if (eqText(title, "Window")) {
         while (send(menu, "numberOfItems", usize, .{}) > 3) send(menu, "removeItemAtIndex:", void, .{@as(usize, 3)});
-        send(menu, "addItem:", void, .{send(o.cls("NSMenuItem"), "separatorItem", Id, .{})});
+        separator(menu);
         for (app.windows.items) |w| {
             if (w.closed) continue;
             w.updateWindowTitle();
@@ -106,6 +112,7 @@ fn extensionTabMenu(_: Id, _: o.Sel, menu: Id) callconv(.c) void {
     const w = tabBarMenuWindow(toggle) orelse return;
     send(toggle, "setState:", void, .{@as(isize, if (w.vertical_tabs) 1 else 0)});
     send(send(menu, "itemWithTitle:", Id, .{str("Trails")}), "setState:", void, .{@as(isize, if (w.trails) 1 else 0)});
+    updateSidebarMenu(menu, w);
     const item = send(menu, "itemWithTitle:", Id, .{str("Extensions")});
     send(item, "setSubmenu:", void, .{@as(Id, null)});
     send(item, "setAction:", void, .{o.sel("tabBarExtensions:")});
@@ -145,6 +152,55 @@ pub fn toggleTrails(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
     const w = tabBarMenuWindow(sender) orelse return;
     perform(w, .toggle_trails) catch |err| report(err);
     send(sender, "setState:", void, .{@as(isize, if (w.trails) 1 else 0)});
+}
+
+const SidebarOption = struct {
+    title: []const u8,
+    key: []const u8,
+    checked: bool,
+    enabled: bool = true,
+
+    fn update(self: SidebarOption, item: Id) void {
+        send(item, "setState:", void, .{@as(isize, @intFromBool(self.checked))});
+        send(item, "setEnabled:", void, .{self.enabled});
+    }
+};
+
+fn sidebarOptions(w: *Window) [3]SidebarOption {
+    return .{
+        .{ .title = "Back and Forward", .key = "tabs.navigationButtons", .checked = w.navigation_buttons },
+        .{ .title = "Address Bar", .key = "tabs.addressBar", .checked = w.address_bar },
+        .{ .title = "Reload Button", .key = "tabs.reloadButton", .checked = w.reload_button, .enabled = w.address_bar },
+    };
+}
+
+// Each tab keeps its menu across orientation changes. Only vertical tabs
+// need this group, and recording actions may have been inserted above it.
+pub fn updateSidebarMenu(menu: Id, w: *Window) void {
+    const options = sidebarOptions(w);
+    const first = send(menu, "indexOfItemWithTitle:", isize, .{str(options[0].title)});
+    if (!w.vertical_tabs) {
+        if (first > 0) for (0..options.len + 1) |_| send(menu, "removeItemAtIndex:", void, .{first - 1});
+        return;
+    }
+    if (first < 0) separator(menu);
+    for (options, 0..) |option_, i| {
+        const index: isize = @intCast(i);
+        const item = if (first < 0) menuItem(menu, option_.title, "toggleSidebarControl:", "", 0, index) else send(menu, "itemAtIndex:", Id, .{first + index});
+        send(item, "setRepresentedObject:", void, .{w.store.window});
+        option_.update(item);
+    }
+}
+
+pub fn toggleSidebarControl(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
+    const w = tabBarMenuWindow(sender) orelse return;
+    const options = sidebarOptions(w);
+    const index = send(sender, "tag", usize, .{});
+    if (!w.vertical_tabs or index >= options.len or !options[index].enabled) return;
+    const patch = j.object();
+    j.set(patch, options[index].key, j.boolean(!options[index].checked));
+    internal_requests.patchSettings(w, patch) catch |err| report(err);
+    updateSidebarMenu(send(sender, "menu", Id, .{}), w);
 }
 
 fn contextHit(element: Id) Id {
@@ -283,6 +339,12 @@ pub fn openLinkWindow(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
 
 pub fn validateMenuItem(_: Id, _: o.Sel, item: Id) callconv(.c) bool {
     const action = send(item, "action", ?o.Sel, .{});
+    if (action == o.sel("toggleSidebarControl:")) {
+        const w = tabBarMenuWindow(item) orelse return false;
+        const options = sidebarOptions(w);
+        const index = send(item, "tag", usize, .{});
+        return w.vertical_tabs and index < options.len and options[index].enabled;
+    }
     if (action == o.sel("toggleVerticalTabs:") or action == o.sel("toggleTrails:") or action == o.sel("tabBarExtensions:")) {
         const w = tabBarMenuWindow(item) orelse return false;
         if (action == o.sel("toggleVerticalTabs:")) send(item, "setState:", void, .{@as(isize, if (w.vertical_tabs) 1 else 0)});

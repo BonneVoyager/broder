@@ -272,12 +272,11 @@ pub const Cell = struct {
     pub fn update(self: *Cell, index: usize, title: []const u8, selected: bool, image: o.Id, symbol: []const u8) void {
         if (self.index != index) {
             self.index = index;
+            // Only the buttons use the tab index. Menu actions identify the
+            // tab by ID and sidebar items use their tags for preferences.
             o.send(ui.native.id(self.button), "setTag:", void, .{@as(isize, @intCast(index))});
             o.send(ui.native.id(self.close), "setTag:", void, .{@as(isize, @intCast(index))});
             o.send(ui.native.id(self.trail), "setTag:", void, .{@as(isize, @intCast(index))});
-            const menu = o.send(ui.native.id(self.button), "menu", o.Id, .{});
-            const items = o.send(menu, "itemArray", o.Id, .{});
-            for (0..o.send(items, "count", usize, .{})) |i| o.send(o.send(items, "objectAtIndex:", o.Id, .{i}), "setTag:", void, .{@as(isize, @intCast(index))});
         }
         const title_changed = !std.mem.eql(u8, self.contents.title.text(), title);
         const image_changed = self.contents.image != image;

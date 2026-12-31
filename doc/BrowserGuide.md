@@ -16,10 +16,18 @@ in a new tab, it nests under the tab that opened it. Hover over the group and
 click the control that replaces the parent tab's favicon to fold or unfold
 the group. Folding a group that contains the selected tab selects the parent.
 
+**Back** and **Forward** sit beside the window controls. Click the site address
+below them or press **⌘L** to edit the full URL or search. Click **Reload** at
+the right end of the bar to refresh the page. While the page loads, the same
+button shows **×**. Click it to stop loading.
+
+Right-click a tab or the sidebar header to show or hide the navigation buttons,
+the address bar, or Reload. You can also use **Settings → Tabs → Sidebar controls**.
+When you show the address bar again, Origami restores your Reload preference.
+
 Drag the sidebar edge to set its width between 140 and 600 points.
 Double-click to restore the default of 242 points. Origami saves the width
-for all windows. Right-click the sidebar header for the selected tab's
-context menu. To return to the tab strip, choose **Switch to Horizontal Tabs**.
+for all windows. To return to the tab strip, choose **Switch to Horizontal Tabs**.
 
 **Cut unused sidebar space** in Settings, off by default, ends the sidebar
 below the last tab. The window leaves the rest of that column out, so whatever
@@ -53,6 +61,12 @@ If an HTTP(S) destination fails to load, an error page keeps that destination
 in Open Location. Reload retries the failed address, including after a redirect.
 
 ### Appearance
+
+Choose a design in **Settings → App Icon** to change the Dock icon immediately.
+Origami remembers your choice across launches and shares it with private windows.
+Choose **Classic** to restore the default paper crane. Finder and the Dock when
+Origami is closed use Classic. Window presets and **Reset Appearance** leave
+your icon choice alone.
 
 Horizontal tabs share the available width up to 234 points each. If a title
 no longer fits, hover to see it in a tooltip. The accessibility label always

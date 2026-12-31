@@ -176,7 +176,7 @@ fn website(connection: *Connection, request: *const Request, arena: Allocator) !
         tab_headers_released.post(io);
         return connection.reply(204, "", "", &.{});
     }
-    if (eql(u8, target, "/tab-loading") or eql(u8, target, "/tab-loading-cancel") or eql(u8, target, "/tab-loading-wait")) {
+    if (eql(u8, target, "/tab-loading") or eql(u8, target, "/tab-loading-icons") or eql(u8, target, "/tab-loading-cancel") or eql(u8, target, "/tab-loading-wait")) {
         if (eql(u8, target, "/tab-loading-wait")) {
             tab_headers_waiting.set(io);
             tab_headers_released.waitTimeout(io, seconds(15)) catch {};
@@ -184,7 +184,15 @@ fn website(connection: *Connection, request: *const Request, arena: Allocator) !
         }
         tab_resource_released.reset();
         const title = if (eql(u8, target, "/tab-loading-cancel")) "Tab cancellation fixture" else "Tab loading fixture";
-        const body = try std.fmt.allocPrint(arena, "<!doctype html><title>{s}</title><p>Loading fixture</p><img src=\"/tab-loading-resource\">", .{title});
+        const icons = if (eql(u8, target, "/tab-loading-icons"))
+            \\<link rel="apple-touch-icon" href="/touch.png">
+            \\<link rel="icon" sizes="96x96" href="/large.png">
+            \\<link rel="icon" sizes="16x16" href="/small.png">
+            \\<link rel="icon" type="image/svg+xml" href="/icon.svg">
+            \\<link rel="shortcut icon" sizes="32x32" href="/icon.png?slow">
+        else
+            "";
+        const body = try std.fmt.allocPrint(arena, "<!doctype html><title>{s}</title>{s}<p>Loading fixture</p><img src=\"/tab-loading-resource\">", .{ title, icons });
         // The tab can cancel while the response headers are held.
         connection.reply(200, "text/html", body, &.{.{ "Cache-Control", "no-store" }}) catch {};
         return;
@@ -360,6 +368,7 @@ fn repositoryFile(connection: *Connection, relative: []const u8, arena: Allocato
     const types = [_]struct { []const u8, []const u8 }{
         .{ ".html", "text/html" },        .{ ".js", "text/javascript" }, .{ ".css", "text/css" },
         .{ ".json", "application/json" }, .{ ".svg", "image/svg+xml" },  .{ ".png", "image/png" },
+        .{ ".webp", "image/webp" },
     };
     var media_type: []const u8 = "application/octet-stream";
     for (types) |entry| if (std.mem.endsWith(u8, relative, entry[0])) {

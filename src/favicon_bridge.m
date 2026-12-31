@@ -1,6 +1,8 @@
 // NSURLSession delegate/block ownership and image decoding boundary.
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
+#import <WebKit/WebKit.h>
+#import <objc/runtime.h>
 
 // An SVG whose styles AppKit doesn't support can decode to an empty image.
 // Treat a transparent thumbnail as a failed candidate so the next icon wins.
@@ -74,8 +76,10 @@ void *origami_icon_fetch_protocol(void *url, void *context, void (*done)(void *,
     configuration.HTTPCookieStorage = nil;
     configuration.URLCredentialStorage = nil;
     configuration.HTTPShouldSetCookies = NO;
-    configuration.timeoutIntervalForRequest = 10;
-    configuration.timeoutIntervalForResource = 15;
+    // A stalled candidate blocks the site's other icons and occupies one of
+    // the session's four shared slots. Give another candidate a chance soon.
+    configuration.timeoutIntervalForRequest = 4;
+    configuration.timeoutIntervalForResource = 6;
     NSURLSession *session = [NSURLSession sessionWithConfiguration:configuration delegate:delegate delegateQueue:nil];
     [[session dataTaskWithURL:(__bridge NSURL *)url] resume];
     return (__bridge_retained void *)session;
@@ -84,3 +88,113 @@ void *origami_icon_fetch(void *url, void *context, void (*done)(void *, void *))
     return origami_icon_fetch_protocol(url, context, done, NULL);
 }
 void *origami_icon_decode(void *data) { return (__bridge_retained void *)decode((__bridge NSData *)data); }
+
+// WebKit groups its icon offers around the end of parsing. Use just the best
+// tab-sized one. Every offer must be answered, including on navigation away.
+@interface WKWebView (OrigamiIconLoading)
+- (void)_setIconLoadingDelegate:(id)delegate;
+@end
+@protocol OrigamiLinkIcon <NSObject>
+@property (readonly) NSURL *url;
+@property (readonly) NSInteger iconType;
+@property (readonly) NSNumber *size;
+@property (readonly) NSString *mimeType;
+@end
+
+typedef void (^IconDecision)(void (^)(NSData *));
+typedef void (*IconDone)(void *, void *);
+extern void origami_web_icon(void *web, void *url, void *choice);
+
+@interface OrigamiWebIcon : NSObject
+@property(copy) IconDecision decide;
+@property(strong) NSURL *url;
+@property NSInteger rank;
+@property(copy) void (^finish)(NSImage *);
+@end
+@implementation OrigamiWebIcon
+- (void)dealloc {
+    if (_decide) _decide(nil);
+}
+// Keep the same cancellation contract as the URL session fetcher. A view
+// can disappear before WebKit delivers its icon data.
+- (void)invalidateAndCancel {
+    if (self.finish) self.finish(nil);
+}
+- (void)start:(void *)context done:(IconDone)done {
+    __weak OrigamiWebIcon *weakIcon = self;
+    self.finish = ^(NSImage *image) {
+        weakIcon.finish = nil;
+        dispatch_async(dispatch_get_main_queue(), ^{ done(context, (__bridge void *)image); });
+    };
+    self.decide(^(NSData *data) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            NSImage *image = decode(data);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                OrigamiWebIcon *icon = weakIcon;
+                if (icon.finish) icon.finish(image);
+            });
+        });
+    });
+    self.decide = nil;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        [weakIcon invalidateAndCancel];
+    });
+}
+@end
+
+void origami_web_icon_start(OrigamiWebIcon *icon, void *context, IconDone done) {
+    [icon start:context done:done];
+}
+
+@interface OrigamiIconLoader : NSObject
+@property(strong) OrigamiWebIcon *best;
+@end
+@implementation OrigamiIconLoader
+- (void)webView:(WKWebView *)web shouldLoadIconWithParameters:(id<OrigamiLinkIcon>)link completionHandler:(IconDecision)decide {
+    if (![link respondsToSelector:@selector(url)] || ![link respondsToSelector:@selector(iconType)] ||
+        ![link respondsToSelector:@selector(size)] || ![link respondsToSelector:@selector(mimeType)] ||
+        link.iconType != 0 || ![@[@"http", @"https"] containsObject:link.url.scheme.lowercaseString]) {
+        decide(nil);
+        return;
+    }
+    NSInteger size = link.size.integerValue;
+    BOOL vector = [link.mimeType isEqualToString:@"image/svg+xml"] || [link.url.pathExtension.lowercaseString isEqualToString:@"svg"];
+    NSInteger rank = size == 32 ? 0 : vector ? 1 : size == 16 ? 2 : size == 0 ? 3 : 4;
+    if (self.best && self.best.rank <= rank) {
+        decide(nil);
+        return;
+    }
+    if (!self.best) {
+        __weak WKWebView *weakWeb = web;
+        NSURL *document = web.URL;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            WKWebView *owner = weakWeb;
+            OrigamiWebIcon *choice = self.best;
+            self.best = nil;
+            if (choice && [owner.URL isEqual:document]) origami_web_icon((__bridge void *)owner, (__bridge void *)choice.url, (__bridge void *)choice);
+        });
+    }
+    OrigamiWebIcon *icon = [OrigamiWebIcon new];
+    icon.url = link.url;
+    icon.rank = rank;
+    icon.decide = decide;
+    self.best = icon;
+}
+@end
+
+static char iconLoaderKey;
+void origami_web_icons_attach(WKWebView *web) {
+    if (![web respondsToSelector:@selector(_setIconLoadingDelegate:)]) return;
+    OrigamiIconLoader *loader = [OrigamiIconLoader new];
+    objc_setAssociatedObject(web, &iconLoaderKey, loader, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [web _setIconLoadingDelegate:loader];
+}
+
+extern void origami_check_loading_icon(void *web, uint64_t generation);
+void origami_schedule_icon_check(WKWebView *web, uint64_t generation) {
+    __weak WKWebView *weakWeb = web;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        WKWebView *owner = weakWeb;
+        if (owner.isLoading) origami_check_loading_icon((__bridge void *)owner, generation);
+    });
+}

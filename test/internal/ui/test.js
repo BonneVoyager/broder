@@ -116,6 +116,40 @@ test('settings patches existing focused controls and renders hostile origins as 
   const mutation = messages.find(message => message.method === 'settings.patch');
   assert.deepEqual(JSON.parse(JSON.stringify(mutation.params)), { 'zoom.default': 1.25 });
 });
+test('settings confirms local saves in one timed toast without moving the form', async () => {
+  const data = settingsFixture();
+  const env = await environment('settings', message => {
+    if (message.method === 'settings.get') return reply(message, data);
+    if (message.method === 'settings.patch') Object.assign(data.values, message.params);
+    return reply(message, {});
+  });
+  const toast = env.get('settings-toast');
+  const formTop = env.get('settings').getBoundingClientRect().top;
+  assert.ok(toast.hidden);
+  env.get('system-privacy').click(); await tick();
+  assert.ok(toast.hidden);
+
+  // Only the toast timer should remain after the bridge replies.
+  const timers = new Map();
+  env.context.setTimeout = (callback, delay) => { timers.set(callback, delay); return callback; };
+  env.context.clearTimeout = callback => timers.delete(callback);
+  env.get('high-refresh-rate').click(); await tick();
+  assert.equal(toast.hidden, false);
+  assert.equal(env.get('status').textContent, 'Settings saved');
+  assert.equal(env.context.getComputedStyle(toast).position, 'fixed');
+  assert.equal(env.get('settings').getBoundingClientRect().top, formTop);
+  const [first] = timers.keys();
+  assert.ok(first);
+  env.get('vertical-tabs').click(); await tick();
+  assert.equal(timers.has(first), false);
+  assert.equal(timers.size, 1);
+  const [[dismiss, delay]] = timers;
+  assert.ok(delay >= 2000 && delay <= 4000);
+  dismiss();
+  assert.ok(toast.hidden);
+  env.context.__origamiChanged({ kind: 'settings' }); await tick();
+  assert.ok(toast.hidden);
+});
 test('settings settles picker cancellation and mutation failures without disabling controls', async () => {
   const env = await environment('settings', message => {
     if (message.method === 'settings.get') return reply(message, settingsFixture());
@@ -125,8 +159,10 @@ test('settings settles picker cancellation and mutation failures without disabli
   env.get('download-choose').click(); await tick();
   assert.equal(env.get('download-choose').disabled, false);
   assert.equal(env.get('status').textContent, 'No changes made.');
+  assert.equal(env.get('settings-toast').classList.contains('saved'), false);
   env.get('system-privacy').click(); await tick();
   assert.equal(env.get('system-privacy').disabled, false);
+  assert.ok(env.get('settings-toast').hidden);
   assert.equal(env.get('error').textContent, 'System action failed.');
 });
 test('history pages beyond 100 visits, retains 64-bit visit IDs and treats titles as text', async () => {
@@ -272,6 +308,63 @@ test('settings controls send only changed dotted keys, scoped map entries and re
   assert.deepEqual([...new Set(messages.map(message => message.method))].sort(), ['settings.get', 'settings.patch']);
 });
 
+test('sidebar controls remember reload when hiding the address bar and mirror the tab menu', async () => {
+  const data = settingsFixture();
+  data.values['tabs.vertical'] = false;
+  const patches = [];
+  const env = await environment('settings', message => {
+    if (message.method === 'settings.get') return reply(message, data);
+    patches.push({ ...message.params });
+    Object.assign(data.values, message.params);
+    return reply(message, {});
+  });
+  const address = env.get('address-bar'), navigation = env.get('navigation-buttons'), reload = env.get('reload-button');
+  assert.ok(address.checked && navigation.checked && reload.checked);
+  address.click(); await tick();
+  assert.ok(reload.checked && reload.disabled);
+  navigation.click(); await tick();
+  assert.equal(navigation.checked, false);
+  data.values['tabs.addressBar'] = true;
+  env.context.__origamiChanged({ kind: 'settings' }); await tick();
+  assert.ok(address.checked && reload.checked && !reload.disabled);
+  reload.click(); await tick();
+  assert.deepEqual(patches, [{ 'tabs.addressBar': false }, { 'tabs.navigationButtons': false }, { 'tabs.reloadButton': false }]);
+  assert.equal(env.get('vertical-tabs').checked, false);
+});
+
+test('settings select one app icon independently of window presets and follow changes in other windows', async () => {
+  const current = settingsFixture();
+  const patches = [];
+  const env = await environment('settings', message => {
+    if (message.method === 'settings.get') return reply(message, current);
+    patches.push({ ...message.params });
+    Object.assign(current.values, message.params);
+    return reply(message, {});
+  });
+  const picker = env.get('app-icons');
+  const choices = list(picker.querySelectorAll('input[type="radio"]'));
+  const selected = () => picker.querySelector('input:checked').value;
+  assert.deepEqual(choices.map(input => input.value), ['classic', 'koi', 'aurora', 'liquid', 'lotus', 'breaker', 'fuji', 'jade', 'moonrise', 'butterfly']);
+  await Promise.all(list(picker.querySelectorAll('img')).map(image => image.decode()));
+  assert.equal(selected(), 'classic');
+  choices[1].focus();
+  choices[1].click(); await tick();
+  assert.deepEqual(patches, [{ 'appearance.appIcon': 'koi' }]);
+  assert.equal(selected(), 'koi');
+  assert.equal(env.get('settings-toast').hidden, false);
+  assert.equal(env.get('status').textContent, 'Settings saved');
+  assert.equal(env.document.activeElement, choices[1]);
+  assert.equal(env.get('appearance-reset').disabled, true);
+  env.get('appearance-presets').children[1].click(); await tick();
+  env.get('appearance-reset').click(); await tick();
+  assert.equal(selected(), 'koi');
+  current.values['appearance.appIcon'] = 'moonrise';
+  env.context.__origamiChanged({ kind: 'settings' }); await tick();
+  assert.equal(selected(), 'moonrise');
+  choices[0].click(); await tick();
+  assert.equal(selected(), 'classic');
+});
+
 test('settings appearance knobs patch live, coalesce drags and apply whole presets', async () => {
   const messages = [];
   let current = settingsFixture();
@@ -296,7 +389,9 @@ test('settings appearance knobs patch live, coalesce drags and apply whole prese
   assert.equal(frost.disabled, false, 'a dragged slider stays enabled');
   assert.equal(env.get('appearance-frost-value').textContent, '70%');
   frost.value = '0.6'; frost.dispatchEvent(new Event('change')); await tick();
+  assert.ok(env.get('settings-toast').hidden);
   release(); await tick(); await tick();
+  assert.equal(env.get('settings-toast').hidden, false);
   assert.deepEqual(patches(), [{ 'appearance.frost': 0.9 }, { 'appearance.frost': 0.6 }]);
   env.get('appearance-tint-enabled').checked = true;
   env.get('appearance-tint-enabled').dispatchEvent(new Event('change')); await tick();
@@ -321,6 +416,23 @@ test('settings appearance knobs patch live, coalesce drags and apply whole prese
   assert.equal(env.get('appearance-reset').disabled, false);
   env.get('appearance-reset').click(); await tick();
   assert.ok(Object.values(patches().at(-1)).every(value => value === null));
+});
+
+test('a failed live change dismisses the previous confirmation and restores the saved icon', async () => {
+  const data = settingsFixture();
+  const env = await environment('settings', message => {
+    if (message.method === 'settings.get') return reply(message, data);
+    if (message.params['appearance.appIcon'] === 'koi') return { id: message.id, error: { code: 'storage', message: 'Save failed.' } };
+    Object.assign(data.values, message.params);
+    return reply(message, {});
+  });
+  const picker = env.get('app-icons');
+  picker.querySelector('[value=jade]').click(); await tick();
+  assert.equal(env.get('settings-toast').hidden, false);
+  picker.querySelector('[value=koi]').click(); await tick();
+  assert.ok(env.get('settings-toast').hidden);
+  assert.equal(env.get('error').textContent, 'Save failed.');
+  assert.equal(picker.querySelector(':checked').value, 'jade');
 });
 
 test('page corners match the window radius by default and remember the custom radius', async () => {
@@ -477,6 +589,7 @@ test('native patch validation errors restore the saved control value and keep th
   assert.equal(control.value, '1');
   assert.equal(env.context.scrollY, 300);
   assert.equal(env.get('error').textContent, 'Zoom must be between 50% and 300%.');
+  assert.ok(env.get('settings-toast').hidden);
 });
 
 test('settings search shows the settings that match under their headings and marks the words found', async () => {
@@ -488,8 +601,16 @@ test('settings search shows the settings that match under their headings and mar
   const headings = () => list(env.document.querySelectorAll('#settings h2, #settings .subheading')).filter(shown).map(heading => heading.textContent);
   const marked = () => list(env.context.CSS.highlights.get('found')).map(String);
   const everything = settings().length;
-  assert.equal(headings().length, 14);
+  assert.equal(headings().length, 16);
   assert.equal(shown(env.get('appearance-frame-radius-row')), false, 'only custom corners have a radius');
+
+  await search('icon koi');
+  assert.deepEqual(headings(), ['App Icon']);
+  assert.deepEqual(settings(), [env.get('app-icons').closest('.setting')]);
+
+  await search('sidebar reload');
+  assert.deepEqual(headings(), ['Tabs', 'Sidebar controls']);
+  assert.deepEqual(settings(), [env.get('reload-button').closest('.setting')]);
 
   await search('grain');
   assert.deepEqual(headings(), ['Appearance', 'Window']);

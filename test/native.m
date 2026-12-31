@@ -568,33 +568,19 @@ bool origami_test_click(void *referenceValue, double x, double y, void *expected
 // Measure layout directly: firstRectForCharacterRange: is an IME API which can
 // return NSZeroRect for an insertion point in an unordered test window. Do not
 // call scrollRangeToVisible: here; the keyboard handling must do the scrolling.
-NSRect origami_test_caret_rect(void *fieldValue) {
-    NSTextField *field = (__bridge NSTextField *)fieldValue;
-    NSTextView *editor = (NSTextView *)field.currentEditor;
+NSRect origami_test_caret_rect(void *editorValue) {
+    NSTextView *editor = (__bridge NSTextView *)editorValue;
     if (!editor || !editor.string.length || editor.selectedRange.length) return NSZeroRect;
-    NSLayoutManager *layout = editor.layoutManager;
-    [layout ensureLayoutForTextContainer:editor.textContainer];
-    NSUInteger character = MIN(editor.selectedRange.location, editor.string.length - 1);
-    NSUInteger glyph = [layout glyphIndexForCharacterAtIndex:character];
-    NSRect line = [layout lineFragmentRectForGlyphAtIndex:glyph effectiveRange:NULL];
-    NSUInteger count = [layout getLineFragmentInsertionPointsForCharacterAtIndex:character
-        alternatePositions:NO inDisplayOrder:NO positions:NULL characterIndexes:NULL];
-    if (!count) return NSZeroRect;
-    CGFloat *positions = calloc(count, sizeof(CGFloat));
-    NSUInteger *indexes = calloc(count, sizeof(NSUInteger));
-    if (!positions || !indexes) { free(positions); free(indexes); return NSZeroRect; }
-    [layout getLineFragmentInsertionPointsForCharacterAtIndex:character
-        alternatePositions:NO inDisplayOrder:NO positions:positions characterIndexes:indexes];
-    NSRect result = NSZeroRect;
-    for (NSUInteger i = 0; i < count; i++) {
-        if (indexes[i] != editor.selectedRange.location) continue;
-        NSRect caret = NSMakeRect(editor.textContainerOrigin.x + line.origin.x + positions[i],
-            editor.textContainerOrigin.y + line.origin.y, 0, line.size.height);
-        result = [field convertRect:caret fromView:editor];
-        break;
-    }
-    free(positions);
-    free(indexes);
+    // Reading layoutManager would switch the editor into legacy TextKit.
+    NSTextLayoutManager *manager = editor.textLayoutManager;
+    NSTextRange *selection = manager.textSelections.firstObject.textRanges.firstObject;
+    if (!selection.isEmpty) return NSZeroRect;
+    __block NSRect result = NSZeroRect;
+    [manager enumerateTextSegmentsInRange:selection type:NSTextLayoutManagerSegmentTypeSelection options:0
+        usingBlock:^BOOL(NSTextRange *range, CGRect frame, CGFloat baseline, NSTextContainer *container) {
+            result = NSOffsetRect(frame, editor.textContainerOrigin.x, editor.textContainerOrigin.y);
+            return NO;
+        }];
     return result;
 }
 
