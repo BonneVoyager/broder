@@ -7309,6 +7309,112 @@ test "agent server answers a request whose header name is not text" {
     }
 }
 
+/// Whether anything listens on this Mac's `port`.
+fn testListening(port: u16) bool {
+    const c = std.c;
+    const socket = c.socket(c.AF.INET, c.SOCK.STREAM, c.IPPROTO.TCP);
+    defer _ = c.close(socket);
+    var address: c.sockaddr.in = .{ .port = std.mem.nativeToBig(u16, port), .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    return c.connect(socket, @ptrCast(&address), @sizeOf(c.sockaddr.in)) == 0;
+}
+test "agent server listens only while an agent that needs it is chosen" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    // The server starts in the profile, which here must not be the developer's.
+    const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const profile = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ profile, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(files, "removeItemAtURL:error:", bool, .{ profile, @as(Id, null) });
+    try std.testing.expectEqual(@as(c_int, 0), setenv("ORIGAMI_PROFILE_DIRECTORY", send(send(profile, "path", Id, .{}), "UTF8String", [*:0]const u8, .{}), 1));
+    defer _ = unsetenv("ORIGAMI_PROFILE_DIRECTORY");
+    // Nor may anything reach a real Codex install and the developer's account.
+    const fake = str(std.mem.span(@import("tests.zig").origami_test_fixture()));
+    try std.testing.expectEqual(@as(c_int, 0), setenv("ORIGAMI_CODEX_PATH", send(fake, "UTF8String", [*:0]const u8, .{}), 1));
+    defer _ = unsetenv("ORIGAMI_CODEX_PATH");
+    defer agent.stop();
+    const w = try makeWindow(null, null);
+    try std.testing.expect(!agent.ready(.codex));
+    try patchSettings(w, testSettingsPatch("search.agent", str("codex")));
+    try std.testing.expect(agent.ready(.codex));
+    const port = try std.fmt.parseInt(u16, o.text(try app.database.?.setting("agent.port")), 10);
+    try std.testing.expect(testListening(port));
+    // An agent that answers on its own site needs no server here, and neither does none.
+    for ([_]Id{ str("duckai"), j.nullValue() }) |other| {
+        try patchSettings(w, testSettingsPatch("search.agent", other));
+        try std.testing.expect(!agent.ready(.codex));
+        try std.testing.expect(!testListening(port));
+        // Chosen again, it is back at the address its chats were saved under.
+        try patchSettings(w, testSettingsPatch("search.agent", str("codex")));
+        try std.testing.expect(agent.ready(.codex) and testListening(port));
+        try std.testing.expectEqual(port, try std.fmt.parseInt(u16, o.text(try app.database.?.setting("agent.port")), 10));
+    }
+}
+
+test "agent server refuses what the pages of other sites ask of it" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const profile = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ profile, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(files, "removeItemAtURL:error:", bool, .{ profile, @as(Id, null) });
+    // Nothing below may reach a real Codex install and the developer's account.
+    const fake = str(std.mem.span(@import("tests.zig").origami_test_fixture()));
+    try std.testing.expectEqual(@as(c_int, 0), setenv("ORIGAMI_CODEX_PATH", send(fake, "UTF8String", [*:0]const u8, .{}), 1));
+    defer _ = unsetenv("ORIGAMI_CODEX_PATH");
+    agent.start(app.database.?, send(profile, "path", Id, .{}));
+    defer agent.stop();
+    const port = try std.fmt.parseInt(u16, o.text(try app.database.?.setting("agent.port")), 10);
+    var site_port: c_int = 0;
+    const site = origami_test_private_server_start(&site_port);
+    try std.testing.expect(site != null);
+    defer origami_test_private_server_stop(site);
+    const w = try makeWindowMode(null, a.url("about:blank"), true, .regular, null);
+    defer closeWindow(w);
+    const tab = w.selected().?;
+    var buffer: [1024]u8 = undefined;
+    const chat = "00000000-0000-4000-8000-000000000000";
+    const refused = "location.port !== '' && document.body?.innerText.trim() === 'Forbidden'";
+    // Asking for a chat makes the agent look for it, which starts its process. A page
+    // elsewhere must not get that far: on another site, or on another port of this Mac.
+    for ([_][]const u8{ "localhost", "127.0.0.1" }) |name| {
+        try load(w, tab, a.url(try std.fmt.bufPrint(&buffer, "http://{s}:{d}/oauth/provider", .{ name, site_port })));
+        try waitForPath(tab.web, "/oauth/provider");
+        o.release(try testJavaScript(tab.web, try std.fmt.bufPrint(&buffer, "window.asked = false; const stream = 'http://127.0.0.1:{d}/api/chats/{s}/stream'; Promise.allSettled([fetch(stream, {{ mode: 'no-cors' }}), new Promise(done => {{ const image = new Image(); image.onload = image.onerror = done; image.src = stream; }})]).then(() => {{ window.asked = true; }}); true", .{ port, chat })));
+        try testWaitScript(tab.web, "window.asked");
+        try std.testing.expectEqual(@as(usize, 0), agent.processes());
+        // Nor can it send the tab to a chat, whose own page would then ask.
+        o.release(try testJavaScript(tab.web, try std.fmt.bufPrint(&buffer, "location.href = 'http://127.0.0.1:{d}/codex/threads/{s}'; true", .{ port, chat })));
+        try testWaitScript(tab.web, refused);
+        try std.testing.expectEqual(@as(usize, 0), agent.processes());
+    }
+    // A site the user opens can answer by sending the tab on to a chat. To the server that
+    // is the user's own navigation, so Origami does not follow it: the tab stays where it was.
+    try load(w, tab, a.url(try std.fmt.bufPrint(&buffer, "http://localhost:{d}/oauth/provider", .{site_port})));
+    try waitForPath(tab.web, "/oauth/provider");
+    const before = o.retain(tab.url);
+    defer o.release(before);
+    try load(w, tab, a.url(try std.fmt.bufPrint(&buffer, "http://localhost:{d}/oauth/http?status=302&target=http%3A%2F%2F127.0.0.1%3A{d}%2Fcodex%2Fthreads%2F{s}", .{ site_port, port, chat })));
+    const settled = model.now() + 8;
+    while ((tab.navigation_pending or send(tab.web, "isLoading", bool, .{}) or !eq(tab.url, before)) and model.now() < settled) pump();
+    try std.testing.expectEqualStrings(o.text(before), o.text(tab.url));
+    try waitForPath(tab.web, "/oauth/provider");
+    try std.testing.expectEqual(@as(usize, 0), agent.processes());
+    // The user opening that address is let in, and the agent is asked: it knows no such conversation.
+    try load(w, tab, a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/codex/threads/{s}", .{ port, chat })));
+    const shown = "location.pathname.startsWith('/codex/threads/') && document.getElementById('notice')?.textContent === 'This conversation has ended.'";
+    try testWaitScript(tab.web, shown);
+    try std.testing.expectEqual(@as(usize, 1), agent.processes());
+    // So is going back to it from a site opened in its tab.
+    try load(w, tab, a.url(try std.fmt.bufPrint(&buffer, "http://localhost:{d}/oauth/provider", .{site_port})));
+    try waitForPath(tab.web, "/oauth/provider");
+    try perform(w, .back);
+    try testWaitScript(tab.web, shown);
+}
+
 test "agent search asks the chosen agent in a chat tab and streams its answer" {
     const pool = o.pool();
     defer o.release(pool);
@@ -7439,11 +7545,14 @@ test "agent search asks the chosen agent in a chat tab and streams its answer" {
     try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM visits", &.{}));
     try std.testing.expect(tab.visit == null);
 
-    // A follow-up typed into the page continues the same conversation. Its answer's
-    // image cannot load, so it becomes a link to the image.
+    // A follow-up typed into the page continues the same conversation. Its answer has an
+    // image, which is offered and not loaded: nothing is asked of the image's site.
     o.release(try testJavaScript(tab.web, "const input = document.getElementById('input'); input.value = 'a picture at sunset'; input.dispatchEvent(new Event('input')); document.getElementById('composer').requestSubmit(); true"));
-    try testWaitScript(tab.web, try std.fmt.bufPrint(&buffer, "{s} && document.querySelectorAll('.user').length === 2 && [...document.querySelectorAll('.assistant')].at(-1).textContent === 'Echo: a picture at sunset Broken' && document.getElementById('input').value === ''", .{settled}));
-    try testWaitScript(tab.web, "(() => { const answer = [...document.querySelectorAll('.assistant')].at(-1); const link = answer.querySelector('a'); return !answer.querySelector('img, .image') && link?.textContent === 'Broken' && link.href === 'https://127.0.0.1:9/missing.png' && link.target === '_blank'; })()");
+    try testWaitScript(tab.web, try std.fmt.bufPrint(&buffer, "{s} && document.querySelectorAll('.user').length === 2 && [...document.querySelectorAll('.assistant')].at(-1).innerText.replace(/\\s+/g, ' ').trim() === 'Echo: a picture at sunset Show image Broken · 127.0.0.1:9' && document.getElementById('input').value === ''", .{settled}));
+    try testWaitScript(tab.web, "(() => { const offer = [...document.querySelectorAll('.assistant')].at(-1).querySelector('button.image-offer'); return offer?.title === 'https://127.0.0.1:9/missing.png' && !document.querySelector('img, .image') && !performance.getEntriesByType('resource').some(entry => entry.name.includes('missing.png')); })()");
+    // Asked for, it loads. This one cannot, so it becomes a link to the image.
+    o.release(try testJavaScript(tab.web, "document.querySelector('button.image-offer').click(); true"));
+    try testWaitScript(tab.web, "(() => { const answer = [...document.querySelectorAll('.assistant')].at(-1); const link = answer.querySelector('a'); return !answer.querySelector('img, .image, .image-offer') && link?.textContent === 'Broken' && link.href === 'https://127.0.0.1:9/missing.png' && link.target === '_blank' && answer.textContent === 'Echo: a picture at sunset Broken'; })()");
     // Both answers came from one agent process. Left alone it stops, and the next message
     // starts another, which resumes the conversation.
     try std.testing.expectEqual(@as(usize, 1), agent.processes());

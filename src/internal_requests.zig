@@ -26,7 +26,7 @@ const extensionReply = app.extensionReply;
 const pageForKind = app.pageForKind;
 const notifyInternal = app.notifyInternal;
 const highRefreshRate = app.highRefreshRate;
-const startAgent = app.startAgent;
+const agentChanged = app.agentChanged;
 const report = app.report;
 const forWeb = app.forWeb;
 const blockerChanged = app.blockerChanged;
@@ -86,7 +86,7 @@ fn applySettingsChanges(db: sql.Database, changes: settings_service.Changes) voi
     if (changes.adblock) blockerChanged();
     if (changes.appearance) appearanceChanged();
     if (changes.search) {
-        startAgent();
+        agentChanged();
         for (app.windows.items) |w| {
             if (!w.closed and w.input != null) w.search() catch |err| report(err);
         }

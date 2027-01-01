@@ -301,12 +301,23 @@ again first.
 The conversation stays saved, though Codex does not keep the unfinished answer
 of a turn that was stopped.
 
+An image in an answer is not loaded until you click **Show image**. Loading it
+tells the image's site the address, and a page the agent read could have had
+that address written with words from your conversation in it. The button names
+the site, and its tooltip shows the whole address. An image that cannot load
+becomes a link to it.
+
 The agent logic is JavaScript running in its own WebKit realm with no network
 or file access. Zig's `std.http` exposes it to chat tabs on a loopback port and
 relays requests through WebKit message handlers. The realm talks to
 `codex app-server` through the same bridge. Codex runs read-only, with
-approvals off, in an empty directory inside the profile. The server starts only
-once an agent is chosen. Codex itself is one `codex app-server` process shared
+approvals off, in an empty directory inside the profile. The server runs only
+while Codex is the chosen agent: choose another agent, or none, and its port
+closes. A chat left open then says that it lost the agent, and reloading it
+continues the conversation once Codex is chosen again. The server answers chat
+tabs only. It refuses what a browser marks as asked for by a page of another
+site, or of another port on this Mac, and Origami does not follow a site's
+redirect to a chat address. Codex itself is one `codex app-server` process shared
 by every chat. It starts when **Ask Agent** is highlighted in the palette
 (including by default) or you open a chat tab, and stops after half an
 hour without use. See [the agent bridge](../src/agent.zig) for an overview of how
@@ -316,8 +327,10 @@ This is a proof of concept. Answers come from ChatGPT's Instant model (GPT-6
 Sol at low reasoning effort) until you pick another model or effort from the
 picker beside the chat's input. Your selection applies to the current chat and new chats.
 Other open chats keep their settings. Origami leaves out your
-plugins, MCP servers and the other tools an answer does not need. File and
-image attachments are not supported.
+plugins, MCP servers and the other tools an answer does not need. It turns off
+each MCP server by name, so if Codex cannot report which servers it has, no
+conversation starts and the chat says why. File and image attachments are not
+supported.
 
 ## Internal pages
 

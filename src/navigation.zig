@@ -390,6 +390,9 @@ pub fn websiteURL(url: Id) bool {
 fn userInitiated(action: Id) bool {
     return send(action, "respondsToSelector:", bool, .{o.sel("_isUserInitiated")}) and send(action, "_isUserInitiated", bool, .{});
 }
+fn redirected(action: Id) bool {
+    return send(action, "respondsToSelector:", bool, .{o.sel("_isRedirect")}) and send(action, "_isRedirect", bool, .{});
+}
 fn openExternalNavigation(w: *Window, tab: *Tab, action: Id, url: Id) void {
     const scheme_name = send(send(url, "scheme", Id, .{}), "lowercaseString", Id, .{});
     const scheme = o.text(scheme_name);
@@ -468,6 +471,14 @@ pub fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(
         defer o.release(url);
         origami_policy(handler, 0);
         openExternalNavigation(found.window, found.tab, action, url);
+        return;
+    }
+    // The agent's server never redirects, so a redirect to one of its chats is
+    // another site's doing, and the chat page would go on to ask the agent for
+    // that chat. The server cannot tell: a browser reports where a navigation
+    // began, and this one began with the user opening the other site.
+    if (agent.owns(url) and redirected(action)) {
+        origami_policy(handler, 0);
         return;
     }
     const flags = send(action, "modifierFlags", usize, .{});

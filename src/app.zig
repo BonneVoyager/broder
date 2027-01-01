@@ -2256,12 +2256,15 @@ pub fn searchDefault() settings_service.SearchDefault {
     return settings_service.searchDefault(database orelse return .engine);
 }
 /// The agent server costs a web process and a listening port, so it runs only
-/// once an agent is chosen to answer searches, and then until Origami quits.
-/// The agent's own process comes and goes with use.
-pub fn startAgent() void {
+/// while an agent that needs it is chosen to answer searches: choosing none,
+/// or one that answers on its own site, stops it and closes the port. A chat
+/// left open says that it lost the agent when it next asks, and reloads into
+/// the same conversation once the agent is chosen again. The agent's own
+/// process comes and goes with use.
+pub fn agentChanged() void {
     const db = database orelse return;
-    const provider = settings_service.searchAgent(db) orelse return;
-    if (provider.harness() != null) agent.start(db, profileDirectory());
+    const provider = settings_service.searchAgent(db);
+    if (provider != null and provider.?.harness() != null) agent.start(db, profileDirectory()) else agent.stop();
 }
 pub fn eq(x: Id, y: Id) bool {
     return x == y or (x != null and y != null and send(x, "isEqual:", bool, .{y}));
@@ -3933,7 +3936,7 @@ fn start() !void {
     loadLook();
     const workspace = send(o.cls("NSWorkspace"), "sharedWorkspace", Id, .{});
     send(send(workspace, "notificationCenter", Id, .{}), "addObserver:selector:name:object:", void, .{ delegate, o.sel("displayOptionsChanged:"), NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, @as(Id, null) });
-    startAgent();
+    agentChanged();
     const profile_url = send(o.cls("NSURL"), "fileURLWithPath:isDirectory:", Id, .{ directory, true });
     extension_manager = origami_extensions_create(profile_url, send(o.cls("WKWebsiteDataStore"), "defaultDataStore", Id, .{}), extensionsChanged, extensionNavigate);
     if (extension_manager == null) return error.ExtensionRuntimeUnavailable;

@@ -860,6 +860,8 @@ const CodexSession = struct {
     /// Thread ids and originators, which live as long as the session.
     arena: std.heap.ArenaAllocator,
     originator: []const u8 = "",
+    /// This Codex cannot say what its configuration is.
+    unreadable: bool = false,
     loaded: std.StringHashMapUnmanaged([]const u8) = .empty,
     interrupted: std.StringHashMapUnmanaged(void) = .empty,
 
@@ -962,7 +964,23 @@ fn codexRestricted(params: Value) bool {
     return eql(u8, jsonText(jsonField(params, "sandbox")) orelse "", "read-only") and
         eql(u8, jsonText(jsonField(params, "approvalPolicy")) orelse "", "never") and
         !eql(u8, jsonText(jsonField(params, "cwd")) orelse "", "") and
-        jsonField(params, "ephemeral") == null;
+        jsonField(params, "ephemeral") == null and codexToolsOff(params);
+}
+
+/// Whether a thread's settings turn off both MCP servers this Codex has, in
+/// the one form that can: Codex reads the key "mcp_servers.odd.tools.enabled"
+/// as a server `odd` and refuses the thread.
+fn codexToolsOff(params: Value) bool {
+    const config = jsonField(params, "config");
+    if (config == null or config.? != .object) return false;
+    for (config.?.object.keys()) |key| {
+        if (std.mem.startsWith(u8, key, "mcp_servers.")) return false;
+    }
+    for ([_][]const u8{ "fake-tools", "odd.tools" }) |server| {
+        const enabled = jsonField(jsonField(jsonField(config, "mcp_servers"), server), "enabled") orelse return false;
+        if (enabled != .bool or enabled.bool) return false;
+    }
+    return true;
 }
 
 fn codexStdio() !void {
@@ -980,12 +998,13 @@ fn codexStdio() !void {
 
 /// The JavaScript suites' stand-in for starting a Codex process: the client
 /// sends stdin as text messages and receives {"stdout"|"stderr": text} and
-/// {"exit": code}. `workspace` names the working directory.
+/// {"exit": code}. `workspace` names the working directory, and
+/// `config=unreadable` makes this Codex fail to read its configuration.
 fn codexWebSocket(connection: *Connection, request: *const Request, arena: Allocator) !void {
     const store = (try codexWorkspaceStore(arena, request.param(arena, "workspace") orelse "")) orelse return connection.reply(400, "text/plain", "Bad workspace\n", &.{});
     try upgrade(connection, request, null);
     const session = try gpa.create(CodexSession);
-    session.* = .{ .store = undefined, .connection = connection, .arena = .init(gpa) };
+    session.* = .{ .store = undefined, .connection = connection, .arena = .init(gpa), .unreadable = eql(u8, request.param(arena, "config") orelse "", "unreadable") };
     session.store = try session.arena.allocator().dupe(u8, store);
     defer {
         session.lock.lockUncancelable(io);
@@ -1047,7 +1066,10 @@ fn codexRequest(session: *CodexSession, arena: Allocator, line: []const u8) !voi
         session.lock.unlock(io);
         return session.send(.{ .id = id, .result = .{ .userAgent = "fake-codex/0", .codexHome = "/tmp", .platformFamily = "unix", .platformOs = "macos" } });
     }
-    if (eql(u8, method, "config/read")) return session.send(.{ .id = id, .result = .{ .config = .{ .mcp_servers = .{ .@"fake-tools" = .{ .command = "true" } } } } });
+    if (eql(u8, method, "config/read")) {
+        if (session.unreadable) return session.fail(id, -32603, "the fake configuration is unreadable");
+        return session.send(.{ .id = id, .result = .{ .config = .{ .mcp_servers = .{ .@"fake-tools" = .{ .command = "true" }, .@"odd.tools" = .{ .command = "true" } } } } });
+    }
     if (eql(u8, method, "model/list")) {
         // One model a page, so that a reader which stops at the first page is noticed.
         const start = jsonCursor(jsonField(params, "cursor"));
@@ -1065,9 +1087,7 @@ fn codexRequest(session: *CodexSession, arena: Allocator, line: []const u8) !voi
         return session.send(.{ .id = id, .result = .{ .data = shown[@min(start, count)..@min(start + 1, count)], .nextCursor = next } });
     }
     if (eql(u8, method, "thread/start")) {
-        const tools = jsonField(jsonField(params, "config"), "mcp_servers.fake-tools.enabled");
-        const tools_off = if (tools) |value| value == .bool and !value.bool else false;
-        if (!codexRestricted(params) or !tools_off) return session.fail(id, -32600, "thread/start must be read-only with approvals off and no MCP servers");
+        if (!codexRestricted(params)) return session.fail(id, -32600, "thread/start must be read-only with approvals off and no MCP servers");
         const thread = try uuid(lasting);
         session.lock.lockUncancelable(io);
         session.loaded.put(lasting, thread, session.originator) catch {};
@@ -1092,7 +1112,7 @@ fn codexRequest(session: *CodexSession, arena: Allocator, line: []const u8) !voi
         return session.send(.{ .id = id, .result = .{ .data = turns[@min(start, turns.len)..@min(start + 2, turns.len)], .nextCursor = next } });
     }
     if (eql(u8, method, "thread/resume")) {
-        const refusal = "thread/resume needs a saved thread, read-only with approvals off";
+        const refusal = "thread/resume needs a saved thread, read-only with approvals off and no MCP servers";
         const entry = codexSaved(arena, session.store, jsonText(jsonField(params, "threadId"))) orelse return session.fail(id, -32600, refusal);
         if (!codexRestricted(params)) return session.fail(id, -32600, refusal);
         const thread = jsonText(jsonField(entry, "id")) orelse return session.fail(id, -32600, refusal);

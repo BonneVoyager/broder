@@ -4,8 +4,8 @@
 //! any thread. Nothing in here knows about agents, WebKit or AppKit.
 //!
 //! The socket accepts only what an agent tab sends: the exact loopback Host
-//! (so a rebound DNS name cannot reach it), no foreign Origin, GET and POST,
-//! and bounded heads and bodies.
+//! (so a rebound DNS name cannot reach it), nothing a browser says another
+//! site's page asked for, GET and POST, and bounded heads and bodies.
 const std = @import("std");
 const Io = std.Io;
 const net = Io.net;
@@ -320,6 +320,14 @@ pub const Server = struct {
         try body.end();
     }
 
+    /// Whether a request is the agent's own pages' or the user's doing, rather
+    /// than another site's. The Host must be this server's, whatever name a
+    /// page reached it by. A browser then says where each request comes from:
+    /// `same-origin` is a chat page, and `none` the user, opening a chat or
+    /// restoring its tab. Anything else is a page of another site, which
+    /// includes other ports of this Mac: it can neither ask for a chat, which
+    /// starts the agent to look for it, nor send a tab to one. Origin says the
+    /// same for the requests that carry it.
     fn trusted(self: *const Server, request: *const http.Server.Request) bool {
         var host: ?[]const u8 = null;
         var iterator = request.iterateHeaders();
@@ -329,6 +337,8 @@ pub const Server = struct {
                 host = header.value;
             } else if (std.ascii.eqlIgnoreCase(header.name, "origin")) {
                 if (!std.mem.eql(u8, header.value, self.originText())) return false;
+            } else if (std.ascii.eqlIgnoreCase(header.name, "sec-fetch-site")) {
+                if (!std.mem.eql(u8, header.value, "same-origin") and !std.mem.eql(u8, header.value, "none")) return false;
             }
         }
         return std.mem.eql(u8, host orelse return false, self.host[0..self.host_len]);
@@ -384,7 +394,7 @@ fn exchangeText(server: *Server, gpa: std.mem.Allocator, request: []const u8) ![
     return reader.interface.allocRemaining(gpa, .limited(64 * 1024));
 }
 
-test "agent http serves assets bridges API requests and refuses foreign hosts origins and methods" {
+test "agent http serves assets bridges API requests and refuses foreign hosts origins sites and methods" {
     const gpa = std.testing.allocator;
     var threaded: Io.Threaded = .init(gpa, .{ .concurrent_limit = .limited(connections) });
     defer threaded.deinit();
@@ -435,7 +445,7 @@ test "agent http serves assets bridges API requests and refuses foreign hosts or
     defer gpa.free(silent);
     try std.testing.expect(std.mem.startsWith(u8, silent, "HTTP/1.1 502 Bad Gateway\r\n"));
 
-    const refused = [_]struct { []const u8, []const u8 }{
+    const answers = [_]struct { []const u8, []const u8 }{
         .{ "GET /api/chats/x/stream HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n", "403 Forbidden" },
         .{ "GET /api/chats/x/stream HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n", "403 Forbidden" },
         .{ "GET /api/chats/x/stream HTTP/1.1\r\nConnection: close\r\n\r\n", "403 Forbidden" },
@@ -443,9 +453,18 @@ test "agent http serves assets bridges API requests and refuses foreign hosts or
         .{ "POST /ui/app.js HTTP/1.1\r\nHost: {s}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "404 Not Found" },
         .{ "DELETE /api/chats/x HTTP/1.1\r\nHost: {s}\r\nConnection: close\r\n\r\n", "405 Method Not Allowed" },
         .{ "POST /api/chats/x/messages HTTP/1.1\r\nHost: {s}\r\nOrigin: https://evil.example\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "403 Forbidden" },
+        // What another site's page asks for carries no Origin when it is an image or a navigation.
+        .{ "GET /api/chats/x/stream HTTP/1.1\r\nHost: {s}\r\nSec-Fetch-Site: cross-site\r\nConnection: close\r\n\r\n", "403 Forbidden" },
+        .{ "GET /api/chats/x/stream HTTP/1.1\r\nHost: {s}\r\nsec-fetch-site: same-site\r\nConnection: close\r\n\r\n", "403 Forbidden" },
+        .{ "GET /ui/app.js HTTP/1.1\r\nHost: {s}\r\nSec-Fetch-Site: cross-site\r\nConnection: close\r\n\r\n", "403 Forbidden" },
+        .{ "GET /api/chats/x/stream HTTP/1.1\r\nHost: {s}\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-Site: cross-site\r\nConnection: close\r\n\r\n", "403 Forbidden" },
+        .{ "GET /api/chats/x/stream HTTP/1.1\r\nHost: {s}\r\nSec-Fetch-Site: same-origin, cross-site\r\nConnection: close\r\n\r\n", "403 Forbidden" },
+        // A chat page's own requests, and the user opening a chat.
+        .{ "GET /api/chats/x/stream HTTP/1.1\r\nHost: {s}\r\nSec-Fetch-Site: same-origin\r\nConnection: close\r\n\r\n", "200 OK" },
+        .{ "GET /ui/app.js HTTP/1.1\r\nHost: {s}\r\nSec-Fetch-Site: none\r\nConnection: close\r\n\r\n", "200 OK" },
         .{ "POST /api/chats/x/messages HTTP/1.1\r\nHost: {s}\r\nContent-Length: 1048577\r\nConnection: close\r\n\r\n", "413 Payload Too Large" },
     };
-    for (refused) |case| {
+    for (answers) |case| {
         var text: [512]u8 = undefined;
         const length = std.mem.replacementSize(u8, case[0], "{s}", host);
         _ = std.mem.replace(u8, case[0], "{s}", host, &text);
