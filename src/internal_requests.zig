@@ -73,7 +73,7 @@ fn applySettingsChanges(db: sql.Database, changes: settings_service.Changes) voi
         if (sidebar_changed) {
             app.loadSidebarControls(w, changes.sidebar_controls) catch |err| report(err);
             // An orientation change below already lays out all affected windows.
-            if (w.vertical_tabs and !changes.tabs) w.layout();
+            if (!changes.tabs) w.layout();
         }
         for (w.tabs.items) |tab| {
             if (tab.kind != .web or tab.web == null) continue;

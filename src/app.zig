@@ -247,6 +247,10 @@ pub const Tab = struct {
     /// Only this one shows where the tab is going before it gets there; see
     /// `navigation.shownURL`.
     direction: Id = null,
+    /// The address the tab was last sent to, when the user typed it without a
+    /// scheme and Origami chose "https://" for it, until a page arrives. If
+    /// that address fails, the error page offers it over HTTP.
+    assumed: Id = null,
     navigation_source: ?i64 = null,
     awaiting_response: bool = false,
     navigation_pending: bool = false,
@@ -288,6 +292,12 @@ pub const Tab = struct {
         o.release(self.direction);
         self.direction = asked;
     }
+    /// `url` is an address whose "https://" Origami supplied, or null.
+    pub fn assume(self: *Tab, url: Id) void {
+        _ = o.retain(url);
+        o.release(self.assumed);
+        self.assumed = url;
+    }
     fn deinit(self: *Tab) void {
         agent.left(o.text(self.url), "");
         self.clearBlockedPopup();
@@ -320,6 +330,7 @@ pub const Tab = struct {
         o.release(self.last_url);
         o.release(self.navigation);
         o.release(self.direction);
+        o.release(self.assumed);
         alloc.destroy(self);
     }
     pub fn stopObserving(self: *Tab) void {
@@ -358,6 +369,8 @@ const Result = struct {
     tab: Id,
     window: Id,
     source_visit: ?i64 = null,
+    /// The address is typed text to which Origami added "https://".
+    assumed: bool = false,
     pub fn deinit(self: Result) void {
         inline for (.{ "title", "subtitle", "symbol", "action", "address", "tab", "window" }) |field| o.release(@field(self, field));
     }
@@ -984,24 +997,29 @@ pub const Window = struct {
                 self.new_tab_icon.?.view().setFrame(o.rect(if (self.vertical_tabs) page_contents.leading + (page_contents.glyph_size - page_contents.icon_size) / 2 else 6, 7, 16, 16));
                 send(ui.native.id(self.new_tab_icon.?), "setContentTintColor:", void, .{if (self.vertical_tabs) native_ui.color("secondaryLabelColor") else native_ui.color("labelColor")});
                 self.new_tab_title.?.view().setHidden(!self.vertical_tabs);
+                // The button hovers as its neighbors do: with a row's backdrop in
+                // the sidebar, with the controls' square beside horizontal tabs.
+                send(ui.native.id(button), "setHoverBackground:", void, .{@as(Id, null)});
+                native_ui.remove(self.new_tab_hover);
                 if (self.vertical_tabs) {
                     native_ui.background(ui.native.id(button), native_ui.color("clearColor"), 15);
                     send(send(ui.native.id(button), "layer", Id, .{}), "setMasksToBounds:", void, .{true});
                     self.new_tab_hover = tab_cell.hoverBackdrop(button.view());
                     if (self.mode == .private) send(self.new_tab_hover, "setTintColor:", void, .{privateColor(0.10)});
-                    send(self.new_tab_hover, "setHidden:", void, .{true});
-                    send(ui.native.id(button), "addSubview:positioned:relativeTo:", void, .{ self.new_tab_hover, @as(isize, -1), ui.native.id(self.new_tab_icon.?) });
                 } else {
-                    send(ui.native.id(button), "setHoverBackground:", void, .{@as(Id, null)});
-                    native_ui.remove(self.new_tab_hover);
-                    self.new_tab_hover = null;
+                    self.new_tab_hover = native_ui.view("OrigamiHoverSquare", .{});
+                    native_ui.add(ui.native.id(button), self.new_tab_hover);
+                    o.release(self.new_tab_hover);
                 }
+                send(self.new_tab_hover, "setHidden:", void, .{true});
+                send(ui.native.id(button), "addSubview:positioned:relativeTo:", void, .{ self.new_tab_hover, @as(isize, -1), ui.native.id(self.new_tab_icon.?) });
                 send(ui.native.id(button), "setHoverBackground:", void, .{self.new_tab_hover});
             }
             self.new_tab_title.?.view().setFrame(o.rect(page_contents.title_x, 6, @max(0, geometry.width - page_contents.title_x - page_contents.trailing), 18));
             const target = o.rect(if (geometry.vertical) tab_strip.inset else geometry.buttonX(), if (geometry.vertical) geometry.buttonX() else 5, if (geometry.vertical) geometry.width else tab_strip.button_width, 30);
             if (!std.meta.eql(button.view().frame(), target)) tab_motion.frame(ui.native.id(button), target, animate);
-            native_ui.frame(self.new_tab_hover, native_ui.bounds(ui.native.id(button)));
+            const hover = sidebar_ui.hover_size;
+            native_ui.frame(self.new_tab_hover, if (geometry.vertical) native_ui.bounds(ui.native.id(button)) else o.rect((target.size.width - hover) / 2, (target.size.height - hover) / 2, hover, hover));
         }
         self.cutSidebar(animate);
     }
@@ -1151,9 +1169,13 @@ pub const Window = struct {
         const available = native_ui.bounds(self.root).size.width - content_inset * 2 - 240;
         return @max(sidebar_min, @min(sidebar_width, available));
     }
-    pub fn verticalHeaderMenu(self: *Window, point: o.Point) Id {
-        if (self.popup or !self.vertical_tabs or self.overlay != null or self.file_panel != null or !tab_drag.contains(point, o.rect(0, 0, content_inset + self.sidebarWidth(), v(self.strip).frame().origin.y))) return null;
-        return send(self.strip_doc, "menu", Id, .{});
+    /// The bar's own menu, for a point of the bar that is outside the tabs:
+    /// above them in the sidebar, before them in the title bar.
+    pub fn headerMenu(self: *Window, point: o.Point) Id {
+        if (self.popup or self.overlay != null or self.file_panel != null) return null;
+        const strip = v(self.strip).frame();
+        const header = if (self.vertical_tabs) o.rect(0, 0, content_inset + self.sidebarWidth(), strip.origin.y) else o.rect(0, 0, strip.origin.x, strip.size.height);
+        return if (tab_drag.contains(point, header)) send(self.strip_doc, "menu", Id, .{}) else null;
     }
     pub fn setVerticalTabs(self: *Window, vertical: bool) !void {
         try self.store.db.setSetting("tabs.vertical", if (vertical) "1" else "0");
@@ -1253,19 +1275,22 @@ pub const Window = struct {
             // The extension overflow button needs at least one 30 pt slot plus its inset.
             const wrap = vertical and desired > 0 and sidebar_right - accessory_x < 36;
             const left = if (wrap) content_inset else accessory_x;
-            const available = if (vertical) sidebar_right - left else strip_right - 200;
+            // Beside horizontal tabs, the controls before them keep their room too.
+            const available = if (vertical) sidebar_right - left else strip_right - 200 - sidebar_ui.Toolbar.stripMinimum(self);
             const width = @min(@max(0, available), desired);
             native_ui.frame(self.extension_toolbar, o.rect(if (vertical) left else strip_right - width, if (wrap) strip_top else 0, width, 40));
             if (wrap) strip_top += 40;
             if (!vertical) strip_right -= width;
         }
-        if (vertical and self.sidebar_toolbar == null) {
+        if (!self.popup and self.sidebar_toolbar == null) {
             self.sidebar_toolbar = sidebar_ui.Toolbar.init(self);
             self.sidebar_toolbar.?.update(self.selected());
         }
+        var strip_left: f64 = 82;
         if (self.sidebar_toolbar) |toolbar| {
-            toolbar.root.setHidden(!vertical);
-            if (vertical) strip_top = toolbar.layout(self, tabs_width, strip_top);
+            // A popup window shows its address in place of tabs and has no controls.
+            toolbar.root.setHidden(self.popup);
+            if (vertical) strip_top = toolbar.layout(self, tabs_width, strip_top) else if (!self.popup) strip_left = toolbar.layoutStrip(self, strip_right);
         }
         if (self.popup_header) |*header| {
             const frame = o.rect(82, 5, @max(0, strip_right - 82), 30);
@@ -1275,7 +1300,7 @@ pub const Window = struct {
         native_ui.frame(self.strip, if (vertical)
             o.rect(content_inset, strip_top, tabs_width, @max(0, size.height - strip_top - content_inset))
         else
-            o.rect(82, 0, @max(0, strip_right - 82), 40));
+            o.rect(strip_left, 0, @max(0, strip_right - strip_left), 40));
         native_ui.frame(self.strip_scroll, native_ui.bounds(self.strip));
         // The grip covers the gap between the sidebar and the page, and a little of each.
         send(self.sidebar_resizer, "setHidden:", void, .{!vertical});
@@ -1613,7 +1638,10 @@ pub const Window = struct {
         const engine = searchEngine();
         const destination = omnibox.interpretWithEngine(text, engine);
         if (destination) |d| {
-            if (d.kind == .navigation) try self.webSuggestion(0, d.text, d.url, null);
+            if (d.kind == .navigation) {
+                try self.webSuggestion(0, d.text, d.url, null);
+                self.results.items[0].assumed = d.assumed;
+            }
             if (d.force_search) try self.searchSuggestions(0, d.text, d.url, engine);
         }
         const rows = try self.store.searchWithTabMode(if (destination) |d| d.text else text, self.vertical_tabs, self.trails);
@@ -1632,7 +1660,10 @@ pub const Window = struct {
         if (destination) |d| if (d.kind != .navigation and !d.force_search) {
             const at = search_at orelse self.results.items.len;
             // Search choices precede the alternate address for an unknown TLD.
-            if (d.kind == .ambiguous) try self.webSuggestion(at, d.text, d.alternate, null);
+            if (d.kind == .ambiguous) {
+                try self.webSuggestion(at, d.text, d.alternate, null);
+                self.results.items[at].assumed = d.assumed;
+            }
             try self.searchSuggestions(at, d.text, d.url, engine);
         };
     }
@@ -1734,20 +1765,28 @@ pub const Window = struct {
                 });
                 return;
             }
+            // Wherever the address opens, its tab remembers that "https://" was Origami's choice.
+            const assumed: Id = if (r.assumed) url else null;
             if (modifiers & command != 0) {
                 if (modifiers & option != 0) {
-                    _ = try self.childWindowFrom(url, true, r.source_visit orelse if (self.selected()) |tab| tab.visit else null);
-                } else {
-                    _ = try self.addLinkTabFrom(try self.store.selected(), url, modifiers & shift != 0, r.source_visit orelse if (self.selected()) |tab| tab.visit else null);
+                    const child = try self.childWindowFrom(url, true, r.source_visit orelse if (self.selected()) |tab| tab.visit else null);
+                    if (child.selected()) |tab| tab.assume(assumed);
+                    self.dismissPalette();
+                    return self.sync();
                 }
-            } else {
-                const origin = r.source_visit orelse if (self.selected()) |tab| tab.visit else null;
-                const id = try self.store.navigate(url);
-                try model.setVisitSource(self.store.db, id, origin);
-                for (self.tabs.items) |tab| {
-                    if (eq(tab.id, id)) try load(self, tab, url);
-                }
+                const id = try self.addLinkTabFrom(try self.store.selected(), url, modifiers & shift != 0, r.source_visit orelse if (self.selected()) |tab| tab.visit else null);
+                self.dismissPalette();
+                try self.sync();
+                for (self.tabs.items) |tab| if (eq(tab.id, id)) tab.assume(assumed);
+                return;
             }
+            const origin = r.source_visit orelse if (self.selected()) |tab| tab.visit else null;
+            const id = try self.store.navigate(url);
+            try model.setVisitSource(self.store.db, id, origin);
+            for (self.tabs.items) |tab| if (eq(tab.id, id)) {
+                try load(self, tab, url);
+                tab.assume(assumed);
+            };
             self.dismissPalette();
             try self.sync();
         } else {
@@ -2283,6 +2322,7 @@ pub fn load(w: *Window, tab: *Tab, url: Id) !void {
         w.finishDialog(false);
     };
     w.navigationIcon(tab, url);
+    tab.assume(null);
     o.release(tab.url);
     tab.url = o.retain(str(a.absolute(url)));
     w.updateTabMetadata(tab);
@@ -2678,7 +2718,7 @@ fn windowEvent(self: Id, _: o.Sel, event: Id) callconv(.c) void {
     if (kind == 3 or (kind == 1 and send(event, "modifierFlags", usize, .{}) & control != 0)) {
         if (forNative(self)) |w| {
             const point = send(w.root, "convertPoint:fromView:", o.Point, .{ send(event, "locationInWindow", o.Point, .{}), @as(Id, null) });
-            if (w.verticalHeaderMenu(point)) |menu| {
+            if (w.headerMenu(point)) |menu| {
                 _ = o.retain(menu);
                 defer o.release(menu);
                 send(o.cls("NSMenu"), "popUpContextMenu:withEvent:forView:", void, .{ menu, event, w.root });
@@ -2950,7 +2990,7 @@ export fn origami_tab_drag_detach(strip: Id, id: Id, x: f64, y: f64) Id {
     const found = tabForDrag(id) orelse return null;
     if (found.window != w) return null;
     var frame = v(w.native).frame();
-    frame.origin.x = x - (w.tabs.items[found.index].cell.?.root.frame().size.width / 2) - (if (w.vertical_tabs) content_inset + tab_strip.inset else @as(f64, 82));
+    frame.origin.x = x - (w.tabs.items[found.index].cell.?.root.frame().size.width / 2) - (if (w.vertical_tabs) content_inset + tab_strip.inset else v(w.strip).frame().origin.x);
     frame.origin.y = y - frame.size.height + (if (w.vertical_tabs) v(w.strip).frame().origin.y + 20 else @as(f64, 20));
     const other = makeWindowModeAt(null, null, false, w.mode, w, frame) catch |err| {
         report(err);

@@ -9,6 +9,36 @@ Press **⌘K** to open the command palette or **⌘L** to edit the current addre
 
 ## Tabs and windows
 
+### Back, Forward and the address
+
+**Back** and **Forward** sit beside the window controls, and the address field
+follows them: before the tabs in the title bar, or above the tabs in the
+sidebar when tabs are vertical. The field shows the site, not the whole
+address. Click it or press **⌘L** to edit the full URL or search. Click
+**Reload** at the right end of the field to refresh the page. While the page
+loads, the same button shows **×**. Click it to stop loading.
+
+The field marks two kinds of page:
+
+- **Not Secure**, with an orange warning sign and an orange field, when the
+  page came over HTTP from another computer. Anyone on the network between you
+  and the site can read or change such a page and what you send to it. Pages
+  this Mac serves to itself (`localhost`, `127.0.0.1`) and local files are not
+  marked.
+- **Not loaded**, with the site's name dimmed, when the address did not load
+  and Origami's error page stands in its place.
+
+An HTTPS page has no mark: WebKit does not load one whose certificate it cannot
+verify. When the field is too narrow for the words and the whole site name, the
+words drop out and the sign and the color stay. Before horizontal tabs the
+field is 240 points wide, and narrows to 160 points as the window does.
+
+Right-click beside these controls, or the empty space around the tabs, to show
+or hide the navigation buttons, the address bar, or Reload. You can also use
+**Settings → Tabs → Navigation controls**. When you show the address bar again,
+Origami restores your Reload preference. Pop-up windows show their full address
+in place of tabs and have none of these controls.
+
 ### Vertical tabs
 
 Choose **Switch to Vertical Tabs** in the command palette. When you open a link
@@ -16,15 +46,8 @@ in a new tab, it nests under the tab that opened it. Hover over the group and
 click the control that replaces the parent tab's favicon to fold or unfold
 the group. Folding a group that contains the selected tab selects the parent.
 
-**Back** and **Forward** sit beside the window controls. Click the site address
-below them or press **⌘L** to edit the full URL or search. Click **Reload** at
-the right end of the bar to refresh the page. While the page loads, the same
-button shows **×**. Click it to stop loading.
-
-Right-click the sidebar header or the empty space around the tabs to show or
-hide the navigation buttons, the address bar, or Reload. You can also use
-**Settings → Tabs → Sidebar controls**. When you show the address bar again,
-Origami restores your Reload preference.
+The address field moves from the title bar to the top of the sidebar, below
+**Back** and **Forward**.
 
 Drag the sidebar edge to set its width between 140 and 600 points.
 Double-click to restore the default of 242 points. Origami saves the width
@@ -40,9 +63,9 @@ open and close, and goes away in full screen or when the tabs reach the bottom.
 Right-click a tab for what concerns that tab: **Close Tab**, **Close Other
 Tabs**, **Move to New Window**, **Copy Address** and **Tab Color**. Extensions
 that offer actions for the tab add an **Extensions** submenu below them.
-Right-click the empty space around the tabs, or the sidebar header, for the
-bar itself: **Extensions**, **Vertical Tabs**, **Trails** and, with vertical
-tabs, the sidebar controls.
+Right-click the empty space around the tabs, or beside the navigation controls,
+for the bar itself: **Extensions**, **Vertical Tabs**, **Trails** and the three
+navigation controls.
 
 Click a swatch under **Tab Color** to give the tab a color, or the crossed-out
 circle to take it away. In vertical tabs with trails, one tint lies behind the
@@ -65,6 +88,15 @@ Ambiguous input such as `immiseration.`, `3.14`, or an email address uses the
 default search. Domains, IP addresses, `localhost`, and explicit URLs open directly. Prefix
 input with `? ` to force a search (for example, `? example.com`), or use
 `http://` / `https://` to explicitly navigate to an unusual hostname.
+
+An address typed without `http://` or `https://` opens over HTTPS. Only this
+Mac's own names and one-word local names such as `intranet/` open over HTTP.
+If the site does not answer over HTTPS, the error page says so and offers the
+same address over HTTP, with a warning that such a page can be read and changed
+on the way. Nothing loads over HTTP until you click that link. The offer is
+left out when HTTP would fare no better (the site cannot be found, or the Mac
+is offline), when the site answered and sent the tab elsewhere first, and for
+an address you typed with `https://` yourself.
 
 Middle-click or `⌘`-click a link to open it in a new tab behind the current
 one. Hold `⇧` as well to switch to the new tab, or `⌥` to open a new window.
@@ -94,7 +126,7 @@ Choose **Classic** to restore the default paper crane. Finder and the Dock when
 Origami is closed use Classic. Window presets and **Reset Appearance** leave
 your icon choice alone.
 
-Horizontal tabs share the available width up to 234 points each. If a title
+Horizontal tabs share the width the navigation controls leave, up to 234 points each. If a title
 no longer fits, hover to see it in a tooltip. The accessibility label always
 includes the full title.
 

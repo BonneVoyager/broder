@@ -1,4 +1,5 @@
-//! Fixed navigation controls above the vertical tab scroller.
+//! Fixed navigation controls: above the tab scroller in the sidebar, or before
+//! the tabs in the title bar when tabs are horizontal.
 const std = @import("std");
 const app = @import("app.zig");
 const urls = @import("address.zig");
@@ -9,10 +10,48 @@ const send = o.send;
 const str = o.string;
 const id = ui.native.id;
 
+extern "c" fn origami_appearance_warning_color() o.Id;
+
 const button_width = 28;
+/// The side of the square behind a hovered control, which New Tab shares
+/// beside horizontal tabs.
+pub const hover_size = button_width - 4;
 const address_height = 34;
-const reload_y = (address_height - button_width) / 2;
+/// The height of a horizontal tab, which the field sits beside.
+const strip_address_height = 30;
+const strip_address_min = 160;
+const strip_address_max = 240;
 pub const navigation_width = 2 * button_width;
+
+/// What the address field says about the page, besides where it came from.
+pub const Mark = enum {
+    none,
+    /// The page came over HTTP from another computer.
+    insecure,
+    /// Origami's own error page stands in for an address that did not load.
+    failed,
+
+    fn note(self: Mark) []const u8 {
+        return switch (self) {
+            .none => "",
+            .insecure => "Not Secure",
+            .failed => "Not loaded",
+        };
+    }
+    fn tooltip(self: Mark) []const u8 {
+        return switch (self) {
+            .none => "Open Location (⌘L)",
+            .insecure => "Not secure: anyone on the network can read or change this page. Open Location (⌘L)",
+            .failed => "This page did not load. Open Location (⌘L)",
+        };
+    }
+};
+
+pub fn mark(tab: *app.Tab, url: o.Id) Mark {
+    const failed = send(tab.web, "_unreachableURL", o.Id, .{});
+    if (failed != null and std.mem.eql(u8, urls.absolute(failed), urls.absolute(url))) return .failed;
+    return if (urls.unencrypted(url)) .insecure else .none;
+}
 
 fn click(w: *app.Window, button: ui.Button) void {
     app.perform(w, @fromBackingInt(@intCast(button.tag()))) catch |err| app.report(err);
@@ -46,9 +85,8 @@ fn iconButton(w: *app.Window, parent: ui.View, action: app.Action, x: f64, y: f6
     send(id(button), "setContentTintColor:", void, .{native.color("labelColor")});
     // AppKit's toolbar bezel shifts the symbol and uses the system accent
     // on hover. Give the icon and the neutral hover surface one center.
-    const hover = native.view("OrigamiDecoration", o.rect(2, 2, button_width - 4, button_width - 4));
+    const hover = native.view("OrigamiHoverSquare", o.rect(2, 2, hover_size, hover_size));
     defer o.release(hover);
-    native.background(hover, native.alpha(native.color("labelColor"), 0.10), 7);
     native.add(id(button), hover);
     send(hover, "setHidden:", void, .{true});
     send(id(button), "setHoverBackground:", void, .{hover});
@@ -62,6 +100,9 @@ pub const Toolbar = struct {
     bar: ui.View,
     address: ui.Button,
     label: ui.Label,
+    /// The words of a mark. They are empty when the page has none, and hidden
+    /// when the field is too narrow for them and the whole site name.
+    note: ui.Label,
     glyph: ui.Image,
     reload: ui.Button,
 
@@ -76,12 +117,13 @@ pub const Toolbar = struct {
         defer o.release(bar);
         const glyph = ui.image(app.v(bar), .{ .symbol = "magnifyingglass", .point_size = 13, .frame = o.rect(10, 9, 16, 16) });
         send(id(glyph), "setContentTintColor:", void, .{native.color("secondaryLabelColor")});
+        const note = ui.label(app.v(bar), .{ .font_size = 12, .weight = .medium });
+        note.view().setHidden(true);
         const label = ui.label(app.v(bar), .{ .font_size = 13 });
-        send(id(label), "setAccessibilityElement:", void, .{false});
-        send(id(glyph), "setAccessibilityElement:", void, .{false});
+        inline for (.{ label, note, glyph }) |part| send(id(part), "setAccessibilityElement:", void, .{false});
         const address = w.ui_scope.button(app.v(bar), .{
             .accessibility_label = "Address Bar",
-            .tooltip = "Open Location (⌘L)",
+            .tooltip = Mark.none.tooltip(),
             .tag = @backingInt(app.Action.address),
             .on_click = ui.onClick(w, click),
         });
@@ -92,34 +134,77 @@ pub const Toolbar = struct {
             .bar = app.v(bar),
             .address = address,
             .label = label,
+            .note = note,
             .glyph = glyph,
-            .reload = iconButton(w, app.v(bar), .reload, 0, reload_y),
+            .reload = iconButton(w, app.v(bar), .reload, 0, 0),
         };
     }
 
-    /// The bar stays pinned even when the selected tab scrolls out of view.
+    /// The room the controls need before horizontal tabs, at the least.
+    pub fn stripMinimum(w: *app.Window) f64 {
+        return (if (w.navigation_buttons) @as(f64, navigation_width) else 0) + (if (w.address_bar) @as(f64, strip_address_min + 8) else 0);
+    }
+
+    /// Above vertical tabs. The bar stays pinned even when the selected tab
+    /// scrolls out of view. Returns where the tabs start.
     pub fn layout(self: Toolbar, w: *app.Window, width: f64, top: f64) f64 {
-        self.back.view().setHidden(!w.navigation_buttons);
-        self.forward.view().setHidden(!w.navigation_buttons);
-        self.bar.setHidden(!w.address_bar);
+        self.showControls(w);
         const bottom = top + if (w.address_bar) @as(f64, address_height + 6) else 0;
         self.root.setFrame(o.rect(0, 0, app.content_inset + width, bottom));
         if (w.address_bar) {
-            const bar_width = width - 8;
-            self.bar.setFrame(o.rect(app.content_inset + 3, top + 1, bar_width, address_height));
-            const right = bar_width - 3 - button_width;
-            const field_width = if (w.reload_button) right else bar_width;
-            self.address.view().setFrame(o.rect(0, 0, field_width, address_height));
-            self.layoutLabel(field_width);
-            self.reload.view().setHidden(!w.reload_button);
-            self.reload.view().setFrame(o.rect(right, reload_y, button_width, button_width));
+            self.bar.setFrame(o.rect(app.content_inset + 3, top + 1, width - 8, address_height));
+            self.layoutField(w);
         }
         return bottom;
     }
 
-    fn layoutLabel(self: Toolbar, field_width: f64) void {
-        const left: f64 = if (send(id(self.glyph), "isHidden", bool, .{})) 10 else 31;
-        self.label.view().setFrame(o.rect(left, 8, @max(0, field_width - left - 5), 18));
+    /// Before horizontal tabs, which end at `right`. Returns where they start.
+    pub fn layoutStrip(self: Toolbar, w: *app.Window, right: f64) f64 {
+        self.showControls(w);
+        var x: f64 = 82;
+        if (w.navigation_buttons) x += navigation_width;
+        if (w.address_bar) {
+            // The field gives way to the tabs as the window narrows.
+            const width = @min(strip_address_max, @max(strip_address_min, @floor((right - x) * 0.3)));
+            self.bar.setFrame(o.rect(x + 2, (40 - strip_address_height) / 2, width, strip_address_height));
+            self.layoutField(w);
+            x += width + 8;
+        }
+        self.root.setFrame(o.rect(0, 0, x, 40));
+        return x;
+    }
+
+    fn showControls(self: Toolbar, w: *app.Window) void {
+        self.back.view().setHidden(!w.navigation_buttons);
+        self.forward.view().setHidden(!w.navigation_buttons);
+        self.bar.setHidden(!w.address_bar);
+    }
+
+    fn layoutField(self: Toolbar, w: *app.Window) void {
+        const size = self.bar.frame().size;
+        const right = size.width - 3 - button_width;
+        self.address.view().setFrame(o.rect(0, 0, if (w.reload_button) right else size.width, size.height));
+        self.glyph.view().setFrame(o.rect(10, (size.height - 16) / 2, 16, 16));
+        self.layoutLabel();
+        self.reload.view().setHidden(!w.reload_button);
+        self.reload.view().setFrame(o.rect(right, (size.height - button_width) / 2, button_width, button_width));
+    }
+
+    fn layoutLabel(self: Toolbar) void {
+        const field = self.address.view().frame().size;
+        const y = (field.height - 18) / 2;
+        var left: f64 = if (send(id(self.glyph), "isHidden", bool, .{})) 10 else 31;
+        const note_width = @ceil(send(id(self.note), "fittingSize", o.Size, .{}).width);
+        // The words give way before the site's name loses a letter; the glyph
+        // and the field's tint still carry the mark.
+        const worded = self.note.text().len != 0 and field.width - left - 5 >= note_width + 5 + @ceil(send(id(self.label), "fittingSize", o.Size, .{}).width);
+        self.note.view().setHidden(!worded);
+        if (worded) {
+            // One point lower: the smaller type then shares the name's baseline.
+            self.note.view().setFrame(o.rect(left, y + 1, note_width, 18));
+            left += note_width + 5;
+        }
+        self.label.view().setFrame(o.rect(left, y, @max(0, field.width - left - 5), 18));
     }
 
     pub fn update(self: Toolbar, tab: ?*app.Tab) void {
@@ -138,7 +223,12 @@ pub const Toolbar = struct {
         const internal = tab != null and tab.?.kind != .web;
         const url = if (empty or internal) null else urls.url(raw);
         const file = send(url, "isFileURL", bool, .{});
-        const symbol: ?[]const u8 = if (internal) "paperplane" else if (empty) "magnifyingglass" else if (file) "doc" else null;
+        const state: Mark = if (url == null) .none else mark(tab.?, url);
+        const symbol: ?[]const u8 = if (internal) "paperplane" else if (empty) "magnifyingglass" else switch (state) {
+            .insecure => "exclamationmark.triangle",
+            .failed => "exclamationmark.circle",
+            .none => if (file) "doc" else null,
+        };
         const text = if (internal)
             (if (empty) tab.?.kind.title() else std.mem.trimEnd(u8, raw, "/"))
         else if (empty)
@@ -150,18 +240,23 @@ pub const Toolbar = struct {
             o.text(send(url, "lastPathComponent", o.Id, .{}))
         else
             raw;
-        const visibility_changed = send(id(self.glyph), "isHidden", bool, .{}) != (symbol == null);
-        if (visibility_changed) {
-            self.glyph.view().setHidden(symbol == null);
-            self.layoutLabel(self.address.view().frame().size.width);
-        }
-        if (visibility_changed or !std.mem.eql(u8, self.label.text(), text)) {
-            // Keep the domain suffix visible, even in a narrow sidebar.
-            send(id(self.label), "setLineBreakMode:", void, .{@as(usize, if (empty) 4 else 5)});
-            self.label.setText(text);
-            self.label.setColor(if (empty and !internal) .secondary else .primary);
-            if (symbol) |name| self.glyph.setSymbol(name);
-            send(id(self.address), "setAccessibilityValue:", void, .{str(text)});
-        }
+        const note = state.note();
+        if (send(id(self.glyph), "isHidden", bool, .{}) == (symbol == null) and std.mem.eql(u8, self.label.text(), text) and std.mem.eql(u8, self.note.text(), note)) return;
+        self.glyph.view().setHidden(symbol == null);
+        if (symbol) |name| self.glyph.setSymbol(name);
+        const warning = origami_appearance_warning_color();
+        send(id(self.glyph), "setContentTintColor:", void, .{if (state == .insecure) warning else native.color("secondaryLabelColor")});
+        // Keep the domain suffix visible, even in a narrow sidebar.
+        send(id(self.label), "setLineBreakMode:", void, .{@as(usize, if (empty) 4 else 5)});
+        self.label.setText(text);
+        self.label.setColor(if ((empty and !internal) or state == .failed) .secondary else .primary);
+        self.note.setText(note);
+        send(id(self.note), "setTextColor:", void, .{if (state == .insecure) warning else native.color("secondaryLabelColor")});
+        send(id(self.bar), "setWarned:", void, .{state == .insecure});
+        self.layoutLabel();
+        var buffer: [512]u8 = undefined;
+        const spoken = if (note.len == 0) text else std.fmt.bufPrint(&buffer, "{s}, {s}", .{ note, text }) catch text;
+        send(id(self.address), "setAccessibilityValue:", void, .{str(spoken)});
+        send(id(self.address), "setToolTip:", void, .{str(state.tooltip())});
     }
 };

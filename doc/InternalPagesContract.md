@@ -97,7 +97,7 @@ await settings.patch({
 | `adblock.enabled` | Boolean; `null` resets to false; enabling requires an installed filter |
 | `display.highRefreshRate` | Boolean; `null` resets to false; true lets pages render at the display's full refresh rate (e.g. 120 fps) instead of ~60 fps, for web views created afterwards |
 | `tabs.vertical`, `tabs.trails` | Booleans. Both default to false. Enabling Trails also turns on vertical tabs. |
-| `tabs.addressBar`, `tabs.navigationButtons`, `tabs.reloadButton` | Booleans. All default to true. These choices apply when tabs are vertical. Hiding the address bar also hides Reload and preserves its setting. |
+| `tabs.addressBar`, `tabs.navigationButtons`, `tabs.reloadButton` | Booleans. All default to true. These choices apply to horizontal and vertical tabs alike. Hiding the address bar also hides Reload and preserves its setting. |
 | `tabs.sidebarCut` | Boolean; `null` resets to false; true makes a window with vertical tabs end its sidebar below the last tab and leave the rest of that column out, so whatever is behind the window shows there. Application-wide |
 | `search.engine` | An id from `status.engines`. `null` restores `"duckduckgo"`. |
 | `search.agent` | An id from `status.agents`, or `null` to disable agent results. Installed agents are available in regular windows. Chat websites such as `duckai` are available in private windows too. |

@@ -308,7 +308,7 @@ test('settings controls send only changed dotted keys, scoped map entries and re
   assert.deepEqual([...new Set(messages.map(message => message.method))].sort(), ['settings.get', 'settings.patch']);
 });
 
-test('sidebar controls remember reload when hiding the address bar and mirror the tab menu', async () => {
+test('navigation controls remember reload when hiding the address bar and mirror the tab menu', async () => {
   const data = settingsFixture();
   data.values['tabs.vertical'] = false;
   const patches = [];
@@ -608,8 +608,8 @@ test('settings search shows the settings that match under their headings and mar
   assert.deepEqual(headings(), ['App Icon']);
   assert.deepEqual(settings(), [env.get('app-icons').closest('.setting')]);
 
-  await search('sidebar reload');
-  assert.deepEqual(headings(), ['Tabs', 'Sidebar controls']);
+  await search('navigation reload');
+  assert.deepEqual(headings(), ['Tabs', 'Navigation controls']);
   assert.deepEqual(settings(), [env.get('reload-button').closest('.setting')]);
 
   await search('grain');

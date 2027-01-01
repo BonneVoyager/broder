@@ -4103,9 +4103,9 @@ test "OAuth failure pages preserve error addresses without replacing canceled na
     const w = try makeWindow(null, a.url("about:blank"));
     const tab = w.selected().?;
     try waitForPath(tab.web, "");
-    try std.testing.expect(!web_host.showFailure(tab.web, null));
+    try std.testing.expect(!web_host.showFailure(tab.web, null, null));
     const missing_url = send(o.cls("NSError"), "errorWithDomain:code:userInfo:", Id, .{ str("NSURLErrorDomain"), @as(isize, -1004), @as(Id, null) });
-    try std.testing.expect(!web_host.showFailure(tab.web, missing_url));
+    try std.testing.expect(!web_host.showFailure(tab.web, missing_url, null));
     const info = j.object();
     j.set(info, "NSErrorFailingURLStringKey", str("http://127.0.0.1:4455/callback?state=abc&iss=https%3A%2F%2Fadex.page&code=fixture"));
     j.set(info, "NSLocalizedDescription", str("Connection failed <script>window.injected=true</script> & closed."));
@@ -4115,10 +4115,10 @@ test "OAuth failure pages preserve error addresses without replacing canceled na
         .{ .domain = "WebKitErrorDomain", .code = 204 },
     }) |ignored| {
         const failure = send(o.cls("NSError"), "errorWithDomain:code:userInfo:", Id, .{ str(ignored.domain), ignored.code, info });
-        try std.testing.expect(!web_host.showFailure(tab.web, failure));
+        try std.testing.expect(!web_host.showFailure(tab.web, failure, null));
     }
     const failure = send(o.cls("NSError"), "errorWithDomain:code:userInfo:", Id, .{ str("NSURLErrorDomain"), @as(isize, -1004), info });
-    try std.testing.expect(web_host.showFailure(tab.web, failure));
+    try std.testing.expect(web_host.showFailure(tab.web, failure, null));
     try testWaitScript(tab.web, "document.title === 'Unable to open this page' && document.readyState === 'complete'");
     try std.testing.expectEqualStrings("http://127.0.0.1:4455/callback?state=abc&iss=https%3A%2F%2Fadex.page&code=fixture", o.text(tab.url));
     try testWaitScript(tab.web, "!window.injected && !document.querySelector('script') && document.querySelector('p').textContent === 'Connection failed <script>window.injected=true</script> & closed.'");
@@ -4251,7 +4251,9 @@ fn testWebMenus(w: *Window) !void {
     o.release(empty);
 
     const plus = ui.native.id(w.new_tab_button.?);
-    const plus_image = send(send(plus, "subviews", Id, .{}), "firstObject", Id, .{});
+    // The symbol lies over the hover square, which is the button's first subview beside horizontal tabs.
+    const plus_image = ui.native.id(w.new_tab_icon.?);
+    try std.testing.expect(send(plus_image, "superview", Id, .{}) == plus);
     try std.testing.expectEqual(o.Size{ .width = 16, .height = 16 }, native_ui.bounds(plus_image).size);
     try std.testing.expectEqual(native_ui.bounds(tab.cell.?.contents.icon).size, native_ui.bounds(plus_image).size);
     try std.testing.expectEqualStrings("New Tab", o.text(send(plus, "accessibilityLabel", Id, .{})));
@@ -7921,13 +7923,302 @@ test "a tab shows where it is going only when the user sent it there" {
     try std.testing.expect(send(opened.web, "_committedURL", Id, .{}) == null);
 }
 
-test "vertical tabs header shows the bar menu and palette switches both orientations" {
+test "the controls stand before horizontal tabs and give way as the window narrows" {
     const pool = o.pool();
     defer o.release(pool);
     try prepareTestApplication();
     defer finishTestApplication();
     const w = try makeWindow(null, null);
-    try std.testing.expect(w.verticalHeaderMenu(.{ .x = 100, .y = 20 }) == null);
+    defer closeWindow(w);
+    for (0..3) |_| _ = try w.store.add(.web, null, true);
+    try w.sync();
+    const toolbar = w.sidebar_toolbar.?;
+    try std.testing.expect(!w.vertical_tabs and !send(ui.native.id(toolbar.root), "isHidden", bool, .{}));
+    for ([_]struct { window: f64, field: f64 }{ .{ .window = 1180, .field = 240 }, .{ .window = 900, .field = 225 }, .{ .window = 680, .field = 160 } }) |size| {
+        send(w.native, "setContentSize:", void, .{o.Size{ .width = size.window, .height = 480 }});
+        // Back and Forward follow the window's buttons, then the field, as high as a tab.
+        try std.testing.expectEqual(o.rect(82, 6, 28, 28), toolbar.back.view().frame());
+        try std.testing.expectEqual(o.rect(110, 6, 28, 28), toolbar.forward.view().frame());
+        const bar = toolbar.bar.frame();
+        try std.testing.expectEqual(o.rect(140, 5, size.field, 30), bar);
+        const reload = toolbar.reload.view().frame();
+        try std.testing.expectEqual(bar.size.height, 2 * reload.origin.y + reload.size.height);
+        try std.testing.expectEqual(toolbar.address.view().frame().size.width, reload.origin.x);
+        // The tabs start where the field ends, and every one of them still fits.
+        const strip = v(w.strip).frame();
+        try std.testing.expectEqual(bar.origin.x + bar.size.width + 6, strip.origin.x);
+        try std.testing.expectEqual(size.window - 12, strip.origin.x + strip.size.width);
+        try expectFittingTabs(w);
+    }
+    // A click on the field opens the address, as it does in the sidebar.
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 1180, .height = 480 }});
+    w.dismissPalette();
+    try testClick(ui.native.id(toolbar.address));
+    try std.testing.expect(w.input != null);
+    w.dismissPalette();
+
+    // New Tab hovers as Back and Forward do: the same square, around its symbol and level with theirs.
+    const plus = ui.native.id(w.new_tab_button.?);
+    const back_square = send(ui.native.id(toolbar.back), "hoverBackground", Id, .{});
+    {
+        const square = send(plus, "hoverBackground", Id, .{});
+        try std.testing.expect(square != null and square == w.new_tab_hover and send(square, "isHidden", bool, .{}));
+        send(plus, "mouseEntered:", void, .{@as(Id, null)});
+        try std.testing.expect(!send(square, "isHidden", bool, .{}));
+        const around = v(square).frame();
+        const symbol = w.new_tab_icon.?.view().frame();
+        try std.testing.expectEqual(v(back_square).frame().size, around.size);
+        try std.testing.expectEqual(symbol.origin.x + symbol.size.width / 2, around.origin.x + around.size.width / 2);
+        try std.testing.expectEqual(symbol.origin.y + symbol.size.height / 2, around.origin.y + around.size.height / 2);
+        const in_window = send(w.root, "convertRect:fromView:", o.Rect, .{ around, plus });
+        const back_in_window = send(w.root, "convertRect:fromView:", o.Rect, .{ v(back_square).frame(), ui.native.id(toolbar.back) });
+        try std.testing.expectEqual(back_in_window.origin.y, in_window.origin.y);
+        // A click on the square is a click on the button.
+        try testClick(plus);
+        try std.testing.expectEqual(@as(usize, 5), w.tabs.items.len);
+        w.dismissPalette();
+        send(plus, "mouseExited:", void, .{@as(Id, null)});
+        try std.testing.expect(send(square, "isHidden", bool, .{}));
+    }
+    // With vertical tabs the row's backdrop takes its place; the square returns with the strip, uncut.
+    try w.setVerticalTabs(true);
+    try std.testing.expectEqual(native_ui.bounds(plus).size, v(w.new_tab_hover).frame().size);
+    try w.setVerticalTabs(false);
+    try std.testing.expectEqual(v(back_square).frame().size, v(w.new_tab_hover).frame().size);
+    try std.testing.expectEqual(w.new_tab_hover, send(plus, "hoverBackground", Id, .{}));
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 680, .height = 480 }});
+    try regionGolden(w, o.rect(0, 0, 680, 40), "new-tab-hover", plus);
+    send(plus, "mouseExited:", void, .{@as(Id, null)});
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 1180, .height = 480 }});
+
+    // Each switch returns its room to the tabs.
+    try patchSettings(w, testSettingsPatch("tabs.reloadButton", j.boolean(false)));
+    try std.testing.expect(send(ui.native.id(toolbar.reload), "isHidden", bool, .{}));
+    try std.testing.expectEqual(toolbar.bar.frame().size.width, toolbar.address.view().frame().size.width);
+    try patchSettings(w, testSettingsPatch("tabs.navigationButtons", j.boolean(false)));
+    try std.testing.expect(send(ui.native.id(toolbar.back), "isHidden", bool, .{}) and send(ui.native.id(toolbar.forward), "isHidden", bool, .{}));
+    try std.testing.expectEqual(o.rect(84, 5, 240, 30), toolbar.bar.frame());
+    try std.testing.expectEqual(@as(f64, 84 + 240 + 6), v(w.strip).frame().origin.x);
+    try patchSettings(w, testSettingsPatch("tabs.addressBar", j.boolean(false)));
+    try std.testing.expect(send(ui.native.id(toolbar.bar), "isHidden", bool, .{}));
+    try std.testing.expectEqual(@as(f64, 82), v(w.strip).frame().origin.x);
+    try patchSettings(w, testSettingsPatch("tabs.navigationButtons", j.boolean(true)));
+    try std.testing.expectEqual(@as(f64, 82 + 56), v(w.strip).frame().origin.x);
+    try expectFittingTabs(w);
+    try patchSettings(w, testSettingsPatch("tabs.addressBar", j.boolean(true)));
+    try patchSettings(w, testSettingsPatch("tabs.reloadButton", j.boolean(true)));
+    try std.testing.expectEqual(o.rect(140, 5, 240, 30), toolbar.bar.frame());
+
+    // A popup window shows its own address in place of tabs and has no controls.
+    const popup = try makeWindowConfigured(null, a.url("about:blank#popup"), true, .regular, w, .{ .popup = true });
+    defer closeWindow(popup);
+    popup.layout();
+    try std.testing.expect(popup.sidebar_toolbar == null and popup.headerMenu(.{ .x = 100, .y = 20 }) == null);
+    try std.testing.expect(origami_test_desktop_isolated());
+}
+
+test "the address field marks a page that came without encryption" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = origami_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer origami_test_private_server_stop(server);
+    var buffer: [128]u8 = undefined;
+    const w = try makeWindowWithInitial(null, a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/one", .{port})), true);
+    defer closeWindow(w);
+    const tab = w.selected().?;
+    try waitForPath(tab.web, "/one");
+    // The pictures below show the tab too, so wait for its title.
+    const titled = model.now() + 8;
+    while (!eqText(tab.title, "One") and model.now() < titled) pump();
+    try std.testing.expectEqualStrings("One", o.text(tab.title));
+    const toolbar = w.sidebar_toolbar.?;
+    const bar = ui.native.id(toolbar.bar);
+    const glyph = ui.native.id(toolbar.glyph);
+    const note = ui.native.id(toolbar.note);
+    const address = ui.native.id(toolbar.address);
+    // A server on this Mac is reached without a network in between: no mark.
+    try std.testing.expectEqualStrings(try std.fmt.bufPrint(&buffer, "127.0.0.1:{d}", .{port}), toolbar.label.text());
+    try std.testing.expect(send(glyph, "isHidden", bool, .{}) and send(note, "isHidden", bool, .{}) and !send(bar, "warned", bool, .{}));
+
+    // Show the tab at addresses no test may load: the field reads the tab's address.
+    const Shown = struct {
+        fn at(window: *Window, shown: *Tab, text: []const u8) void {
+            o.release(shown.url);
+            shown.url = o.retain(str(text));
+            window.updateWindowTitle();
+        }
+    };
+    for ([_]bool{ false, true }) |vertical| {
+        try w.setVerticalTabs(vertical);
+        send(w.native, "setContentSize:", void, .{o.Size{ .width = 1180, .height = 480 }});
+        Shown.at(w, tab, "https://example.org/forum/latest");
+        try std.testing.expectEqualStrings("example.org", toolbar.label.text());
+        try std.testing.expectEqualStrings("", toolbar.note.text());
+        try std.testing.expect(send(glyph, "isHidden", bool, .{}) and send(note, "isHidden", bool, .{}) and !send(bar, "warned", bool, .{}));
+        try std.testing.expectEqualStrings("example.org", o.text(send(address, "accessibilityValue", Id, .{})));
+        const secure_label = toolbar.label.view().frame();
+
+        // Over HTTP from another computer: a glyph, the words, a tinted field and the site's name.
+        Shown.at(w, tab, "http://example.org/forum/latest");
+        try std.testing.expectEqualStrings("example.org", toolbar.label.text());
+        try std.testing.expectEqualStrings("Not Secure", toolbar.note.text());
+        try std.testing.expect(!send(glyph, "isHidden", bool, .{}) and !send(note, "isHidden", bool, .{}) and send(bar, "warned", bool, .{}));
+        try std.testing.expectEqualStrings("Not Secure, example.org", o.text(send(address, "accessibilityValue", Id, .{})));
+        try std.testing.expect(std.mem.startsWith(u8, o.text(send(address, "toolTip", Id, .{})), "Not secure"));
+        const words = toolbar.note.view().frame();
+        const name = toolbar.label.view().frame();
+        try std.testing.expect(words.origin.x >= toolbar.glyph.view().frame().origin.x + 16 and words.origin.x + words.size.width <= name.origin.x);
+        try std.testing.expectEqual(secure_label.origin.x + secure_label.size.width, name.origin.x + name.size.width);
+        if (getenv("ORIGAMI_SNAPSHOT")) |path| {
+            var file: [4096]u8 = undefined;
+            try snapshot(w, try std.fmt.bufPrint(&file, "{s}.not-secure-{s}.png", .{ std.mem.span(path), if (vertical) "vertical" else "horizontal" }));
+        }
+        if (vertical) try sidebarGolden(w, "address-not-secure-sidebar", null) else try stripGolden(w, "address-not-secure");
+
+        // A long name keeps its letters: the words go, the glyph and the tint stay.
+        Shown.at(w, tab, "http://accounts.department.university.example.org/sign-in");
+        try std.testing.expectEqualStrings("Not Secure", toolbar.note.text());
+        try std.testing.expect(!send(glyph, "isHidden", bool, .{}) and send(note, "isHidden", bool, .{}) and send(bar, "warned", bool, .{}));
+        try std.testing.expectEqual(toolbar.glyph.view().frame().origin.x + 21, toolbar.label.view().frame().origin.x);
+        try std.testing.expectEqualStrings("Not Secure, accounts.department.university.example.org", o.text(send(address, "accessibilityValue", Id, .{})));
+
+        // This Mac's own names and a local file are not marked, whatever the layout.
+        inline for (.{ "http://localhost:3000/", "http://app.localhost/", "http://127.0.0.2:8080/", "http://[::1]:8000/" }) |own| {
+            Shown.at(w, tab, own);
+            try std.testing.expect(send(glyph, "isHidden", bool, .{}) and send(note, "isHidden", bool, .{}) and !send(bar, "warned", bool, .{}));
+        }
+        Shown.at(w, tab, "file:///tmp/invoice.html");
+        try std.testing.expectEqualStrings("invoice.html", toolbar.label.text());
+        try std.testing.expect(!send(glyph, "isHidden", bool, .{}) and send(note, "isHidden", bool, .{}) and !send(bar, "warned", bool, .{}));
+        try std.testing.expectEqualStrings("Open Location (⌘L)", o.text(send(address, "toolTip", Id, .{})));
+    }
+    try w.setVerticalTabs(false);
+    // Beside horizontal tabs in a narrow window the field has no room for the words either.
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 680, .height = 480 }});
+    Shown.at(w, tab, "http://example.org/forum/latest");
+    try std.testing.expectEqual(@as(f64, 160), toolbar.bar.frame().size.width);
+    try std.testing.expect(!send(glyph, "isHidden", bool, .{}) and send(note, "isHidden", bool, .{}) and send(bar, "warned", bool, .{}));
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 1180, .height = 480 }});
+    try std.testing.expect(!send(note, "isHidden", bool, .{}));
+    try std.testing.expect(origami_test_desktop_isolated());
+}
+
+test "an address typed without a scheme is offered over HTTP when HTTPS fails for it" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = origami_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer origami_test_private_server_stop(server);
+
+    // What failed, and how, decides whether HTTP is worth offering.
+    const Failure = struct {
+        fn make(code: isize, address: []const u8) Id {
+            const info = j.object();
+            j.set(info, "NSErrorFailingURLStringKey", str(address));
+            return send(o.cls("NSError"), "errorWithDomain:code:userInfo:", Id, .{ str("NSURLErrorDomain"), code, info });
+        }
+    };
+    const typed = a.url("https://example.com:8443/a?x=1");
+    for ([_]isize{ -1001, -1004, -1005, -1200, -1202 }) |code| {
+        try std.testing.expectEqualStrings("http://example.com:8443/a?x=1", a.absolute(web_host.unencryptedAlternative(typed, Failure.make(code, "https://EXAMPLE.com:8443/a?x=1"))));
+    }
+    // WebKit spells the address it reports in its own way.
+    try std.testing.expectEqualStrings("http://example.com", a.absolute(web_host.unencryptedAlternative(a.url("https://example.com"), Failure.make(-1004, "https://example.com/"))));
+    try std.testing.expectEqualStrings("http://example.com:443/", a.absolute(web_host.unencryptedAlternative(a.url("https://example.com:443/"), Failure.make(-1004, "https://example.com/"))));
+    // A site that cannot be found, a Mac that is offline and a stopped load would fare no better over HTTP.
+    for ([_]isize{ -1003, -1009, -999, -1206 }) |code| try std.testing.expect(web_host.unencryptedAlternative(typed, Failure.make(code, "https://example.com:8443/a?x=1")) == null);
+    // Another address failing, such as one the site redirected to, is not the one the user typed.
+    for ([_][]const u8{ "https://www.example.com:8443/a?x=1", "https://example.com:8443/b?x=1", "https://example.com:8443/a?x=2", "https://example.com/a?x=1", "http://example.com:8443/a?x=1" }) |other| {
+        try std.testing.expect(web_host.unencryptedAlternative(typed, Failure.make(-1004, other)) == null);
+    }
+    try std.testing.expect(web_host.unencryptedAlternative(null, Failure.make(-1004, "https://example.com:8443/a?x=1")) == null);
+    try std.testing.expect(web_host.unencryptedAlternative(typed, null) == null);
+
+    // Typed text without a scheme gets "https://", and its row remembers that it was Origami's choice.
+    const w = try makeWindow(null, null);
+    defer closeWindow(w);
+    for ([_]struct { text: []const u8, address: []const u8, assumed: bool }{
+        .{ .text = "example.com", .address = "https://example.com", .assumed = true },
+        .{ .text = "https://example.com", .address = "https://example.com", .assumed = false },
+        .{ .text = "http://example.com", .address = "http://example.com", .assumed = false },
+    }) |case| {
+        ui.native.textField(w.input).setText(case.text);
+        try w.search();
+        try std.testing.expectEqualStrings(case.address, o.text(w.results.items[0].address));
+        try std.testing.expectEqual(case.assumed, w.results.items[0].assumed);
+    }
+
+    // The test server speaks only HTTP, so HTTPS to it fails as it does for an
+    // old site. Stand in for the typing: such a row, at the server's address.
+    var secure_buffer: [64]u8 = undefined;
+    const secure = try std.fmt.bufPrint(&secure_buffer, "https://127.0.0.1:{d}/one", .{port});
+    var plain_buffer: [64]u8 = undefined;
+    const plain = try std.fmt.bufPrint(&plain_buffer, "http://127.0.0.1:{d}/one", .{port});
+    var script: [256]u8 = undefined;
+    const offered = try std.fmt.bufPrint(&script, "document.title === 'Unable to open this page' && document.readyState === 'complete' && !window.seen && document.querySelector('#unencrypted a').href === '{s}'", .{plain});
+    for (w.results.items) |r| r.deinit();
+    w.results.clearRetainingCapacity();
+    try w.webSuggestion(0, "typed", a.url(secure), null);
+    w.results.items[0].assumed = true;
+    w.selection = 0;
+    try w.activateResult(0);
+    const tab = w.selected().?;
+    try std.testing.expectEqualStrings(secure, a.absolute(tab.assumed));
+    // Nothing loads over HTTP by itself: the error page asks.
+    try testWaitScript(tab.web, offered);
+    try std.testing.expectEqualStrings(secure, o.text(tab.url));
+    const toolbar = w.sidebar_toolbar.?;
+    try std.testing.expectEqualStrings("Not loaded", toolbar.note.text());
+    try std.testing.expect(!send(ui.native.id(toolbar.glyph), "isHidden", bool, .{}) and !send(ui.native.id(toolbar.bar), "warned", bool, .{}));
+    var site: [32]u8 = undefined;
+    try std.testing.expectEqualStrings(try std.fmt.bufPrint(&site, "127.0.0.1:{d}", .{port}), toolbar.label.text());
+    if (getenv("ORIGAMI_SNAPSHOT")) |path| {
+        var file: [4096]u8 = undefined;
+        try snapshot(w, try std.fmt.bufPrint(&file, "{s}.not-loaded.png", .{std.mem.span(path)}));
+    }
+    // The error page is no arrival: reloading it fails and asks again.
+    o.release(try testJavaScript(tab.web, "window.seen = true; 1"));
+    try perform(w, .reload);
+    try testWaitScript(tab.web, offered);
+    try std.testing.expect(tab.assumed != null);
+    // The link is the answer. The page arrives over HTTP, and the question is behind the tab.
+    o.release(try testJavaScript(tab.web, "document.querySelector('#unencrypted a').click(); 1"));
+    try testWaitScript(tab.web, "location.protocol === 'http:' && document.readyState === 'complete' && !document.querySelector('#unencrypted')");
+    const arrived = model.now() + 8;
+    while ((tab.assumed != null or !eqText(tab.url, plain)) and model.now() < arrived) pump();
+    try std.testing.expect(tab.assumed == null);
+    try std.testing.expectEqualStrings(plain, o.text(tab.url));
+    try std.testing.expectEqualStrings("", toolbar.note.text());
+
+    // An address with a scheme of its own gets no offer, and neither does a failure after leaving the typed one.
+    try load(w, tab, a.url(secure));
+    try std.testing.expect(tab.assumed == null);
+    try testWaitScript(tab.web, "document.title === 'Unable to open this page' && document.readyState === 'complete' && !document.querySelector('#unencrypted')");
+    try std.testing.expectEqualStrings("Not loaded", toolbar.note.text());
+    try std.testing.expect(origami_test_desktop_isolated());
+}
+
+test "the controls beside the tabs show the bar menu and palette switches both orientations" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, null);
+    // Before horizontal tabs the controls are part of the bar; the tabs and the page are not.
+    const strip_menu = send(w.strip_doc, "menu", Id, .{});
+    const tabs_start = v(w.strip).frame().origin.x;
+    try std.testing.expect(tabs_start > 300);
+    try std.testing.expectEqual(strip_menu, w.headerMenu(.{ .x = 100, .y = 20 }));
+    try std.testing.expectEqual(strip_menu, w.headerMenu(.{ .x = tabs_start - 1, .y = 20 }));
+    try std.testing.expect(w.headerMenu(.{ .x = tabs_start + 1, .y = 20 }) == null);
+    try std.testing.expect(w.headerMenu(.{ .x = 100, .y = content_top + 15 }) == null);
     ui.native.textField(w.input).setText("Switch to Vertical Tabs");
     try w.search();
     var found = false;
@@ -7944,16 +8235,16 @@ test "vertical tabs header shows the bar menu and palette switches both orientat
     // The header is part of the bar, not of the selected tab.
     const bar_menu = send(w.strip_doc, "menu", Id, .{});
     try std.testing.expect(bar_menu != null and bar_menu != send(ui.native.id(w.selected().?.cell.?.button), "menu", Id, .{}));
-    try std.testing.expectEqual(bar_menu, w.verticalHeaderMenu(.{ .x = 100, .y = 20 }));
-    try std.testing.expect(w.verticalHeaderMenu(.{ .x = 300, .y = 20 }) == null);
-    try std.testing.expectEqual(bar_menu, w.verticalHeaderMenu(.{ .x = 100, .y = content_top + 15 }));
-    try std.testing.expect(w.verticalHeaderMenu(.{ .x = 100, .y = v(w.strip).frame().origin.y + 15 }) == null);
+    try std.testing.expectEqual(bar_menu, w.headerMenu(.{ .x = 100, .y = 20 }));
+    try std.testing.expect(w.headerMenu(.{ .x = 300, .y = 20 }) == null);
+    try std.testing.expectEqual(bar_menu, w.headerMenu(.{ .x = 100, .y = content_top + 15 }));
+    try std.testing.expect(w.headerMenu(.{ .x = 100, .y = v(w.strip).frame().origin.y + 15 }) == null);
 
     const other = try makeWindow(null, null);
     const target_id = o.retain(try other.store.add(.web, null, true));
     defer o.release(target_id);
     try other.sync();
-    const header_menu = other.verticalHeaderMenu(.{ .x = 100, .y = 20 });
+    const header_menu = other.headerMenu(.{ .x = 100, .y = 20 });
     try std.testing.expectEqual(send(other.strip_doc, "menu", Id, .{}), header_menu);
     // The second tab's position must not turn Reload Button into Address Bar.
     menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), header_menu);
@@ -7974,7 +8265,7 @@ test "vertical tabs header shows the bar menu and palette switches both orientat
     _ = try other.store.add(.web, null, true);
     try other.store.dropTab(target_id, 0, 0, null);
     try other.sync();
-    try std.testing.expectEqual(header_menu, other.verticalHeaderMenu(.{ .x = 100, .y = 20 }));
+    try std.testing.expectEqual(header_menu, other.headerMenu(.{ .x = 100, .y = 20 }));
     menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), header_menu);
     send(header_menu, "performActionForItemAtIndex:", void, .{send(header_menu, "indexOfItem:", isize, .{reload})});
     try std.testing.expect(other.address_bar and other.navigation_buttons and other.reload_button);
@@ -7996,7 +8287,8 @@ test "vertical tabs header shows the bar menu and palette switches both orientat
     try std.testing.expect(found);
     try w.activateResult(0);
     try std.testing.expect(!w.vertical_tabs and !other.vertical_tabs);
-    try std.testing.expect(w.verticalHeaderMenu(.{ .x = 100, .y = 20 }) == null);
+    try std.testing.expectEqual(bar_menu, w.headerMenu(.{ .x = 100, .y = 20 }));
+    try std.testing.expect(w.headerMenu(.{ .x = 100, .y = content_top + 15 }) == null);
     try std.testing.expectEqualStrings("0", o.text(try w.store.db.setting("tabs.vertical")));
     ui.native.textField(w.input).setText("horizontal");
     try w.search();
@@ -8118,7 +8410,9 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
     try std.testing.expect(menu != tab_menu);
     for ([_]Id{ w.strip, w.strip_tabs, w.strip_scroll }) |view| try std.testing.expectEqual(menu, send(view, "menu", Id, .{}));
     menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), menu);
-    try expectMenuTitles(menu, &.{ "Extensions", "", "Vertical Tabs", "Trails" });
+    // The controls stand before horizontal tabs too, so the menu offers them in both layouts.
+    const bar_menu_titles = [_][]const u8{ "Extensions", "", "Vertical Tabs", "Trails", "", "Back and Forward", "Address Bar", "Reload Button" };
+    try expectMenuTitles(menu, &bar_menu_titles);
     const toggle = send(menu, "itemWithTitle:", Id, .{str("Vertical Tabs")});
     const trails_item = send(menu, "itemWithTitle:", Id, .{str("Trails")});
     try std.testing.expectEqual(@as(isize, 0), send(toggle, "state", isize, .{}));
@@ -8137,14 +8431,14 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
     try std.testing.expect(w.selected() == tab and tab.web == web);
     try std.testing.expectEqual(cell, ui.native.id(tab.cell.?.root));
     try std.testing.expectEqual(@as(f64, tab_strip.sidebar_width), v(w.strip).frame().size.width);
-    // The bar of every window exposes the sidebar controls, and a tab none
+    // The bar of every window exposes the navigation controls, and a tab none
     // of them. A menu updates the profile that owns it, even with a private
     // window in front.
     menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), tab_menu);
     try expectMenuTitles(tab_menu, &tab_menu_titles);
     menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), menu);
     menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), other_menu);
-    try expectMenuTitles(menu, &.{ "Extensions", "", "Vertical Tabs", "Trails", "", "Back and Forward", "Address Bar", "Reload Button" });
+    try expectMenuTitles(menu, &bar_menu_titles);
     const buttons = send(menu, "indexOfItemWithTitle:", isize, .{str("Back and Forward")});
     try std.testing.expect(buttons > 0);
     try std.testing.expect(send(send(menu, "itemAtIndex:", Id, .{buttons - 1}), "isSeparatorItem", bool, .{}));
@@ -8213,7 +8507,7 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
 
     for (0..30) |_| _ = try w.store.add(.web, null, true);
     try w.sync();
-    const last_menu = w.verticalHeaderMenu(.{ .x = 100, .y = 20 });
+    const last_menu = w.headerMenu(.{ .x = 100, .y = 20 });
     menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), last_menu);
     const last_reload = send(last_menu, "itemWithTitle:", Id, .{str("Reload Button")});
     try std.testing.expect(last_reload != null and validateMenuItem(app.delegate, o.sel("validateMenuItem:"), last_reload));
@@ -8299,7 +8593,7 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
     toggleVerticalTabs(app.delegate, o.sel("toggleVerticalTabs:"), other_toggle);
     try std.testing.expect(!w.vertical_tabs and !other.vertical_tabs and !later.vertical_tabs);
     menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), other_menu);
-    try std.testing.expectEqual(@as(usize, 4), send(other_menu, "numberOfItems", usize, .{}));
+    try expectMenuTitles(other_menu, &bar_menu_titles);
     try std.testing.expectEqual(original_content, v(w.content).frame());
     try std.testing.expectEqual(original_toolbar, v(w.extension_toolbar).frame());
     try std.testing.expectEqual(@as(f64, 0), send(w.strip_doc, "visibleRect", o.Rect, .{}).origin.y);

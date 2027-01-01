@@ -603,6 +603,9 @@ const Connection = struct {
             const received = try connection.receive(connection.buffer[connection.end..]);
             if (received == 0) return null;
             connection.end += received;
+            // A TLS hello sent to the plain server: hang up, as a site that
+            // speaks only HTTP does, rather than wait for a request line.
+            if (!connection.secure and connection.buffer[connection.start] == 0x16) return null;
         };
         const lines = try arena.dupe(u8, connection.buffer[connection.start..head_end]);
         connection.start = head_end;

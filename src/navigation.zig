@@ -154,6 +154,9 @@ fn commitVisit(w: *Window, tab: *Tab) !void {
 }
 pub fn didCommit(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
     const found = forWeb(web) orelse return;
+    // Once a page has arrived, the address the user typed is behind the tab.
+    // Origami's error page for it is no arrival: reloading it asks again.
+    if (found.tab.assumed != null and send(web, "_unreachableURL", Id, .{}) == null) found.tab.assume(null);
     if (navigation != found.tab.navigation) return;
     found.tab.awaiting_response = false;
     if (found.tab.navigation_recorded) return;
@@ -166,7 +169,7 @@ pub fn didFailNavigation(_: Id, _: o.Sel, web: Id, navigation: Id, failure: Id) 
     if (navigation != found.tab.navigation) return;
     // A navigation whose response was lost ends here; its recovery carries on.
     if (found.tab.recovery != null and navigation != found.tab.recovery) return;
-    if (found.tab.kind == .web and web_host.showFailure(web, failure)) return;
+    if (found.tab.kind == .web and web_host.showFailure(web, failure, web_host.unencryptedAlternative(found.tab.assumed, failure))) return;
     found.tab.awaiting_response = false;
     if (send(web, "_committedURL", Id, .{}) != null) origami_page_presented(web, navigation);
     found.tab.navigation_pending = false;

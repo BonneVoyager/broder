@@ -212,15 +212,11 @@ fn sidebarOptions(w: *Window) [3]SidebarOption {
     };
 }
 
-// The bar keeps its menu across orientation changes. Only vertical tabs
-// need this group.
+// The controls stand above vertical tabs and before horizontal ones, so the
+// bar's menu offers them in both.
 pub fn updateSidebarMenu(menu: Id, w: *Window) void {
     const options = sidebarOptions(w);
     const first = send(menu, "indexOfItemWithTitle:", isize, .{str(options[0].title)});
-    if (!w.vertical_tabs) {
-        if (first > 0) for (0..options.len + 1) |_| send(menu, "removeItemAtIndex:", void, .{first - 1});
-        return;
-    }
     if (first < 0) separator(menu);
     for (options, 0..) |option_, i| {
         const index: isize = @intCast(i);
@@ -234,7 +230,7 @@ pub fn toggleSidebarControl(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
     const w = tabBarMenuWindow(sender) orelse return;
     const options = sidebarOptions(w);
     const index = send(sender, "tag", usize, .{});
-    if (!w.vertical_tabs or index >= options.len or !options[index].enabled) return;
+    if (index >= options.len or !options[index].enabled) return;
     const patch = j.object();
     j.set(patch, options[index].key, j.boolean(!options[index].checked));
     internal_requests.patchSettings(w, patch) catch |err| report(err);
@@ -392,7 +388,7 @@ pub fn validateMenuItem(_: Id, _: o.Sel, item: Id) callconv(.c) bool {
         const w = tabBarMenuWindow(item) orelse return false;
         const options = sidebarOptions(w);
         const index = send(item, "tag", usize, .{});
-        return w.vertical_tabs and index < options.len and options[index].enabled;
+        return index < options.len and options[index].enabled;
     }
     if (action == o.sel("toggleVerticalTabs:") or action == o.sel("toggleTrails:") or action == o.sel("tabBarExtensions:")) {
         const w = tabBarMenuWindow(item) orelse return false;
