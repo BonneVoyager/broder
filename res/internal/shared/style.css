@@ -110,6 +110,9 @@ time { font-size: 12px; color: var(--secondary); white-space: nowrap; padding-to
 .extension-card details { margin: 12px 0; }
 .extension-card summary { cursor: pointer; }
 .extension-review { border-color: var(--accent); }
+.extension-added { margin: 12px 0; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 8px; }
+.extension-added[hidden] { display: none; }
+.extension-added button { margin-top: 4px; }
 .extension-review .actions { margin-top: 16px; flex-wrap: wrap; }
 .extension-logs { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 14px; }
 .extension-log-path { overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }

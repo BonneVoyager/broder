@@ -4,8 +4,8 @@
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 
-// An SVG whose styles AppKit doesn't support can decode to an empty image.
-// Treat a transparent thumbnail as a failed candidate so the next icon wins.
+// A fully transparent icon shows nothing. Treat it as a failed candidate so
+// the next icon wins.
 static NSImage *visibleIcon(CGImageRef bitmap) {
     if (!bitmap) return nil;
     uint8_t alpha[32 * 32] = {0};
@@ -19,31 +19,25 @@ static NSImage *visibleIcon(CGImageRef bitmap) {
     return nil;
 }
 
+// A page chooses these bytes and they are decoded here, in the browser
+// process. Only the formats sites serve as icons get a decoder; macOS has
+// dozens more, and SVG has a renderer of its own.
+static BOOL servedAsIcon(CGImageSourceRef source) {
+    NSString *type = (__bridge NSString *)CGImageSourceGetType(source);
+    return type && [@[@"public.png", @"com.microsoft.ico", @"public.jpeg", @"com.compuserve.gif", @"org.webmproject.webp"] containsObject:type];
+}
+
 static NSImage *decode(NSData *data) {
     if (!data.length || data.length > 256 * 1024) return nil;
     CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
-    CGImageRef bitmap = source ? CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)@{
+    CGImageRef bitmap = source && servedAsIcon(source) ? CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)@{
         (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
         (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @32,
         (__bridge NSString *)kCGImageSourceShouldCacheImmediately: @YES}) : NULL;
     if (source) CFRelease(source);
-    if (bitmap) {
-        NSImage *result = visibleIcon(bitmap);
-        CGImageRelease(bitmap);
-        return result;
-    }
-    NSString *prefix = [[NSString alloc] initWithData:[data subdataWithRange:NSMakeRange(0, MIN(4096,data.length))] encoding:NSUTF8StringEncoding];
-    if (![prefix containsString:@"<svg"]) return nil;
-    NSImage *vector = [[NSImage alloc] initWithData:data];
-    if (vector.size.width <= 0 || vector.size.height <= 0) return nil;
-    NSBitmapImageRep *raster = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:32 pixelsHigh:32 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:128 bitsPerPixel:32];
-    [NSGraphicsContext saveGraphicsState];
-    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:raster];
-    CGFloat scale = MIN(32 / vector.size.width, 32 / vector.size.height);
-    NSSize size = NSMakeSize(vector.size.width * scale, vector.size.height * scale);
-    [vector drawInRect:NSMakeRect((32-size.width)/2,(32-size.height)/2,size.width,size.height) fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1];
-    [NSGraphicsContext restoreGraphicsState];
-    return visibleIcon(raster.CGImage);
+    NSImage *result = visibleIcon(bitmap);
+    CGImageRelease(bitmap);
+    return result;
 }
 @interface OrigamiIconRequest : NSObject <NSURLSessionDataDelegate>
 @property(strong) NSMutableData *data;
@@ -153,13 +147,14 @@ void origami_web_icon_start(OrigamiWebIcon *icon, void *context, IconDone done) 
 - (void)webView:(WKWebView *)web shouldLoadIconWithParameters:(id<OrigamiLinkIcon>)link completionHandler:(IconDecision)decide {
     if (![link respondsToSelector:@selector(url)] || ![link respondsToSelector:@selector(iconType)] ||
         ![link respondsToSelector:@selector(size)] || ![link respondsToSelector:@selector(mimeType)] ||
-        link.iconType != 0 || ![@[@"http", @"https"] containsObject:link.url.scheme.lowercaseString]) {
+        link.iconType != 0 || ![@[@"http", @"https"] containsObject:link.url.scheme.lowercaseString] ||
+        // An SVG would be fetched only to be refused; see servedAsIcon.
+        [link.mimeType isEqualToString:@"image/svg+xml"] || [link.url.pathExtension.lowercaseString isEqualToString:@"svg"]) {
         decide(nil);
         return;
     }
     NSInteger size = link.size.integerValue;
-    BOOL vector = [link.mimeType isEqualToString:@"image/svg+xml"] || [link.url.pathExtension.lowercaseString isEqualToString:@"svg"];
-    NSInteger rank = size == 32 ? 0 : vector ? 1 : size == 16 ? 2 : size == 0 ? 3 : 4;
+    NSInteger rank = size == 32 ? 0 : size == 16 ? 1 : size == 0 ? 2 : 3;
     if (self.best && self.best.rank <= rank) {
         decide(nil);
         return;

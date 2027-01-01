@@ -80,6 +80,12 @@ Press `⌘R` to reload the current page. For **Reload from Origin**, use
 If an HTTP(S) destination fails to load, an error page keeps that destination
 in Open Location. Reload retries the failed address, including after a redirect.
 
+The address names the page on screen. When you send a tab somewhere, with an
+address, a bookmark, Back or Forward, it shows the destination at once. When a
+page sends itself somewhere, by a link or a script, the address changes once
+the new page arrives, so a page cannot sit under the address of a site that has
+not answered. History records a page when it arrives.
+
 ### Appearance
 
 Choose a design in **Settings → App Icon** to change the Dock icon immediately.
@@ -201,9 +207,10 @@ the Origami menu. Open File, Save Page, Print, Full Screen and Minimize are also
 available through the command palette.
 
 Page context menus start with Back and Forward, disabled when unavailable.
-Link menus contain Open Link in New Tab and Open Link in New Window. Targeting
-an image, video, or audio adds Copy Image URL, Copy Video URL, or Copy Audio URL,
-including media inside links. Use
+Link menus contain Open Link in New Tab and Open Link in New Window. Both are
+disabled for a link to a local file, unless the page is itself a local file.
+Targeting an image, video, or audio adds Copy Image URL, Copy Video URL, or Copy
+Audio URL, including media inside links. Use
 **Develop → Show Web Inspector** (`⌥⌘I`) or a non-link menu's **Inspect Element**
 to inspect a page in WebKit's separate inspector window. The inspector's Open in
 New Window action opens resources in Origami, using the inspected page's browsing
@@ -319,6 +326,11 @@ Private windows, internal pages and local files are excluded. Extensions run thr
 public `WKWebExtension` APIs, so Chrome compatibility is partial. Automatic
 updates, native messaging and optional permission grants are not supported.
 
+An extension gets the permissions Origami could provide when you reviewed it.
+If a newer Origami can provide another one that it asked for, its card on the
+Extensions page shows it under **New permissions**, and it stays off until you
+choose **Allow**.
+
 An extension you install now is served from a `chrome-extension://` address,
 as in Chrome, because store extensions build such addresses themselves. One
 installed earlier keeps its `webkit-extension://` address and its saved data.
@@ -353,7 +365,9 @@ Version 11 stores tab colors.
 
 Origami filters history with a Zig Unicode matcher in SQLite. It stores no
 separate full-text index or normalized copy of the history. Tabs reuse a
-bounded favicon cache, with separate caches for private sessions.
+bounded favicon cache, with separate caches for private sessions. Site icons
+are read as PNG, ICO, JPEG, GIF or WebP. A site that offers only an SVG icon
+shows its `/favicon.ico` if it has one, and otherwise no icon of its own.
 
 ## Visit history and activity
 
@@ -388,7 +402,8 @@ unknown. Private profiles keep all of this in their existing in-memory database.
 Settings provides Ask, Allow, and Block defaults and per-site overrides for
 location, camera, and microphone. Requests use Origami's permission dialog.
 Allow and Block save the site's decision, while Not Now dismisses only that
-request. Navigating, switching tabs, or closing the page cancels an unfinished
+request. A site appears in Settings once a decision is saved for it, not when
+it asks. Navigating, switching tabs, or closing the page cancels an unfinished
 prompt. Private windows keep these decisions in their temporary profile.
 
 Websites can check these permissions with `navigator.permissions.query()`.
@@ -415,7 +430,8 @@ Server attachments and JavaScript downloads, including generated blob and data
 URLs, save to Downloads by default. Choose another folder in Settings. Files with
 the same name get a numbered suffix instead of replacing an existing file.
 The download button in the PDF viewer's bottom overlay saves the displayed
-document through the Downloads manager.
+document through the Downloads manager. Like every other download, that file is
+marked as coming from the web, so macOS checks it before opening it.
 
 ## Phone passkeys
 

@@ -773,7 +773,7 @@ test('extension controls send stable IDs and keep focused cards during live refr
     return reply(message, message.method === 'extensions.get' ? data : {});
   });
   const card = env.get('installed').children[0];
-  const controls = card.children[5];
+  const controls = card.children[6];
   const enabled = controls.children[0].children[0];
   const [options, remove] = controls.children[1].children;
   options.focus(); env.context.scrollTo(0, 300);
@@ -856,7 +856,7 @@ test('extension logs display literal paths and reveal only native identifiers, n
     return reply(message, message.method === 'extensions.get' ? data : {});
   });
   const card = env.get('installed').children[0];
-  const [, path, reveal] = card.children[7].children;
+  const [, path, reveal] = card.children[8].children;
   assert.equal(env.get('logs').hidden, false);
   assert.equal(env.get('log-path').textContent, data.logPath);
   assert.equal(env.get('log-path').children.length, 0);
@@ -892,7 +892,7 @@ test('extension logs handle unavailable paths and Finder failures without stale 
       ? { id: message.id, error: { code: 'failed', message: 'The log file could not be shown in Finder.' } }
       : reply(message, data);
   });
-  const [, path, reveal] = env.get('installed').children[0].children[7].children;
+  const [, path, reveal] = env.get('installed').children[0].children[8].children;
   assert.equal(env.get('log-path').textContent, 'Log file is unavailable.');
   assert.equal(path.textContent, 'Log file is unavailable.');
   assert.equal(env.get('reveal-log').disabled, true);
@@ -923,9 +923,9 @@ test('re-enabling an extension shows restart pending, disables Options and allow
     return reply(message, message.method === 'extensions.get' ? data : {});
   });
   const card = env.get('installed').children[0];
-  const [enabled, state] = card.children[5].children[0].children;
-  const [options, remove] = card.children[5].children[1].children;
-  const restart = card.children[6];
+  const [enabled, state] = card.children[6].children[0].children;
+  const [options, remove] = card.children[6].children[1].children;
+  const restart = card.children[7];
   assert.equal(restart.hidden, true);
   enabled.focus(); enabled.checked = true; enabled.dispatchEvent(new Event('change')); await tick();
   assert.equal(enabled.checked, true);
@@ -961,6 +961,36 @@ test('extension manager offers no quota bypass even when an older snapshot conta
   assert.doesNotMatch(card.textContent, /Unlimited local storage|Removes the local storage size limit/);
   assert.equal(card.querySelectorAll('input').length, 1); // Only enable/disable.
   assert.equal(messages.some(message => message.method === 'extensions.setStorageQuotaUnlimited'), false);
+  env.events.dispatchEvent(new Event('pagehide')); await tick();
+});
+
+test('an extension card offers permissions that became available after its review', async () => {
+  const data = extensionsFixture();
+  data.items = [
+    { ...extensionFixture(), permissions: ['storage', 'identity', 'offscreen'], newPermissions: ['identity', 'offscreen'] },
+    { ...extensionFixture(), id: 'ponmlkjihgfedcbaponmlkjihgfedcba', name: 'Nothing New' },
+  ];
+  const messages = [];
+  const env = await environment('extensions', message => {
+    messages.push(message);
+    if (message.method === 'extensions.allowPermissions') data.items[0].newPermissions = [];
+    return reply(message, message.method === 'extensions.get' ? data : {});
+  });
+  const [card, plain] = env.get('installed').children;
+  const added = card.children[4];
+  assert.equal(added.hidden, false);
+  assert.deepEqual(list(added.querySelectorAll('li')).map(item => item.textContent), ['identity', 'offscreen']);
+  assert.equal(plain.children[4].hidden, true);
+  const allow = added.querySelector('button');
+  assert.equal(allow.getAttribute('aria-label'), 'Allow new permissions for Reading Helper');
+  allow.click(); await tick();
+  const actions = messages.filter(message => message.method !== 'extensions.get');
+  assert.deepEqual(actions.map(message => message.method), ['extensions.allowPermissions']);
+  // The page names the extension and nothing else; Origami knows what is waiting.
+  assert.deepEqual(Object.keys(actions[0].params), ['id']);
+  assert.equal(actions[0].params.id, extensionFixture().id);
+  assert.equal(added.hidden, true);
+  assert.equal(env.get('status').textContent, 'Permissions allowed.');
   env.events.dispatchEvent(new Event('pagehide')); await tick();
 });
 

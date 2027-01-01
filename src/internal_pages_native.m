@@ -193,7 +193,7 @@ static NSString *assetKey(NSURL *url) {
         reject(@"invalid_request", @"Malformed or oversized request."); return;
     }
     NSArray *allowed = [self.route isEqual:@"origami://settings/"] ? @[@"settings.get", @"settings.patch", @"commands.execute"] :
-        [self.route isEqual:@"origami://extensions/"] ? @[@"extensions.get", @"extensions.install", @"extensions.cancel", @"extensions.setEnabled", @"extensions.remove", @"extensions.options", @"extensions.openStore", @"extensions.revealLog"] :
+        [self.route isEqual:@"origami://extensions/"] ? @[@"extensions.get", @"extensions.install", @"extensions.cancel", @"extensions.setEnabled", @"extensions.remove", @"extensions.options", @"extensions.allowPermissions", @"extensions.openStore", @"extensions.revealLog"] :
         [self.route isEqual:@"origami://bookmarks/"] ? @[@"bookmarks.get", @"bookmarks.open", @"bookmarks.createGroup", @"bookmarks.update", @"bookmarks.delete"] : @[@"history.query", @"history.open", @"history.delete"];
     if (![allowed containsObject:method]) { reject(@"unknown_method", @"This method is not available on this page."); return; }
     for (OrigamiInternalReply *pending in self.pending) {

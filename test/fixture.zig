@@ -225,11 +225,17 @@ fn website(connection: *Connection, request: *const Request, arena: Allocator) !
 
     if (eql(u8, target, "/shared-icon")) return page(connection,
         \\<!doctype html><title>Two tabs with the same title</title>
-        \\<link rel="icon" href="/empty-icon.svg"><link rel="icon" href="/icon.png">
+        \\<link rel="icon" sizes="32x32" href="/empty-icon.png"><link rel="icon" href="/icon.png">
     );
-    if (eql(u8, target, "/empty-icon.svg")) return connection.reply(200, "image/svg+xml",
-        \\<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" fill="none"><rect width="32" height="32"/></svg>
-    , &.{});
+    if (eql(u8, target, "/empty-icon.png")) {
+        // One transparent pixel: an icon with nothing to show.
+        var png: Io.Writer.Allocating = .init(arena);
+        try png.writer.writeAll("\x89PNG\r\n\x1a\n");
+        try pngChunk(&png.writer, "IHDR", &.{ 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0 }); // 1 × 1, 8-bit RGBA
+        try pngChunk(&png.writer, "IDAT", "\x78\x01\x01\x05\x00\xfa\xff\x00\x00\x00\x00\x00\x00\x05\x00\x01");
+        try pngChunk(&png.writer, "IEND", "");
+        return connection.reply(200, "image/png", png.written(), &.{});
+    }
     if (startsWith(u8, target, "/icon.png") or eql(u8, target, "/favicon.ico")) {
         _ = icon_requests.fetchAdd(1, .monotonic);
         if (std.mem.indexOf(u8, target, "slow") != null) sleep(150);

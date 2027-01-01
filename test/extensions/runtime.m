@@ -275,6 +275,43 @@ static void TestSavedAddress(NSURL *profile, NSURL *fixture) { @autoreleasepool 
     NSError *saveError=nil; [manager save:&saveError];
     NSDictionary *saved=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:registryURL] options:0 error:nil];
     Check(!saveError && !saved[@"items"][0][@"metadata"][@"scheme"],@"saving an earlier install does not move it to another address");
+    Check([saved[@"items"][0][@"metadata"][@"granted"] isEqual:@[@"storage",@"tabCapture"]] && ![[manager snapshot][@"items"][0][@"newPermissions"] count],@"an install from before Origami asked again keeps what it had, and its registry now says what that was");
+    origami_extensions_destroy(handle);
+}}
+// Origami learns APIs over time. One it could not give when the user reviewed
+// an extension waits for the user, whether WebKit or Origami itself answers it.
+static void TestNewPermissions(NSURL *profile, NSURL *fixture) { @autoreleasepool {
+    NSString *identifier=@"hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh";
+    NSURL *root=[profile URLByAppendingPathComponent:@"new-permissions" isDirectory:YES];
+    NSURL *extensions=[root URLByAppendingPathComponent:@"Extensions" isDirectory:YES];
+    NSURL *packages=[extensions URLByAppendingPathComponent:@"Packages" isDirectory:YES];
+    [NSFileManager.defaultManager createDirectoryAtURL:packages withIntermediateDirectories:YES attributes:nil error:nil];
+    [NSFileManager.defaultManager copyItemAtURL:fixture toURL:[packages URLByAppendingPathComponent:identifier isDirectory:YES] error:nil];
+    // The review was done by an Origami that could give storage and nothing else.
+    NSDictionary *metadata=@{@"name":@"Reviewed by an earlier Origami",@"permissions":@[@"storage",@"cookies",@"idle",@"debugger"],@"granted":@[@"storage"],@"origins":@[@"http://127.0.0.1/*"],@"warnings":@[]};
+    NSDictionary *registry=@{@"version":@1,@"controller":NSUUID.UUID.UUIDString,@"items":@[@{@"id":identifier,@"enabled":@YES,@"metadata":metadata}]};
+    NSURL *registryURL=[extensions URLByAppendingPathComponent:@"registry.json"];
+    [[NSJSONSerialization dataWithJSONObject:registry options:0 error:nil] writeToURL:registryURL atomically:YES];
+    void *handle=origami_extensions_create((__bridge void *)root,(__bridge void *)WKWebsiteDataStore.nonPersistentDataStore,NULL,Navigate);
+    BREManager *manager=(__bridge BREManager *)handle; BREEntry *entry=manager.entries[identifier];
+    Check(manager && Until(10,^BOOL{return entry.context.loaded;}),@"an extension with permissions waiting still loads");
+    NSDictionary *item=[Request(manager,@"extensions.get",@{})[@"result"][@"items"] firstObject];
+    Check([item[@"newPermissions"] isEqual:@[@"cookies",@"idle"]],@"permissions Origami can give now but could not at the review are listed as waiting, and one it still cannot give is not");
+    Check([entry.context hasPermission:@"storage"] && ![entry.context hasPermission:WKWebExtensionPermissionCookies],@"WebKit is not given a permission that waits");
+    NSDictionary *query=@{@"method":@"idle.queryState",@"parameters":@{@"detectionIntervalInSeconds":@60}};
+    __block NSError *refused=nil; __block id answer=nil; __block BOOL answered=NO;
+    [manager answerCompat:query entry:entry reply:^(id result,NSError *error){ answer=result; refused=error; answered=YES; }];
+    Check(Until(5,^BOOL{return answered;}) && [refused.localizedDescription containsString:@"not granted"],@"Origami does not answer an API whose permission waits");
+    Check(Request(manager,@"extensions.allowPermissions",@{@"id":@"iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii"})[@"error"]!=NSNull.null && Request(manager,@"extensions.allowPermissions",@{@"id":identifier,@"permissions":@[@"debugger"]})[@"error"]!=NSNull.null,@"allowing needs an installed extension and takes no list from the page");
+    NSDictionary *allowed=Request(manager,@"extensions.allowPermissions",@{@"id":identifier});
+    item=[allowed[@"result"] isKindOfClass:NSDictionary.class] ? [allowed[@"result"][@"items"] firstObject] : nil;
+    Check(allowed[@"error"]==NSNull.null && item && ![item[@"newPermissions"] count] && [entry.context hasPermission:WKWebExtensionPermissionCookies] && ![entry.context hasPermission:@"debugger"],@"allowing gives the loaded extension what waited and nothing else");
+    answered=NO; refused=nil; answer=nil;
+    [manager answerCompat:query entry:entry reply:^(id result,NSError *error){ answer=result; refused=error; answered=YES; }];
+    Check(Until(5,^BOOL{return answered;}) && !refused && answer,@"Origami answers the API once its permission is allowed");
+    Check(Request(manager,@"extensions.allowPermissions",@{@"id":identifier})[@"error"]!=NSNull.null,@"nothing is left to allow a second time");
+    NSDictionary *saved=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:registryURL] options:0 error:nil];
+    Check([[NSSet setWithArray:saved[@"items"][0][@"metadata"][@"granted"]] isEqual:[NSSet setWithArray:@[@"storage",@"cookies",@"idle"]]],@"the answer is saved with the extension");
     origami_extensions_destroy(handle);
 }}
 static void TestHostGrantRestoration(NSURL *profile, NSURL *fixture) {
@@ -1023,6 +1060,12 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Check([AsyncEval(popup,@"await browser.storage.local.set({isolation:'second-only'}); return await browser.runtime.sendMessage('regression-isolation');") isEqual:@"second-only"],@"second popup and worker share only second extension storage");
     Check(![second.context hasPermission:WKWebExtensionPermissionCookies] && [Eval(popup,@"typeof browser.cookies") isEqual:@"undefined"] && ![AsyncEval(popup,@"return await browser.runtime.sendMessage('regression-cookies');")[@"available"] boolValue],@"manifest cookie request without a reviewed grant stays unavailable in popup and worker");
     Check([AsyncEval(popup,@"return await browser.runtime.sendMessage('regression-unreviewed');") containsString:@"not granted"] && [AsyncEval(popup,@"return await new Promise(resolve => { const port=chrome.runtime.connectNative('org.libred.origami.extensions'); port.onDisconnect.addListener(() => resolve(String(port.error?.message))); });") containsString:@"host not found"],@"compatibility API in the manifest stays refused without a reviewed grant, and so does the channel that carries a captured tab");
+    // As if its review had been done by an Origami that could not give cookies yet.
+    second.metadata[@"permissions"]=[second.metadata[@"permissions"] arrayByAddingObject:WKWebExtensionPermissionCookies];
+    Check([BRNewPermissions(second.metadata) isEqual:@[WKWebExtensionPermissionCookies]] && Request(manager,@"extensions.allowPermissions",@{@"id":secondID})[@"error"]==NSNull.null,@"a permission that became available waits and can be allowed while the extension runs");
+    // The worker's cookie checks go on to sites this extension has no access to,
+    // so getting past "the API is missing" is what shows that it has the API.
+    Check(Until(5,^BOOL{return [Eval(popup,@"typeof browser.cookies") isEqual:@"object"];}) && [AsyncEval(popup,@"try { const reply=await browser.runtime.sendMessage('regression-cookies'); return reply?.available===false ? 'missing' : 'present'; } catch { return 'present'; }") isEqual:@"present"],@"an allowed permission reaches the extension's open popup and its worker without a restart");
     [manager performEntry:entry window:manager.orderedWindows.firstObject anchor:toolbar];
     Until(10,^BOOL{return manager.popupAction.popupWebView!=nil;}); popup=manager.popupAction.popupWebView;
     Until(10,^BOOL{return [Eval(popup,@"typeof browser") isEqual:@"object"];});
@@ -1058,6 +1101,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Check(!window.visible,@"all integration windows remained hidden");
     TestDiagnostics(profile);
     TestSavedAddress(profile,fixture);
+    TestNewPermissions(profile,fixture);
     TestHostGrantRestoration(profile,fixture);
     finishLifecycle();
     [window close]; fprintf(stdout,"%lu checks, %lu failures\n",(unsigned long)Checks,(unsigned long)Failures); return Failures ? 1 : 0;

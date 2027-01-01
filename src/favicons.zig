@@ -259,18 +259,31 @@ test "favicon decoding rejects invalid data and retains only a small raster" {
     try std.testing.expect(origami_icon_decode(invalid) == null);
 }
 
-test "favicon decoding accepts a visible mark on a transparent SVG" {
+test "favicon decoding accepts the formats sites serve as icons and no other" {
     const pool = o.pool();
     defer o.release(pool);
+    inline for (.{ "png", "ico", "jpg", "gif", "webp" }) |format| {
+        const bytes = @embedFile("fixtures/favicon." ++ format);
+        const image = origami_icon_decode(o.send(o.cls("NSData"), "dataWithBytes:length:", o.Id, .{ bytes.ptr, bytes.len }));
+        defer o.release(image);
+        try std.testing.expect(image != null);
+    }
+    // macOS can draw each of the following, so only Origami's rule refuses them.
+    const png = @embedFile("fixtures/favicon.png");
+    const bitmap = o.send(o.cls("NSBitmapImageRep"), "imageRepWithData:", o.Id, .{o.send(o.cls("NSData"), "dataWithBytes:length:", o.Id, .{ png.ptr, png.len })});
+    for ([_]usize{ 0, 1, 5 }) |format| { // TIFF, BMP, JPEG 2000
+        const data = o.send(bitmap, "representationUsingType:properties:", o.Id, .{ format, o.send(o.cls("NSDictionary"), "dictionary", o.Id, .{}) });
+        try std.testing.expect(o.send(o.cls("NSBitmapImageRep"), "imageRepWithData:", o.Id, .{data}) != null);
+        try std.testing.expect(origami_icon_decode(data) == null);
+    }
     const svg =
-        \\<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
-        \\  <rect width="4" height="4" opacity="0.25" fill="blue"/>
-        \\</svg>
+        \\<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="blue"/></svg>
     ;
     const data = o.send(o.cls("NSData"), "dataWithBytes:length:", o.Id, .{ svg.ptr, svg.len });
-    const image = origami_icon_decode(data);
-    defer o.release(image);
-    try std.testing.expect(image != null);
+    const drawn = o.send(o.send(o.cls("NSImage"), "alloc", o.Id, .{}), "initWithData:", o.Id, .{data});
+    defer o.release(drawn);
+    try std.testing.expect(drawn != null and o.send(drawn, "isValid", bool, .{}));
+    try std.testing.expect(origami_icon_decode(data) == null);
 }
 
 test "known page origins reuse cached favicons without fetching and stay session scoped" {

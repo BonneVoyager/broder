@@ -21,7 +21,8 @@ management action. All controls share one native interactive glass capsule,
 aligns with the tabs' top and bottom edges. Narrow layouts move actions into the
 menu and shrink the capsule instead of clipping controls.
 The Extensions page provides enable/disable, removal and
-options. Reviewed `contextMenus`/`menus` grants enable extension entries in native
+options, and asks before an installed extension gets a permission that became
+available after its review. Reviewed `contextMenus`/`menus` grants enable extension entries in native
 website context menus. Optional grants remain denied. The regular-profile runtime
 persists its registry and extension data.
 Internal pages, extension content and websites use separate WebKit configurations.
@@ -179,8 +180,17 @@ does not start, or stops, and Origami says what to allow under **System
 Settings › Privacy & Security**; a recording of pictures alone still works.
 After a yes Origami starts listening anew, in case what it listened to before
 the answer stays silent. The review of an extension that requests `tabCapture` says
-that other tabs are muted while it records. Extensions reviewed before Origami
-had this API get it without a new review, as with `identity` and `offscreen`.
+that other tabs are muted while it records.
+
+A review covers the permissions Origami could provide on that day. When a later
+Origami, or a later WebKit in the case of `sidePanel`, can provide one more that
+the extension had asked for, the extension does not get it by itself. Its card on
+the Extensions page lists it under **New permissions**, and it stays off until
+the user chooses **Allow** there, which takes effect at once. Until then WebKit
+holds the permission as denied and Origami refuses its own answers for that API.
+Extensions installed before Origami worked this way keep what they had, as
+`identity`, `offscreen` and `tabCapture` reached earlier installs without a new
+review; only later additions wait.
 
 Evidence, macOS **27.0 (26A428)**, WebKit **22625.1.29.11.27**, 2026-12-06.
 Checked by the runtime suite, with a tone that a test page plays: both sides of

@@ -53,6 +53,13 @@ function createRow(item) {
   error.setAttribute('role', 'status');
   error.setAttribute('aria-atomic', 'true');
   const warnings = node('ul', undefined, 'extension-details hint');
+  // Permissions Origami could not provide at the review wait here for an answer.
+  const added = node('div', undefined, 'extension-added');
+  const addedList = node('ul', undefined, 'extension-details');
+  const allow = node('button', 'Allow');
+  allow.type = 'button';
+  allow.addEventListener('click', () => perform('extensions.allowPermissions', { id: item.id }, 'Permissions allowed.'));
+  added.append(node('h3', 'New permissions'), node('p', 'This extension asked for these when you installed it, and Origami could not provide them then. It can now. They stay off until you allow them.', 'secondary'), addedList, allow);
   const details = node('details');
   const summary = node('summary', 'Permissions and website access');
   const permissions = node('ul', undefined, 'extension-details');
@@ -78,8 +85,8 @@ function createRow(item) {
   restart.id = `restart-${item.id}`;
   restart.setAttribute('role', 'status');
   enabled.setAttribute('aria-describedby', restart.id);
-  root.append(heading, description, warnings, error, details, controls, restart, logs);
-  return { root, image, name, version, description, warnings, error, permissions, origins, enabled, state, options, remove, path, revealLog, restart };
+  root.append(heading, description, warnings, error, added, details, controls, restart, logs);
+  return { root, image, name, version, description, warnings, error, added, addedList, allow, permissions, origins, enabled, state, options, remove, path, revealLog, restart };
 }
 
 function render(data) {
@@ -129,6 +136,8 @@ function render(data) {
     icon(row.image, item.icon);
     list(row.warnings, item.warnings, '');
     row.warnings.hidden = !item.warnings?.length;
+    list(row.addedList, item.newPermissions, '');
+    row.added.hidden = !item.newPermissions?.length;
     list(row.permissions, item.permissions, 'No additional permissions.');
     list(row.origins, item.origins, 'No website access.');
     if (!operation) row.enabled.checked = item.enabled;
@@ -137,9 +146,10 @@ function render(data) {
     row.enabled.setAttribute('aria-label', `Enable ${item.name}`);
     row.options.setAttribute('aria-label', `Options for ${item.name}`);
     row.remove.setAttribute('aria-label', `Remove ${item.name}`);
+    row.allow.setAttribute('aria-label', `Allow new permissions for ${item.name}`);
     row.revealLog.setAttribute('aria-label', `Show log for ${item.name} in Finder`);
     logPath(row.path, row.revealLog, item.logPath);
-    for (const control of [row.enabled, row.options, row.remove]) control.disabled = busy();
+    for (const control of [row.enabled, row.options, row.remove, row.allow]) control.disabled = busy();
     row.options.disabled ||= Boolean(item.restartRequired);
   }
   element('empty').hidden = items.length !== 0;

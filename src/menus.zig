@@ -252,6 +252,14 @@ fn contextLink(hit: Id) Id {
     return send(hit, "absoluteLinkURL", Id, .{});
 }
 
+/// Whether the link menu of the page in `web` may open `url`. WebKit checks
+/// where a page may send the user only when the page follows a link itself. A
+/// local file is loaded with access to its whole folder, so only a page that
+/// is itself a local file may have one opened from its menu.
+fn opensLink(web: Id, url: Id) bool {
+    return !send(url, "isFileURL", bool, .{}) or send(send(web, "_committedURL", Id, .{}), "isFileURL", bool, .{});
+}
+
 fn addMediaURLItem(menu: Id, hit: Id) void {
     var url: Id = null;
     var title: []const u8 = "";
@@ -297,9 +305,10 @@ pub fn contextMenu(_: Id, _: o.Sel, web: Id, proposed: Id, element: Id, _: Id, c
         const context = send(o.cls("NSArray"), "arrayWithObjects:count:", Id, .{ &objects, objects.len });
         const tab = menuItem(menu, "Open Link in New Tab", "openLinkTab:", "", 0, 0);
         send(tab, "setRepresentedObject:", void, .{context});
-        send(tab, "setEnabled:", void, .{if (forWeb(web)) |found| !found.window.popup else false});
+        send(tab, "setEnabled:", void, .{opensLink(web, url) and if (forWeb(web)) |found| !found.window.popup else false});
         const window = menuItem(menu, "Open Link in New Window", "openLinkWindow:", "", 0, 0);
         send(window, "setRepresentedObject:", void, .{context});
+        send(window, "setEnabled:", void, .{opensLink(web, url)});
         addMediaURLItem(menu, hit);
         // WebKit owns extension actions and their hit-test context. Preserve
         // its proposed items (including extension submenus) on links as well.
@@ -360,8 +369,8 @@ pub fn copyMediaURL(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
 pub fn openLinkTab(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
     const context = send(sender, "representedObject", Id, .{});
     const found = forWeb(send(context, "objectAtIndex:", Id, .{@as(usize, 0)})) orelse return;
-    if (found.window.popup) return;
     const url = send(context, "objectAtIndex:", Id, .{@as(usize, 1)});
+    if (found.window.popup or !opensLink(found.tab.web, url)) return;
     _ = found.window.addLinkTab(found.tab.id, url, false) catch |e| {
         report(e);
         return;
@@ -372,7 +381,9 @@ pub fn openLinkTab(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
 pub fn openLinkWindow(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
     const context = send(sender, "representedObject", Id, .{});
     const found = forWeb(send(context, "objectAtIndex:", Id, .{@as(usize, 0)})) orelse return;
-    _ = found.window.childWindowFrom(send(context, "objectAtIndex:", Id, .{@as(usize, 1)}), true, found.tab.visit) catch |e| report(e);
+    const url = send(context, "objectAtIndex:", Id, .{@as(usize, 1)});
+    if (!opensLink(found.tab.web, url)) return;
+    _ = found.window.childWindowFrom(url, true, found.tab.visit) catch |e| report(e);
 }
 
 pub fn validateMenuItem(_: Id, _: o.Sel, item: Id) callconv(.c) bool {
@@ -441,12 +452,12 @@ pub fn validateMenuItem(_: Id, _: o.Sel, item: Id) callconv(.c) bool {
 
 pub fn contextBack(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
     const web = send(sender, "representedObject", Id, .{});
-    if (forWeb(web) != null) _ = send(web, "goBack", Id, .{});
+    if (forWeb(web)) |found| found.tab.direct(send(web, "goBack", Id, .{}));
 }
 
 pub fn contextForward(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
     const web = send(sender, "representedObject", Id, .{});
-    if (forWeb(web) != null) _ = send(web, "goForward", Id, .{});
+    if (forWeb(web)) |found| found.tab.direct(send(web, "goForward", Id, .{}));
 }
 
 pub fn installMenu() void {

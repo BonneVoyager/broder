@@ -146,6 +146,27 @@ static BOOL BRSidebarAvailable(void) {
     // is compiled out. Require its actual implementation and feature, not selectors alone.
     return BRSidebarFeature() && [type instancesRespondToSelector:NSSelectorFromString(@"_apiObject")] && [WKWebExtensionContext instancesRespondToSelector:@selector(sidebarForTab:)] && [type instancesRespondToSelector:@selector(webView)] && [type instancesRespondToSelector:@selector(associatedTab)] && [type instancesRespondToSelector:@selector(willCloseSidebar)] && ([type instancesRespondToSelector:@selector(willOpenSidebar)] || [type instancesRespondToSelector:@selector(willOpenSidebarFromUserInteraction:)]);
 }
+// What this build can give an extension on this Mac. The list grows as Origami
+// learns APIs, and the sidebar depends on the installed WebKit.
+static BOOL BRAvailable(id permission) { return [BRSupportedPermissions() containsObject:permission] && (![permission isEqual:@"sidePanel"] || BRSidebarAvailable()); }
+static NSArray<NSString *> *BRAvailablePermissions(NSArray *permissions) {
+    NSMutableArray *available=[NSMutableArray new];
+    for (id permission in permissions) if ([permission isKindOfClass:NSString.class] && BRAvailable(permission)) [available addObject:permission];
+    return available;
+}
+// A review covers the permissions Origami could give on the day, and "granted"
+// lists them. One that became available afterwards is not given until the user
+// allows it as well, so a newer Origami never widens what an extension can do.
+static NSSet<NSString *> *BRAllowedPermissions(NSDictionary *metadata) {
+    NSMutableSet *allowed=[NSMutableSet setWithArray:BRAvailablePermissions(metadata[@"permissions"])];
+    [allowed intersectSet:[NSSet setWithArray:metadata[@"granted"] ?: @[]]];
+    return allowed;
+}
+static NSArray<NSString *> *BRNewPermissions(NSDictionary *metadata) {
+    NSMutableSet *added=[NSMutableSet setWithArray:BRAvailablePermissions(metadata[@"permissions"])];
+    [added minusSet:[NSSet setWithArray:metadata[@"granted"] ?: @[]]];
+    return [added.allObjects sortedArrayUsingSelector:@selector(compare:)];
+}
 @class BREManager, BREWindow, BREToolbar, BREPanel;
 @interface BRETab : NSObject <WKWebExtensionTab>
 @property(copy) NSString *identifier;
@@ -723,7 +744,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     NSMutableArray *items=[NSMutableArray new];
     for (NSString *key in [self.entries.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
         BREEntry *entry=self.entries[key]; NSMutableDictionary *item=[entry.metadata mutableCopy];
-        item[@"logPath"]=[self.diagnostics pathForExtension:key] ?: (id)NSNull.null; item[@"id"]=key; item[@"enabled"]=@(entry.enabled); item[@"active"]=@(entry.enabled && entry.context.loaded); item[@"restartRequired"]=@(entry.restartRequired); item[@"error"]=entry.failure ?: @"";
+        item[@"logPath"]=[self.diagnostics pathForExtension:key] ?: (id)NSNull.null; item[@"id"]=key; item[@"enabled"]=@(entry.enabled); item[@"active"]=@(entry.enabled && entry.context.loaded); item[@"restartRequired"]=@(entry.restartRequired); item[@"error"]=entry.failure ?: @""; item[@"newPermissions"]=BRNewPermissions(entry.metadata);
         if (entry.context.errors.count) item[@"error"]=[[entry.context.errors valueForKey:@"localizedDescription"] componentsJoinedByString:@"\n"];
         [items addObject:item];
     }
@@ -759,6 +780,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     if ([package[@"optionalPermissions"] count] || [package[@"optionalHostPermissions"] count]) [warnings addObject:@"Optional permissions are not granted. Runtime permission requests are currently denied."];
     [warnings addObject:@"New tabs are appended to the tab strip. Tab positioning, opener relationships and multiple selection are unsupported."];
     NSMutableDictionary *item=[@{@"scheme":BRExtensionSchemes()[1],@"id":identifier,@"name":extension.displayName ?: package[@"name"] ?: identifier,@"version":extension.version ?: package[@"version"] ?: @"",@"description":extension.displayDescription ?: package[@"description"] ?: @"",@"enabled":@NO,@"icon":BRIcon([extension iconForSize:CGSizeMake(48,48)]) ?: (id)NSNull.null,@"permissions":permissions,@"origins":origins,@"warnings":warnings,@"error":@""} mutableCopy];
+    item[@"granted"]=BRAvailablePermissions(permissions);
     NSArray *unsupported=@[@"nativeMessaging",@"debugger",@"proxy",@"management",@"webRequestBlocking"];
     NSMutableArray *required=[NSMutableArray new]; for (NSString *permission in permissions) if ([unsupported containsObject:permission]) [required addObject:permission];
     if (required.count) item[@"error"]=[@"Requires unsupported permissions: " stringByAppendingString:[required componentsJoinedByString:@", "]];
@@ -848,16 +870,16 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         [manager.diagnostics observeContext:context];
         context.unsupportedAPIs=[NSSet setWithArray:@[@"storage.sync",@"runtime.connectNative",@"bookmarks",@"history",@"downloads",@"sessions",@"management",@"tabs.move",@"tabs.captureVisibleTab",@"tabs.duplicate",@"tabs.group",@"tabs.ungroup",@"windows.remove"]];
         if (!BRSidebarAvailable()) context.unsupportedAPIs=[context.unsupportedAPIs setByAddingObjectsFromArray:@[@"sidePanel",@"sidebarAction"]];
-        NSSet *supported=BRSupportedPermissions();
         NSSet *reviewed=[NSSet setWithArray:entry.metadata[@"permissions"] ?: @[]];
-        for (NSString *permission in extension.requestedPermissions) [context setPermissionStatus:[supported containsObject:permission] && [reviewed containsObject:permission] && (![permission isEqual:@"sidePanel"] || BRSidebarAvailable()) ? WKWebExtensionContextPermissionStatusGrantedExplicitly : WKWebExtensionContextPermissionStatusDeniedExplicitly forPermission:permission];
+        NSSet *allowed=BRAllowedPermissions(entry.metadata);
+        for (NSString *permission in extension.requestedPermissions) [context setPermissionStatus:[allowed containsObject:permission] ? WKWebExtensionContextPermissionStatusGrantedExplicitly : WKWebExtensionContextPermissionStatusDeniedExplicitly forPermission:permission];
         // extension_compat.js reaches Origami through runtime.sendNativeMessage,
         // which WebKit hides without this permission. No extension that asks for
         // it itself can be installed, and no other host name is ever answered.
         [context setPermissionStatus:WKWebExtensionContextPermissionStatusGrantedExplicitly forPermission:WKWebExtensionPermissionNativeMessaging];
         // Older registries could grant unlimitedStorage without a manifest
         // request. Revoke that retired override, including persisted grants.
-        if (![extension.requestedPermissions containsObject:WKWebExtensionPermissionUnlimitedStorage] || ![reviewed containsObject:WKWebExtensionPermissionUnlimitedStorage])
+        if (![extension.requestedPermissions containsObject:WKWebExtensionPermissionUnlimitedStorage] || ![allowed containsObject:WKWebExtensionPermissionUnlimitedStorage])
             [context setPermissionStatus:WKWebExtensionContextPermissionStatusDeniedExplicitly forPermission:WKWebExtensionPermissionUnlimitedStorage];
         // Replace the entire set so stale WebKit grants cannot outlive review.
         NSMutableDictionary *hostGrants=[NSMutableDictionary new];
@@ -879,7 +901,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
         // Reviews saved before Origami answered these APIs still say it does not.
         NSArray *answered=@[@"The requested identity API is not supported by Origami.",@"The requested offscreen API is not supported by Origami.",@"Compatibility of the requested idle API has not been verified in Origami.",@"Compatibility of the requested system.display API has not been verified in Origami.",@"The requested tabCapture API is not supported by Origami.",@"Compatibility of the requested tabCapture API has not been verified in Origami."];
         for (NSString *warning in entry.metadata[@"warnings"]) if (![warning hasPrefix:@"Requested permissions unavailable in Origami:"] && ![answered containsObject:warning]) [warnings addObject:[warning stringByReplacingOccurrencesOfString:@"sync services, context menus and automatic updates" withString:@"sync services and automatic updates"]];
-        NSMutableArray *unavailable=[NSMutableArray new]; for (NSString *permission in reviewed) if (![supported containsObject:permission] || ([permission isEqual:@"sidePanel"] && !BRSidebarAvailable())) [unavailable addObject:permission];
+        NSMutableArray *unavailable=[NSMutableArray new]; for (NSString *permission in reviewed) if (!BRAvailable(permission)) [unavailable addObject:permission];
         if (unavailable.count) [warnings addObject:[@"Requested permissions unavailable in Origami: " stringByAppendingString:[unavailable componentsJoinedByString:@", "]]];
         if ([reviewed containsObject:@"tabCapture"] && ![warnings containsObject:BRCaptureWarning]) [warnings addObject:BRCaptureWarning];
         if (!BRSidebarAvailable() && ([reviewed containsObject:@"sidePanel"] || extension.manifest[@"side_panel"] || extension.manifest[@"sidebar_action"])) {
@@ -1183,7 +1205,7 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
 // which is how Origami learns that a capture is over.
 - (void)webExtensionController:(WKWebExtensionController *)controller connectUsingMessagePort:(WKWebExtensionMessagePort *)port forExtensionContext:(WKWebExtensionContext *)context completionHandler:(void (^)(NSError *))completion {
     BREEntry *entry=self.entries[context.uniqueIdentifier];
-    if (self.disposed || ![port.applicationIdentifier isEqual:BRCompatHost] || !entry || entry.context!=context || !context.loaded || ![entry.metadata[@"permissions"] containsObject:@"tabCapture"]) { completion(BRError(@"Specified native messaging host not found.")); return; }
+    if (self.disposed || ![port.applicationIdentifier isEqual:BRCompatHost] || !entry || entry.context!=context || !context.loaded || ![BRAllowedPermissions(entry.metadata) containsObject:@"tabCapture"]) { completion(BRError(@"Specified native messaging host not found.")); return; }
     __weak BREManager *weakSelf=self; __weak WKWebExtensionMessagePort *weakPort=port; NSString *identifier=entry.identifier;
     port.messageHandler=^(id message,NSError *error) { [weakSelf capturePort:weakPort message:message extension:identifier]; };
     port.disconnectHandler=^(NSError *error) { [weakSelf endCapture:[weakSelf captureForPort:weakPort]]; };
@@ -1446,8 +1468,8 @@ static CGFloat BRToolbarWidth(NSUInteger count) { return BRToolbarLeading+count*
     NSString *permission=nil;
     for (NSString *candidate in @[@"identity",@"offscreen",@"idle",@"system.display",@"notifications",@"tabCapture"]) if ([method hasPrefix:[candidate stringByAppendingString:@"."]]) permission=candidate;
     // An extension's page can send these messages without the script, so the
-    // permissions the user reviewed decide here, not what the script defined.
-    if (!permission || ![entry.metadata[@"permissions"] containsObject:permission]) { reply(nil,BRError(@"This extension was not granted that API.")); return; }
+    // permissions the user allowed decide here, not what the script defined.
+    if (!permission || ![BRAllowedPermissions(entry.metadata) containsObject:permission]) { reply(nil,BRError(@"This extension was not granted that API.")); return; }
     NSString *identifier=entry.identifier;
     if ([method isEqual:@"identity.launchWebAuthFlow"]) { [self launchAuthFlow:parameters entry:entry reply:reply]; return; }
     if ([method isEqual:@"offscreen.createDocument"]) { [self createOffscreen:parameters entry:entry reply:reply]; return; }
@@ -1691,7 +1713,13 @@ void *origami_extensions_create(void *profileURL, void *dataStore, OrigamiExtens
         NSDictionary *metadata=record[@"metadata"];
         if (![metadata[@"origins"] isKindOfClass:NSArray.class] || ![metadata[@"permissions"] isKindOfClass:NSArray.class] || ![metadata[@"warnings"] isKindOfClass:NSArray.class]) { manager.controller.delegate=nil; return NULL; }
         for (id origin in metadata[@"origins"]) if (![origin isKindOfClass:NSString.class]) { manager.controller.delegate=nil; return NULL; }
+        id granted=metadata[@"granted"];
+        if (granted && ![granted isKindOfClass:NSArray.class]) { manager.controller.delegate=nil; return NULL; }
+        for (id permission in granted) if (![permission isKindOfClass:NSString.class]) { manager.controller.delegate=nil; return NULL; }
         BREEntry *entry=[BREEntry new]; entry.identifier=record[@"id"]; entry.metadata=[metadata mutableCopy]; entry.enabled=[record[@"enabled"] boolValue]; manager.entries[entry.identifier]=entry;
+        // An install from before Origami asked again keeps what it has had. The
+        // save below records that, so nothing a later build adds joins it unasked.
+        if (!granted) entry.metadata[@"granted"]=BRAvailablePermissions(metadata[@"permissions"]);
         id unlimited=record[@"storageQuotaUnlimited"];
         if (unlimited && (![unlimited isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)unlimited)!=CFBooleanGetTypeID())) { manager.controller.delegate=nil; return NULL; }
         // Validate the retired field for migration, but never restore its grant.
@@ -1855,6 +1883,19 @@ void origami_extensions_request(void *pointer, void *methodPointer, void *params
             [reply finish:[current snapshot] error:loadError ?: saveError]; [current publish];
         }];
         [manager publish]; return;
+    }
+    if ([method isEqual:@"extensions.allowPermissions"] && BRKeys(params,@[@"id"])) {
+        BREEntry *entry=BRIdentifier(params[@"id"]) ? manager.entries[params[@"id"]] : nil;
+        if (!entry || entry.loading || manager.busy) { [reply finish:nil error:BRError(@"The extension is unavailable or busy.")]; return; }
+        // What waits cannot change while Origami runs, so this is what the page showed.
+        NSArray *added=BRNewPermissions(entry.metadata), *previous=entry.metadata[@"granted"] ?: @[];
+        if (!added.count) { [reply finish:nil error:BRError(@"This review is no longer available.")]; return; }
+        entry.metadata[@"granted"]=[previous arrayByAddingObjectsFromArray:added];
+        NSError *error=nil;
+        if (![manager save:&error]) { entry.metadata[@"granted"]=previous; [reply finish:nil error:error]; return; }
+        if (entry.context.loaded) for (NSString *permission in added) if ([entry.extension.requestedPermissions containsObject:permission]) [entry.context setPermissionStatus:WKWebExtensionContextPermissionStatusGrantedExplicitly forPermission:permission];
+        [manager.diagnostics recordExtension:entry.identifier event:@"permissions.allow" message:[@"Allowed permissions that became available after the review: " stringByAppendingString:[added componentsJoinedByString:@", "]]];
+        [reply finish:[manager snapshot] error:nil]; [manager publish]; return;
     }
     BOOL enable=[method isEqual:@"extensions.setEnabled"];
     if ((enable && BRKeys(params,@[@"id",@"enabled"]) && [params[@"enabled"] isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)params[@"enabled"])==CFBooleanGetTypeID()) || (([method isEqual:@"extensions.remove"] || [method isEqual:@"extensions.options"]) && BRKeys(params,@[@"id"]))) {

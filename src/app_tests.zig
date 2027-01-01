@@ -1272,7 +1272,8 @@ fn testTabLoading() !void {
     try std.testing.expect(std.mem.endsWith(u8, o.text(send(tab.icon_candidates, "objectAtIndex:", Id, .{@as(usize, 0)})), "/icon.png?slow"));
     if (!tab.web_icon_offered) {
         try std.testing.expect(send(tab.icon_candidates, "count", usize, .{}) >= 2);
-        try std.testing.expect(std.mem.endsWith(u8, o.text(send(tab.icon_candidates, "objectAtIndex:", Id, .{@as(usize, 1)})), "/icon.svg"));
+        // The SVG listed between them is not a candidate.
+        try std.testing.expect(std.mem.endsWith(u8, o.text(send(tab.icon_candidates, "objectAtIndex:", Id, .{@as(usize, 1)})), "/small.png"));
     }
     const generation = tab.icon_generation;
     o.release(try testJavaScript(tab.web, "history.replaceState(null, '', '#updated'); true"));
@@ -3443,7 +3444,10 @@ test "WebKit location and website permission checks" {
             try policies.remove(w.store.db, origin);
             try testPermissionPrompt(w, origin, request_type, "Not Now", 2);
             try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM permission_overrides", &.{}));
+            // A page that only asked is not listed in Settings. An answer lists it.
+            try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM permission_sites WHERE origin=?", &.{.{ .text = origin }}));
             try testPermissionPrompt(w, origin, request_type, "Block", 2);
+            try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT count(*) FROM permission_sites WHERE origin=?", &.{.{ .text = origin }}));
             var blocked = PermissionReply{};
             origami_test_permission_call(web, a.url(origin), null, request_type, &blocked, permissionReplied);
             try blocked.expect(2);
@@ -4121,6 +4125,52 @@ test "OAuth failure pages preserve error addresses without replacing canceled na
     try std.testing.expect(origami_test_desktop_isolated());
 }
 
+test "a web page's link menu does not open local files" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = origami_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer origami_test_private_server_stop(server);
+    const files = try TestFiles.init();
+    defer files.deinit();
+    const local = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("local.html")});
+    try std.testing.expect(send(str("<!doctype html><title>Local page</title>"), "writeToURL:atomically:encoding:error:", bool, .{ local, true, @as(usize, 4), @as(Id, null) }));
+    const other = send(files.directory, "URLByAppendingPathComponent:", Id, .{str("other.html")});
+    var buffer: [128]u8 = undefined;
+    const site = a.url(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/two", .{port}));
+    const w = try makeWindowWithInitial(null, site, true);
+    defer closeWindow(w);
+    const tab = w.selected().?;
+    try waitForPath(tab.web, "/two");
+    const windows = app.windows.items.len;
+    {
+        const menu = origami_test_context_menu(tab.web, null, local, false);
+        defer o.release(menu);
+        for (0..2) |i| try std.testing.expect(!send(send(menu, "itemAtIndex:", Id, .{i}), "isEnabled", bool, .{}));
+        // Neither action opens it, however it is reached.
+        openLinkTab(app.delegate, o.sel("openLinkTab:"), send(menu, "itemAtIndex:", Id, .{@as(usize, 0)}));
+        menus.openLinkWindow(app.delegate, o.sel("openLinkWindow:"), send(menu, "itemAtIndex:", Id, .{@as(usize, 1)}));
+        try std.testing.expectEqual(@as(usize, 1), w.tabs.items.len);
+        try std.testing.expectEqual(windows, app.windows.items.len);
+        // The same page's links to the web stay available.
+        const web_menu = origami_test_context_menu(tab.web, null, site, false);
+        defer o.release(web_menu);
+        for (0..2) |i| try std.testing.expect(send(send(web_menu, "itemAtIndex:", Id, .{i}), "isEnabled", bool, .{}));
+    }
+    // A local page may link to its neighbours, as it can by following the link.
+    try load(w, tab, local);
+    try testWaitScript(tab.web, "document.title === 'Local page' && document.readyState === 'complete'");
+    const menu = origami_test_context_menu(tab.web, null, other, false);
+    defer o.release(menu);
+    for (0..2) |i| try std.testing.expect(send(send(menu, "itemAtIndex:", Id, .{i}), "isEnabled", bool, .{}));
+    send(menu, "performActionForItemAtIndex:", void, .{@as(usize, 0)});
+    try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+    try std.testing.expectEqualStrings(a.absolute(other), o.text(w.tabs.items[1].url));
+}
+
 test "context menu new windows request foreground after tracking ends" {
     const p = o.pool();
     defer o.release(p);
@@ -4720,6 +4770,7 @@ fn testPrivateDownload(w: *Window, regular: sql.Database) !void {
     try std.testing.expect(send(files, "fileExistsAtPath:", bool, .{send(saved, "path", Id, .{})}));
 }
 
+extern "c" var NSURLQuarantinePropertiesKey: Id;
 fn testDownloadInitiation() !void {
     app.download_manager = .{ .db = app.database.?, .delegate = app.delegate, .changed = downloadsChanged, .progress_changed = downloadsProgressChanged };
     defer {
@@ -4813,6 +4864,10 @@ fn testDownloadInitiation() !void {
             const saved_data = send(o.cls("NSData"), "dataWithContentsOfURL:", Id, .{saved_pdf});
             try std.testing.expectEqual(send(pdf_data, "length", usize, .{}), send(saved_data, "length", usize, .{}));
             try std.testing.expectEqualSlices(u8, send(pdf_data, "bytes", [*]const u8, .{})[0..send(pdf_data, "length", usize, .{})], send(saved_data, "bytes", [*]const u8, .{})[0..send(saved_data, "length", usize, .{})]);
+            // Origami writes this file itself, and marks it as WebKit marks the downloads above.
+            var quarantine: Id = null;
+            try std.testing.expect(send(saved_pdf, "getResourceValue:forKey:error:", bool, .{ &quarantine, NSURLQuarantinePropertiesKey, @as(Id, null) }));
+            try std.testing.expect(eqText(send(quarantine, "objectForKey:", Id, .{str("LSQuarantineType")}), "LSQuarantineTypeWebDownload"));
             try std.testing.expectEqual(model.Kind.downloads, w.selected().?.kind);
         }
     }
@@ -7212,6 +7267,46 @@ test "agent search asks a chat website in regular and private windows" {
     try std.testing.expectEqualStrings("Search Google", w.palette_ui.?.primaryTitle());
     try std.testing.expectEqualStrings("https://www.google.com/search?q=red%20pandas", o.text(w.results.items[0].address));
 }
+test "agent server answers a request whose header name is not text" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const files = send(o.cls("NSFileManager"), "defaultManager", Id, .{});
+    const profile = send(send(files, "temporaryDirectory", Id, .{}), "URLByAppendingPathComponent:", Id, .{model.uuid()});
+    try std.testing.expect(send(files, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", bool, .{ profile, true, @as(Id, null), @as(Id, null) }));
+    defer _ = send(files, "removeItemAtURL:error:", bool, .{ profile, @as(Id, null) });
+    // Nothing below may reach a real Codex install and the developer's account.
+    const fake = str(std.mem.span(@import("tests.zig").origami_test_fixture()));
+    try std.testing.expectEqual(@as(c_int, 0), setenv("ORIGAMI_CODEX_PATH", send(fake, "UTF8String", [*:0]const u8, .{}), 1));
+    defer _ = unsetenv("ORIGAMI_CODEX_PATH");
+    agent.start(app.database.?, send(profile, "path", Id, .{}));
+    defer agent.stop();
+    const port = try std.fmt.parseInt(u16, o.text(try app.database.?.setting("agent.port")), 10);
+    // Any program on this Mac can send the server bytes that no browser would.
+    // The second request shows it still serves after the first.
+    const c = std.c;
+    for ([_][]const u8{ "\xff", "x-plain" }) |name| {
+        const socket = c.socket(c.AF.INET, c.SOCK.STREAM, c.IPPROTO.TCP);
+        defer _ = std.c.close(socket);
+        var address: c.sockaddr.in = .{ .port = std.mem.nativeToBig(u16, port), .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+        try std.testing.expectEqual(@as(c_int, 0), c.connect(socket, @ptrCast(&address), @sizeOf(c.sockaddr.in)));
+        var buffer: [128]u8 = undefined;
+        const request = try std.fmt.bufPrint(&buffer, "GET /api/unknown HTTP/1.1\r\nHost: 127.0.0.1:{d}\r\n{s}: a\r\nConnection: close\r\n\r\n", .{ port, name });
+        try std.testing.expectEqual(@as(isize, @intCast(request.len)), c.write(socket, request.ptr, request.len));
+        // The realm answers on the main thread, so the reply needs the run loop.
+        var reply: [64]u8 = undefined;
+        var received: isize = -1;
+        const deadline = model.now() + 8;
+        while (received <= 0 and model.now() < deadline) {
+            pump();
+            received = c.recv(socket, &reply, reply.len, c.MSG.DONTWAIT);
+        }
+        try std.testing.expect(received > 0);
+        try std.testing.expect(std.mem.startsWith(u8, reply[0..@intCast(received)], "HTTP/1.1 404 Not Found\r\n"));
+    }
+}
+
 test "agent search asks the chosen agent in a chat tab and streams its answer" {
     const pool = o.pool();
     defer o.release(pool);
@@ -7648,6 +7743,182 @@ test "vertical sidebar address opens the full URL and navigation buttons follow 
     defer closeWindow(child);
     try std.testing.expect(child.vertical_tabs and child.navigation_buttons and !child.address_bar);
     try std.testing.expect(origami_test_desktop_isolated());
+}
+
+/// Waits until the tab is on its way to `path`, then long enough for Origami
+/// to have heard of it: address changes reach it a turn of the run loop later.
+fn waitForDeparture(tab: *Tab, path: []const u8) !void {
+    const deadline = model.now() + 8;
+    while (!eqText(send(send(tab.web, "URL", Id, .{}), "path", Id, .{}), path) and model.now() < deadline) pump();
+    try std.testing.expectEqualStrings(path, o.text(send(send(tab.web, "URL", Id, .{}), "path", Id, .{})));
+    const settled = model.now() + 0.3;
+    while (model.now() < settled) pump();
+    try std.testing.expect(send(tab.web, "isLoading", bool, .{}));
+}
+/// The tab `w` gained since `known` was copied from its tabs.
+fn openedTab(w: *Window, known: []const *Tab) !*Tab {
+    const deadline = model.now() + 8;
+    while (w.tabs.items.len == known.len and model.now() < deadline) pump();
+    for (w.tabs.items) |tab| if (std.mem.indexOfScalar(*Tab, known, tab) == null) return tab;
+    return error.NoTabOpened;
+}
+
+test "a tab shows where it is going only when the user sent it there" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = origami_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer origami_test_private_server_stop(server);
+    // One address accepts connections and never answers, so a navigation to it
+    // stays on its way; the other refuses them, so a navigation to it fails.
+    const c = std.c;
+    var length: c.socklen_t = @sizeOf(c.sockaddr.in);
+    var ports: [2]u16 = undefined;
+    var sockets: [2]c_int = undefined;
+    for (&ports, &sockets) |*bound, *socket| {
+        socket.* = c.socket(c.AF.INET, c.SOCK.STREAM, c.IPPROTO.TCP);
+        var address: c.sockaddr.in = .{ .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+        try std.testing.expect(c.bind(socket.*, @ptrCast(&address), length) == 0 and c.getsockname(socket.*, @ptrCast(&address), &length) == 0);
+        bound.* = std.mem.bigToNative(u16, address.port);
+    }
+    try std.testing.expectEqual(@as(c_int, 0), c.listen(sockets[0], 16));
+    defer _ = std.c.close(sockets[0]);
+    _ = std.c.close(sockets[1]);
+    const silent = ports[0];
+    const refusing = ports[1];
+
+    var home_buffer: [96]u8 = undefined;
+    const home = try std.fmt.bufPrint(&home_buffer, "http://127.0.0.1:{d}/ui-check", .{port});
+    var site_buffer: [32]u8 = undefined;
+    const site = try std.fmt.bufPrint(&site_buffer, "127.0.0.1:{d}", .{port});
+    var silent_buffer: [32]u8 = undefined;
+    const silent_site = try std.fmt.bufPrint(&silent_buffer, "localhost:{d}", .{silent});
+    const w = try makeWindowWithInitial(null, a.url(home), true);
+    defer closeWindow(w);
+    try w.setVerticalTabs(true);
+    const toolbar = w.sidebar_toolbar.?;
+    const tab = w.selected().?;
+    try waitForPath(tab.web, "/ui-check");
+    try std.testing.expectEqualStrings(site, toolbar.label.text());
+    var script: [256]u8 = undefined;
+    var buffer: [96]u8 = undefined;
+
+    // A page that sends itself somewhere stays on screen until that place
+    // answers, so the tab keeps saying where the page on screen came from.
+    o.release(try testJavaScript(tab.web, try std.fmt.bufPrint(&script, "location.href='http://localhost:{d}/elsewhere'; 1", .{silent})));
+    try waitForDeparture(tab, "/elsewhere");
+    try std.testing.expectEqualStrings(home, o.text(tab.url));
+    try std.testing.expectEqualStrings(site, toolbar.label.text());
+
+    // Where the user sends the tab shows at once.
+    var chosen_buffer: [64]u8 = undefined;
+    const chosen = try std.fmt.bufPrint(&chosen_buffer, "http://localhost:{d}/chosen", .{silent});
+    try load(w, tab, a.url(chosen));
+    try waitForDeparture(tab, "/chosen");
+    try std.testing.expectEqualStrings(chosen, o.text(tab.url));
+    try std.testing.expectEqualStrings(silent_site, toolbar.label.text());
+    // The page cannot borrow that: its own navigation shows the page again,
+    // even when it overtakes the user's on the way to the very same address.
+    o.release(try testJavaScript(tab.web, try std.fmt.bufPrint(&script, "location.href='{s}'; 1", .{chosen})));
+    const overtaken = model.now() + 8;
+    while (tab.direction != null and model.now() < overtaken) pump();
+    try std.testing.expect(tab.direction == null);
+    try waitForDeparture(tab, "/chosen");
+    try std.testing.expectEqualStrings(home, o.text(tab.url));
+    try std.testing.expectEqualStrings(site, toolbar.label.text());
+
+    // Stopping a navigation the user started returns to the page that is still there.
+    try perform(w, .stop);
+    try load(w, tab, a.url(chosen));
+    try waitForDeparture(tab, "/chosen");
+    try std.testing.expectEqualStrings(silent_site, toolbar.label.text());
+    try perform(w, .stop);
+    const stopped = model.now() + 8;
+    while ((send(tab.web, "isLoading", bool, .{}) or tab.direction != null) and model.now() < stopped) pump();
+    try std.testing.expect(tab.direction == null);
+    try std.testing.expectEqualStrings(home, o.text(tab.url));
+    try std.testing.expectEqualStrings(site, toolbar.label.text());
+    // WebKit can also start a page's navigation in place of the user's without
+    // the tab ever pausing in between. Deliver such a start as WebKit does.
+    try load(w, tab, a.url(chosen));
+    try waitForDeparture(tab, "/chosen");
+    try std.testing.expect(tab.direction != null);
+    const other = o.new("NSObject");
+    defer o.release(other);
+    send(app.delegate, "webView:didStartProvisionalNavigation:", void, .{ tab.web, other });
+    try std.testing.expect(tab.direction == null);
+    try std.testing.expectEqualStrings(home, o.text(tab.url));
+    try std.testing.expectEqualStrings(site, toolbar.label.text());
+    try perform(w, .stop);
+
+    // An address that fails keeps showing while Origami's error page for it
+    // replaces the page, whoever asked for it.
+    const failing = try std.fmt.bufPrint(&buffer, "http://localhost:{d}/failing", .{refusing});
+    try load(w, tab, a.url(failing));
+    const failed = model.now() + 8;
+    while ((send(tab.web, "isLoading", bool, .{}) or !std.mem.eql(u8, a.absolute(send(tab.web, "_committedURL", Id, .{})), failing)) and model.now() < failed) {
+        try std.testing.expectEqualStrings(failing, o.text(tab.url));
+        pump();
+    }
+    try std.testing.expectEqualStrings(failing, a.absolute(send(tab.web, "_committedURL", Id, .{})));
+    try std.testing.expectEqualStrings(failing, o.text(tab.url));
+    try std.testing.expect(tab.direction == null);
+    try load(w, tab, a.url(home));
+    try waitForPath(tab.web, "/ui-check");
+    const unreachable_address = try std.fmt.bufPrint(&buffer, "http://localhost:{d}/unreachable", .{refusing});
+    o.release(try testJavaScript(tab.web, try std.fmt.bufPrint(&script, "location.href='{s}'; 1", .{unreachable_address})));
+    const replaced = model.now() + 8;
+    while ((send(tab.web, "isLoading", bool, .{}) or !std.mem.eql(u8, a.absolute(send(tab.web, "_committedURL", Id, .{})), unreachable_address)) and model.now() < replaced) pump();
+    try std.testing.expectEqualStrings(unreachable_address, o.text(tab.url));
+
+    // Back is the user's own navigation, and its record ends when the page arrives.
+    try load(w, tab, a.url(home));
+    try waitForPath(tab.web, "/ui-check");
+    try perform(w, .back);
+    try std.testing.expect(tab.direction != null);
+    const returned = model.now() + 8;
+    while ((send(tab.web, "isLoading", bool, .{}) or tab.direction != null) and model.now() < returned) pump();
+    try std.testing.expect(tab.direction == null);
+    try load(w, tab, a.url(home));
+    try waitForPath(tab.web, "/ui-check");
+
+    // History does not record where the tab is going before it gets there
+    // either: a visit the page adds meanwhile is a visit to the page.
+    try load(w, tab, a.url(chosen));
+    try waitForDeparture(tab, "/chosen");
+    const visit = tab.visit;
+    o.release(try testJavaScript(tab.web, "history.pushState(null, '', '/pushed'); 1"));
+    const recorded = model.now() + 8;
+    while (tab.visit == visit and model.now() < recorded) pump();
+    try std.testing.expect(tab.visit != null and tab.visit != visit);
+    var pushed: [96]u8 = undefined;
+    try std.testing.expectEqualStrings(try std.fmt.bufPrint(&pushed, "http://127.0.0.1:{d}/pushed", .{port}), o.text(try w.store.db.string("SELECT url FROM visits WHERE id=?", &.{.{ .integer = tab.visit.? }})));
+    try std.testing.expectEqualStrings(chosen, o.text(tab.url));
+    try perform(w, .stop);
+
+    // A page an opener can write into is no different: sent somewhere that
+    // never answers, it still says it is the empty page the opener made.
+    const preferences = send(send(tab.web, "configuration", Id, .{}), "preferences", Id, .{});
+    send(preferences, "setJavaScriptCanOpenWindowsAutomatically:", void, .{true});
+    var known: [4]*Tab = undefined;
+    @memcpy(known[0..w.tabs.items.len], w.tabs.items);
+    o.release(try testJavaScript(tab.web, "window.empty=window.open(''); empty.document.body.textContent='written by the opener'; 1"));
+    const empty = try openedTab(w, known[0..1]);
+    o.release(try testJavaScript(tab.web, try std.fmt.bufPrint(&script, "empty.location.href='http://localhost:{d}/from-empty'; 1", .{silent})));
+    try waitForDeparture(empty, "/from-empty");
+    try std.testing.expectEqualStrings("about:blank", o.text(empty.url));
+    // A tab opened straight onto an address has no page of its own to show, and
+    // stays hidden until it has one, so it can say where it is going.
+    @memcpy(known[0..w.tabs.items.len], w.tabs.items);
+    o.release(try testJavaScript(tab.web, try std.fmt.bufPrint(&script, "window.direct=window.open('http://localhost:{d}/opened'); direct.document.body.textContent='written by the opener'; 1", .{silent})));
+    const opened = try openedTab(w, known[0..2]);
+    try waitForDeparture(opened, "/opened");
+    try std.testing.expectEqualStrings(try std.fmt.bufPrint(&buffer, "http://localhost:{d}/opened", .{silent}), o.text(opened.url));
+    try std.testing.expectEqual(@as(f64, 0), send(opened.web, "alphaValue", f64, .{}));
+    try std.testing.expect(send(opened.web, "_committedURL", Id, .{}) == null);
 }
 
 test "vertical tabs header shows the bar menu and palette switches both orientations" {

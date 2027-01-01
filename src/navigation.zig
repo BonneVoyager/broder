@@ -44,6 +44,12 @@ extern "c" fn origami_policy(Id, isize) void;
 pub fn didStart(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
     passkeys.cancel(web);
     if (forWeb(web)) |found| {
+        // Any other navigation that starts is the page's own, even one that
+        // overtakes what the user asked for on its way to the same address.
+        if (found.tab.direction != null and navigation != found.tab.direction) {
+            found.tab.direct(null);
+            updateMetadata(found.window, found.tab) catch |e| report(e);
+        }
         found.tab.awaiting_response = true;
         // Only a page that has not been shown yet waits for its first paint.
         // Between pages of one tab, WebKit keeps the old page until the new one
@@ -134,7 +140,8 @@ pub fn responsePolicy(_: Id, _: o.Sel, web: Id, response: Id, handler: Id) callc
     origami_policy(handler, if (can_show and !attachment) 1 else 2);
 }
 fn commitVisit(w: *Window, tab: *Tab) !void {
-    const url = send(tab.web, "URL", Id, .{});
+    // The visit is to the page that arrived, not to one that may be loading next.
+    const url = send(tab.web, "_committedURL", Id, .{}) orelse send(tab.web, "URL", Id, .{});
     const title = send(tab.web, "title", Id, .{});
     // An agent chat commits under a provisional address, which stops working when Origami quits.
     const visit = if (agent.owns(url)) null else try model.recordVisit(w.store.db, url, o.text(title), model.now(), &.{}, tab.id, tab.navigation_source);
@@ -284,8 +291,21 @@ pub fn iconsChanged() void {
         for (w.tabs.items) |tab| advanceIcon(w, tab, null);
     }
 }
+/// The address a tab shows, saves and reports. A page can start a navigation
+/// that never arrives and stay on screen meanwhile, so a page's own navigation
+/// shows the page until the destination replaces it. Where the tab is going
+/// shows only for a navigation the user started through Origami, for a view
+/// that has no page yet and stays hidden until it has one, and for Origami's
+/// own error page for an address that failed.
+fn shownURL(tab: *Tab) Id {
+    const active = send(tab.web, "URL", Id, .{});
+    const committed = send(tab.web, "_committedURL", Id, .{});
+    if (tab.direction != null or committed == null) return active;
+    const failed = send(tab.web, "_unreachableURL", Id, .{});
+    return if (failed != null and send(failed, "isEqual:", bool, .{active})) active else committed;
+}
 pub fn updateMetadata(w: *Window, tab: *Tab) !void {
-    const url = send(tab.web, "URL", Id, .{});
+    const url = shownURL(tab);
     const title = send(tab.web, "title", Id, .{});
     if (url == null) return;
     const text = str(a.absolute(url));
@@ -335,6 +355,8 @@ pub fn webChanged(_: ?*anyopaque, web: Id, changes: c_uint) callconv(.c) void {
     // Resolve ownership at delivery time: a live WebView can move to a child
     // window, and a replaced/closed WebView must never update its old tab.
     const found = forWeb(web) orelse return;
+    // Nothing the user asked for is on its way once the tab has stopped loading.
+    if (found.tab.direction != null and !send(web, "isLoading", bool, .{})) found.tab.direct(null);
     // Audio alone changes only the speaker and the space it takes in this
     // tab. Leave the other tabs, extension toolbars and page layout alone.
     if (changes == 4) {

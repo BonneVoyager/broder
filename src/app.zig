@@ -242,6 +242,11 @@ pub const Tab = struct {
     last_url: Id = null,
     visit: ?i64 = null,
     navigation: Id = null,
+    /// The navigation the user started through Origami (an address, a bookmark,
+    /// Back or Forward), until another one starts or the tab stops loading.
+    /// Only this one shows where the tab is going before it gets there; see
+    /// `navigation.shownURL`.
+    direction: Id = null,
     navigation_source: ?i64 = null,
     awaiting_response: bool = false,
     navigation_pending: bool = false,
@@ -276,6 +281,13 @@ pub const Tab = struct {
         if (self.pending_app_link) |link| link.deinit();
         self.pending_app_link = null;
     }
+    /// `asked` is what WebKit returned for a navigation the user asked Origami
+    /// for, or null when none is on its way any more.
+    pub fn direct(self: *Tab, asked: Id) void {
+        _ = o.retain(asked);
+        o.release(self.direction);
+        self.direction = asked;
+    }
     fn deinit(self: *Tab) void {
         agent.left(o.text(self.url), "");
         self.clearBlockedPopup();
@@ -307,6 +319,7 @@ pub const Tab = struct {
         o.release(self.draft);
         o.release(self.last_url);
         o.release(self.navigation);
+        o.release(self.direction);
         alloc.destroy(self);
     }
     pub fn stopObserving(self: *Tab) void {
@@ -2276,10 +2289,10 @@ pub fn load(w: *Window, tab: *Tab, url: Id) !void {
     try w.store.db.execute("UPDATE tabs SET url=? WHERE id=?", &.{ value(tab.url), value(tab.id) });
     send(tab.web, "setPageZoom:", void, .{try model.zoom(w.store.db, url)});
     if (send(url, "isFileURL", bool, .{})) {
-        _ = send(tab.web, "loadFileURL:allowingReadAccessToURL:", Id, .{ url, send(url, "URLByDeletingLastPathComponent", Id, .{}) });
+        tab.direct(send(tab.web, "loadFileURL:allowingReadAccessToURL:", Id, .{ url, send(url, "URLByDeletingLastPathComponent", Id, .{}) }));
     } else {
         const request = send(o.cls("NSURLRequest"), "requestWithURL:", Id, .{url});
-        _ = send(tab.web, "loadRequest:", Id, .{request});
+        tab.direct(send(tab.web, "loadRequest:", Id, .{request}));
     }
     if (w.native_page != null and tab == w.selected()) {
         if (w.palette_embedded) w.dismissPalette();
@@ -2526,12 +2539,8 @@ pub fn perform(w: *Window, action: Action) !void {
             try w.sync();
         },
         .reopen_window => try restoreClosedWindow(w),
-        .back => {
-            _ = send(w.web(), "goBack", Id, .{});
-        },
-        .forward => {
-            _ = send(w.web(), "goForward", Id, .{});
-        },
+        .back => if (w.selected()) |tab| tab.direct(send(tab.web, "goBack", Id, .{})),
+        .forward => if (w.selected()) |tab| tab.direct(send(tab.web, "goForward", Id, .{})),
         .reload, .reload_origin => {
             if (w.selected()) |tab| {
                 if (pageForKind(tab.kind)) |page| internal_bridge.load(tab.web, page) else {
@@ -3506,11 +3515,10 @@ fn requestPermission(web: Id, origin: Id, kinds: []const policies.Kind, message:
         return;
     };
     const url = policies.originURL(origin);
-    const decision = policies.requestDecision(found.window.store.db, kinds, url) catch {
+    const decision = policies.queryDecision(found.window.store.db, kinds, url) catch {
         origami_permission(handler, 2);
         return;
     };
-    notifyInternal(.settings, found.window.store.db);
     if (decision != .ask) {
         origami_permission(handler, permissionValue(decision));
         return;
