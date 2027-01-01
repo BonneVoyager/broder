@@ -8,6 +8,7 @@ const internal_requests = @import("internal_requests.zig");
 const ui = @import("ui.zig");
 const web_inspector = @import("web_inspector.zig");
 const bookmarks_service = @import("bookmarks_service.zig");
+const tab_colors = @import("tab_colors.zig");
 const Id = o.Id;
 const send = o.send;
 const str = o.string;
@@ -30,6 +31,11 @@ const perform = app.perform;
 
 extern "c" fn origami_extensions_tab_menu(Id, Id) Id;
 extern "c" fn origami_extensions_capture_menu(Id, Id, Id) void;
+extern "c" fn origami_tab_color_row(Id, Id, Id) Id;
+/// Marks the row of swatches in a tab's menu.
+pub const tab_color_item = "OrigamiTabColor";
+/// Marks what extensions add to a tab's menu, which changes with the tab.
+const tab_extensions_item = "OrigamiTabExtensions";
 extern "c" fn objc_setAssociatedObject(Id, *const anyopaque, Id, usize) void;
 var proposed_menu_owner_key: u8 = 0;
 extern "c" fn origami_context_menu_done(Id, Id) void;
@@ -76,7 +82,7 @@ pub fn selectMenuWindow(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
     presentWindow(w.native);
 }
 
-pub fn menuNeedsUpdate(self: Id, selector: o.Sel, menu: Id) callconv(.c) void {
+pub fn menuNeedsUpdate(_: Id, _: o.Sel, menu: Id) callconv(.c) void {
     const title = send(menu, "title", Id, .{});
     if (eqText(title, "Tabs")) {
         while (send(menu, "numberOfItems", usize, .{}) > 2) send(menu, "removeItemAtIndex:", void, .{@as(usize, 2)});
@@ -104,31 +110,63 @@ pub fn menuNeedsUpdate(self: Id, selector: o.Sel, menu: Id) callconv(.c) void {
         }
         return;
     }
-    extensionTabMenu(self, selector, menu);
-}
-
-fn extensionTabMenu(_: Id, _: o.Sel, menu: Id) callconv(.c) void {
-    const toggle = send(menu, "itemWithTitle:", Id, .{str("Vertical Tabs")});
-    const w = tabBarMenuWindow(toggle) orelse return;
-    send(toggle, "setState:", void, .{@as(isize, if (w.vertical_tabs) 1 else 0)});
-    send(send(menu, "itemWithTitle:", Id, .{str("Trails")}), "setState:", void, .{@as(isize, if (w.trails) 1 else 0)});
-    updateSidebarMenu(menu, w);
-    const item = send(menu, "itemWithTitle:", Id, .{str("Extensions")});
-    send(item, "setSubmenu:", void, .{@as(Id, null)});
-    send(item, "setAction:", void, .{o.sel("tabBarExtensions:")});
-    for (w.tabs.items) |tab| {
-        const cell = tab.cell orelse continue;
-        if (send(ui.native.id(cell.button), "menu", Id, .{}) != menu) continue;
-        // A recording silences private tabs too, and any tab can stop it.
-        origami_extensions_capture_menu(app.extension_manager, tab.id, menu);
-        if (app.extension_manager == null or w.mode != .regular or !extensionVisible(tab)) return;
-        const extensions = origami_extensions_tab_menu(app.extension_manager, tab.id) orelse return;
-        defer o.release(extensions);
-        if (send(extensions, "numberOfItems", usize, .{}) == 0) return;
-        send(item, "setAction:", void, .{@as(?o.Sel, null)});
-        send(item, "setSubmenu:", void, .{extensions});
+    if (send(menu, "itemWithTitle:", Id, .{str("Vertical Tabs")})) |toggle| {
+        const w = tabBarMenuWindow(toggle) orelse return;
+        send(toggle, "setState:", void, .{@as(isize, if (w.vertical_tabs) 1 else 0)});
+        send(send(menu, "itemWithTitle:", Id, .{str("Trails")}), "setState:", void, .{@as(isize, if (w.trails) 1 else 0)});
+        updateSidebarMenu(menu, w);
         return;
     }
+    for (app.windows.items) |w| {
+        if (w.closed) continue;
+        for (w.tabs.items) |tab| {
+            const cell = tab.cell orelse continue;
+            if (send(ui.native.id(cell.button), "menu", Id, .{}) == menu) return updateTabMenu(menu, w, tab);
+        }
+    }
+}
+
+/// A tab's menu holds what concerns that tab alone. The bar has its own, for
+/// the layout of the tabs and the controls beside them.
+fn updateTabMenu(menu: Id, w: *Window, tab: *Tab) void {
+    // A recording silences private tabs too, and any tab can stop it.
+    origami_extensions_capture_menu(app.extension_manager, tab.id, menu);
+    var index = send(menu, "numberOfItems", usize, .{});
+    while (index > 0) {
+        index -= 1;
+        const item = send(menu, "itemAtIndex:", Id, .{index});
+        const identifier = send(item, "identifier", Id, .{});
+        if (eqText(identifier, tab_color_item)) send(send(item, "view", Id, .{}), "setChosen:", void, .{tab_colors.choice(tab.color)});
+        if (eqText(identifier, tab_extensions_item)) send(menu, "removeItemAtIndex:", void, .{index});
+    }
+    if (app.extension_manager == null or w.mode != .regular or !extensionVisible(tab)) return;
+    const extensions = origami_extensions_tab_menu(app.extension_manager, tab.id) orelse return;
+    defer o.release(extensions);
+    if (send(extensions, "numberOfItems", usize, .{}) == 0) return;
+    // Only what extensions offer for this tab. Their page opens from the bar.
+    const divider = send(o.cls("NSMenuItem"), "separatorItem", Id, .{});
+    send(divider, "setIdentifier:", void, .{str(tab_extensions_item)});
+    send(menu, "addItem:", void, .{divider});
+    const item = menuItem(menu, "Extensions", null, "", 0, 0);
+    send(item, "setIdentifier:", void, .{str(tab_extensions_item)});
+    send(item, "setSubmenu:", void, .{extensions});
+}
+
+/// The row of swatches that gives the tab a color, or takes it away.
+pub fn addTabColorRow(menu: Id, tab: Id) void {
+    var natives: [tab_colors.all.len]Id = undefined;
+    var titles: [tab_colors.all.len]Id = undefined;
+    for (tab_colors.all, &natives, &titles) |color, *native, *title| {
+        native.* = color.native();
+        title.* = str(color.title());
+    }
+    const arrays = o.cls("NSArray");
+    const row = origami_tab_color_row(tab, send(arrays, "arrayWithObjects:count:", Id, .{ &natives, natives.len }), send(arrays, "arrayWithObjects:count:", Id, .{ &titles, titles.len }));
+    defer o.release(row);
+    // The title is for assistive apps: the row draws its own.
+    const item = menuItem(menu, "Tab Color", null, "", 0, 0);
+    send(item, "setIdentifier:", void, .{str(tab_color_item)});
+    send(item, "setView:", void, .{row});
 }
 
 fn tabBarMenuWindow(item: Id) ?*Window {
@@ -174,8 +212,8 @@ fn sidebarOptions(w: *Window) [3]SidebarOption {
     };
 }
 
-// Each tab keeps its menu across orientation changes. Only vertical tabs
-// need this group, and recording actions may have been inserted above it.
+// The bar keeps its menu across orientation changes. Only vertical tabs
+// need this group.
 pub fn updateSidebarMenu(menu: Id, w: *Window) void {
     const options = sidebarOptions(w);
     const first = send(menu, "indexOfItemWithTitle:", isize, .{str(options[0].title)});

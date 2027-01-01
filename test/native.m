@@ -350,6 +350,7 @@ void origami_test_clipboard_install(bool enabled) {
 @property(nonatomic, strong) NSURLRequest *request;
 @property(nonatomic) NSEventModifierFlags modifierFlags;
 @property(nonatomic) WKNavigationType navigationType;
+@property(nonatomic) NSInteger buttonNumber;
 @property(nonatomic, strong) id targetFrame;
 @property(nonatomic, strong) id sourceFrame;
 @property(nonatomic) BOOL shouldPerformDownload;
@@ -492,17 +493,38 @@ void origami_test_extension_capture(void *pointer, void *tab, bool audio) {
 NSInteger origami_test_frame_policy(void *webValue, void *url, BOOL mainFrame) {
     return origami_test_navigation_policy(webValue, url, mainFrame, NO);
 }
-bool origami_test_link_policy(void *webValue, void *url, NSUInteger modifiers) {
+// WebKit numbers the buttons of a navigation action 1 (left), 2 (right) and 4 (middle).
+static bool linkPolicy(void *webValue, void *url, NSUInteger modifiers, NSInteger button) {
     WKWebView *web = (__bridge WKWebView *)webValue;
     OrigamiTestNavigationAction *action = [OrigamiTestNavigationAction new];
     action.request = [NSURLRequest requestWithURL:(__bridge NSURL *)url];
     action.modifierFlags = modifiers;
     action.navigationType = WKNavigationTypeLinkActivated;
+    action.buttonNumber = button;
     __block NSUInteger calls = 0;
     __block WKNavigationActionPolicy result = WKNavigationActionPolicyAllow;
     [web.navigationDelegate webView:web decidePolicyForNavigationAction:(id)action
         decisionHandler:^(WKNavigationActionPolicy policy) { result = policy; calls += 1; }];
     return calls == 1 && result == WKNavigationActionPolicyCancel;
+}
+bool origami_test_link_policy(void *webValue, void *url, NSUInteger modifiers) { return linkPolicy(webValue, url, modifiers, 1); }
+bool origami_test_middle_link_policy(void *webValue, void *url, NSUInteger modifiers) { return linkPolicy(webValue, url, modifiers, 4); }
+// A real middle click in the page, at a point local to the web view. Hidden
+// windows have no WindowServer dispatch, so the web view gets the pair itself.
+void origami_test_middle_click(void *webValue, double x, double y) {
+    WKWebView *web = (__bridge WKWebView *)webValue;
+    NSPoint point = [web convertPoint:NSMakePoint(x, y) toView:nil];
+    NSEvent *events[2];
+    for (int i = 0; i < 2; i++) {
+        // As for wheels, compensate for eventWithCGEvent:'s flipped screen conversion.
+        CGEventRef cg = CGEventCreateMouseEvent(NULL, i ? kCGEventOtherMouseUp : kCGEventOtherMouseDown,
+            CGPointMake(point.x, NSMaxY(NSScreen.screens.firstObject.frame) - point.y), kCGMouseButtonCenter);
+        CGEventSetIntegerValueField(cg, kCGMouseEventClickState, 1);
+        events[i] = [NSEvent eventWithCGEvent:cg];
+        CFRelease(cg);
+    }
+    [web otherMouseDown:events[0]];
+    [web otherMouseUp:events[1]];
 }
 
 // Coordinates are local to reference, never screen coordinates. Verify the real

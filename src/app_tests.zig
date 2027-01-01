@@ -8,6 +8,7 @@ const o = @import("objc.zig");
 const native_ui = @import("ui_native.zig");
 const ui = @import("ui.zig");
 const tab_cell = @import("tab_cell.zig");
+const tab_colors = @import("tab_colors.zig");
 const page_contents = @import("page_contents.zig");
 const tab_strip = @import("tab_strip.zig");
 const tab_trails = @import("tab_trails.zig");
@@ -633,6 +634,10 @@ test "vertical tab trails nest opened tabs, fold from hover and follow drops" {
     try runIsolated(testTabTrails);
 }
 
+test "a color picked from a tab's menu tints the tab and its trail" {
+    try runIsolated(testTabColors);
+}
+
 test "vertical tab trails align same-origin siblings sharing a favicon" {
     try runIsolated(testSiblingFavicons);
 }
@@ -1081,6 +1086,15 @@ const sidebar_rows = o.rect(0, 0, 300, 300);
 /// Compares the sidebar with its checked-in pictures in dark and light. A
 /// hidden test window forgets the pointer, so `hovered` is hovered again.
 fn sidebarGolden(w: *Window, name: []const u8, hovered: Id) !void {
+    try regionGolden(w, sidebar_rows, name, hovered);
+}
+
+/// The same for a horizontal tab strip, across the top of the window.
+fn stripGolden(w: *Window, name: []const u8) !void {
+    try regionGolden(w, o.rect(0, 0, native_ui.bounds(w.root).size.width, 40), name, null);
+}
+
+fn regionGolden(w: *Window, region: o.Rect, name: []const u8, hovered: Id) !void {
     const old_appearance = o.retain(send(app.application, "appearance", Id, .{}));
     const old_current = o.retain(send(o.cls("NSAppearance"), "currentAppearance", Id, .{}));
     defer {
@@ -1098,7 +1112,7 @@ fn sidebarGolden(w: *Window, name: []const u8, hovered: Id) !void {
         if (hovered != null) send(hovered, "mouseEntered:", void, .{@as(Id, null)});
         var filename: [256]u8 = undefined;
         const path = try std.fmt.bufPrint(&filename, "{s}-{s}.png\x00", .{ appearance_name, name });
-        try std.testing.expect(origami_test_tab_snapshot_rect(w.root, sidebar_rows, @ptrCast(path.ptr)));
+        try std.testing.expect(origami_test_tab_snapshot_rect(w.root, region, @ptrCast(path.ptr)));
     }
 }
 
@@ -1483,6 +1497,184 @@ fn expectFolds(w: *Window, folds: []const tab_cell.Fold) !void {
         try std.testing.expectEqual(fold == .none, send(ui.native.id(tab.cell.?.trail), "isHidden", bool, .{}));
     }
 }
+/// The row of swatches in a tab's menu, as the menu shows it when it opens.
+fn tabColorRow(tab: *Tab) Id {
+    const menu = send(ui.native.id(tab.cell.?.button), "menu", Id, .{});
+    menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), menu);
+    for (0..send(menu, "numberOfItems", usize, .{})) |i| {
+        const item = send(menu, "itemAtIndex:", Id, .{i});
+        if (eqText(send(item, "identifier", Id, .{}), menus.tab_color_item)) return send(item, "view", Id, .{});
+    }
+    return null;
+}
+fn tintCount(w: *Window) usize {
+    const views = send(w.strip_tabs, "subviews", Id, .{});
+    var count: usize = 0;
+    for (0..send(views, "count", usize, .{})) |i| count += @intFromBool(send(send(views, "objectAtIndex:", Id, .{i}), "isKindOfClass:", bool, .{o.cls("OrigamiTabTint")}));
+    return count;
+}
+/// The color each tab shows, its own or its trail's, on its glass too.
+fn expectShownColors(w: *Window, colors: []const ?tab_colors.Color) !void {
+    try std.testing.expectEqual(colors.len, w.tabs.items.len);
+    for (w.tabs.items, colors, 0..) |tab, color, i| {
+        try std.testing.expectEqual(color, w.tabColor(i));
+        const glass = tab.cell.?.glass;
+        if (glass != null) try std.testing.expectEqual(color != null, send(glass, "tintColor", Id, .{}) != null);
+    }
+}
+/// The tab at `index` has a tint behind its row and the rows through that of
+/// the tab at `last`, reaching `margin` above and below them.
+fn expectTint(w: *Window, index: usize, last: usize, margin: f64) !void {
+    const cell = w.tabs.items[index].cell.?;
+    try std.testing.expect(cell.tint != null);
+    const first = cell.root.frame();
+    const end = w.tabs.items[last].cell.?.root.frame();
+    const frame = send(cell.tint, "frame", o.Rect, .{});
+    try std.testing.expectApproxEqAbs(first.origin.x, frame.origin.x, 0.001);
+    try std.testing.expectApproxEqAbs(first.size.width, frame.size.width, 0.001);
+    try std.testing.expectApproxEqAbs(first.origin.y - margin, frame.origin.y, 0.001);
+    try std.testing.expectApproxEqAbs(end.origin.y + end.size.height + margin, frame.origin.y + frame.size.height, 0.001);
+    try std.testing.expectEqual(tab_strip.row_height / 2 + margin, send(send(cell.tint, "layer", Id, .{}), "cornerRadius", f64, .{}));
+    // A tint lies behind every tab and takes no clicks from them.
+    const views = send(w.strip_tabs, "subviews", Id, .{});
+    const place = send(views, "indexOfObjectIdenticalTo:", usize, .{cell.tint});
+    for (w.tabs.items) |tab| try std.testing.expect(place < send(views, "indexOfObjectIdenticalTo:", usize, .{ui.native.id(tab.cell.?.root)}));
+    try std.testing.expect(send(cell.tint, "hitTest:", Id, .{o.Point{ .x = frame.origin.x + 20, .y = frame.origin.y + 10 }}) == null);
+}
+fn testTabColors() !void {
+    const w = try makeWindowWithInitial(null, null, true);
+    defer closeWindow(w);
+    const root = o.retain(w.selected().?.id);
+    defer o.release(root);
+    const child = o.retain(try w.addLinkTab(root, null, false));
+    defer o.release(child);
+    const grandchild = o.retain(try w.addLinkTab(child, null, false));
+    defer o.release(grandchild);
+    const sibling = o.retain(try w.addLinkTab(root, null, false));
+    defer o.release(sibling);
+    const other = o.retain(try w.store.add(.web, null, false));
+    defer o.release(other);
+    try w.setTrails(true);
+    try w.sync();
+    w.dismissPalette();
+    try expectTrail(w, &.{ 0, 1, 2, 1, 0 });
+    for (w.tabs.items, [_][]const u8{ "Hacker News", "Show HN: A browser with trails", "Comments on the trails launch", "Ask HN: How do you manage tabs?", "Zig Language Reference" }) |tab, title| {
+        o.release(tab.title);
+        tab.title = o.retain(str(title));
+        w.updateTabMetadata(tab);
+    }
+    const margin = tab_cell.tint_margin;
+
+    // A tab has no color until its menu gives it one.
+    try expectShownColors(w, &.{ null, null, null, null, null });
+    try std.testing.expectEqual(@as(usize, 0), tintCount(w));
+    const row = tabColorRow(w.tabs.items[0]);
+    try std.testing.expect(row != null);
+    try std.testing.expectEqual(tab_colors.all.len + 1, send(send(row, "swatches", Id, .{}), "count", usize, .{}));
+    try std.testing.expectEqual(@as(isize, 0), send(row, "chosen", isize, .{}));
+    send(row, "pick:", void, .{tab_colors.choice(.purple)});
+    try std.testing.expectEqual(tab_colors.Color.purple, w.tabs.items[0].color.?);
+    try std.testing.expectEqualStrings("purple", o.text(try w.store.db.string("SELECT color FROM tabs WHERE id=?", &.{value(root)})));
+    // The tabs of its trail show the color without having one of their own.
+    try expectShownColors(w, &.{ .purple, .purple, .purple, .purple, null });
+    for (w.tabs.items, 0..) |tab, i| {
+        try std.testing.expectEqual(i == 0, tab.color != null);
+        try std.testing.expectEqual(if (i == 0) tab_colors.choice(.purple) else 0, send(tabColorRow(tab), "chosen", isize, .{}));
+    }
+    // One tint lies behind the whole trail.
+    try std.testing.expectEqual(@as(usize, 1), tintCount(w));
+    try expectTint(w, 0, 3, margin);
+
+    // A colored tab inside the trail tints its own trail, on top of that.
+    app.origami_tab_color_picked(child, tab_colors.choice(.orange));
+    app.origami_tab_color_picked(other, tab_colors.choice(.green));
+    try expectShownColors(w, &.{ .purple, .orange, .orange, .purple, .green });
+    try std.testing.expectEqual(@as(usize, 3), tintCount(w));
+    try expectTint(w, 0, 3, margin);
+    try expectTint(w, 1, 2, margin);
+    try expectTint(w, 4, 4, margin);
+    const views = send(w.strip_tabs, "subviews", Id, .{});
+    try std.testing.expect(send(views, "indexOfObjectIdenticalTo:", usize, .{w.tabs.items[0].cell.?.tint}) < send(views, "indexOfObjectIdenticalTo:", usize, .{w.tabs.items[1].cell.?.tint}));
+    try sidebarGolden(w, "trail-colors", null);
+
+    // A fold takes the rows it hides out of the tint, and the tints of the
+    // tabs it hides away.
+    try app.toggleTrail(w, 1);
+    try expectTrail(w, &.{ 0, 1, null, 1, 0 });
+    try expectTint(w, 0, 3, margin);
+    try expectTint(w, 1, 1, margin);
+    try app.toggleTrail(w, 0);
+    try expectTrail(w, &.{ 0, null, null, null, 0 });
+    try expectTint(w, 0, 0, margin);
+    try std.testing.expect(w.tabs.items[1].cell.?.tint == null);
+    try std.testing.expectEqual(@as(usize, 2), tintCount(w));
+    try app.toggleTrail(w, 0);
+    try app.toggleTrail(w, 1);
+    try expectTrail(w, &.{ 0, 1, 2, 1, 0 });
+    try expectTint(w, 0, 3, margin);
+    try expectTint(w, 1, 2, margin);
+
+    // No Color takes a tab's own color away; it shows its trail's again.
+    send(tabColorRow(w.tabs.items[1]), "pick:", void, .{tab_colors.choice(null)});
+    try std.testing.expect(w.tabs.items[1].color == null and w.tabs.items[1].cell.?.tint == null);
+    try std.testing.expectEqual(@as(i64, 1), try w.store.db.scalar("SELECT color IS NULL FROM tabs WHERE id=?", &.{value(child)}));
+    try expectShownColors(w, &.{ .purple, .purple, .purple, .purple, .green });
+    try std.testing.expectEqual(@as(usize, 2), tintCount(w));
+
+    // Without trails on screen only the tab that has the color shows it.
+    try w.setTrails(false);
+    try expectTrail(w, &.{ 0, 0, 0, 0, 0 });
+    try expectShownColors(w, &.{ .purple, null, null, null, .green });
+    try expectTint(w, 0, 0, margin);
+    try expectTint(w, 4, 4, margin);
+    try w.setVerticalTabs(false);
+    try expectShownColors(w, &.{ .purple, null, null, null, .green });
+    try expectTint(w, 0, 0, 0);
+    try expectTint(w, 4, 4, 0);
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 680, .height = 480 }});
+    try w.sync();
+    try expectTint(w, 4, 4, 0);
+    try stripGolden(w, "tab-colors");
+    send(w.native, "setContentSize:", void, .{o.Size{ .width = 1180, .height = 800 }});
+    try w.setTrails(true);
+    try expectShownColors(w, &.{ .purple, .purple, .purple, .purple, .green });
+    try expectTint(w, 0, 3, margin);
+
+    // The color goes with a tab to another window, and its tint with it.
+    try moveTab(w, 4);
+    const moved = app.windows.items[app.windows.items.len - 1];
+    try std.testing.expect(moved != w and eq(moved.tabs.items[0].id, other));
+    try std.testing.expectEqual(@as(usize, 1), tintCount(w));
+    try std.testing.expectEqual(@as(usize, 1), tintCount(moved));
+    try expectShownColors(moved, &.{.green});
+    try expectTint(moved, 0, 0, margin);
+    try moveTabTo(moved, 0, w, w.tabs.items.len, false, null);
+    try expectShownColors(w, &.{ .purple, .purple, .purple, .purple, .green });
+    try expectTint(w, 4, 4, margin);
+    // So does it with a tab that is closed and reopened.
+    try w.store.close(other);
+    try w.sync();
+    try expectShownColors(w, &.{ .purple, .purple, .purple, .purple });
+    try std.testing.expectEqual(@as(usize, 1), tintCount(w));
+    try perform(w, .reopen_tab);
+    w.dismissPalette();
+    try std.testing.expectEqual(@as(usize, 5), w.tabs.items.len);
+    try std.testing.expectEqual(@as(usize, 2), tintCount(w));
+    var green: usize = 0;
+    for (w.tabs.items) |tab| green += @intFromBool(tab.color == tab_colors.Color.green and tab.cell.?.tint != null);
+    try std.testing.expectEqual(@as(usize, 1), green);
+
+    // A color this build does not know, from a newer one, shows as none and is kept.
+    try w.store.db.execute("UPDATE tabs SET color='teal' WHERE id=?", &.{value(root)});
+    try w.sync();
+    const first = w.tabs.items[tabForDrag(root).?.index];
+    try std.testing.expect(first.color == null and first.cell.?.tint == null);
+    try std.testing.expectEqual(@as(isize, 0), send(tabColorRow(first), "chosen", isize, .{}));
+    try std.testing.expectEqualStrings("teal", o.text(try w.store.db.string("SELECT color FROM tabs WHERE id=?", &.{value(root)})));
+    // A swatch of a menu left open past its tab does nothing.
+    app.origami_tab_color_picked(str("no such tab"), tab_colors.choice(.red));
+    try std.testing.expectEqual(@as(usize, 1), tintCount(w));
+}
 fn testSiblingFavicons() !void {
     var port: c_int = 0;
     const server = origami_test_private_server_start(&port);
@@ -1550,7 +1742,7 @@ fn testTabTrails() !void {
     try std.testing.expect(!w.vertical_tabs and !w.trailsShown());
     for (w.tabs.items) |tab| try std.testing.expectEqual(@as(usize, 0), tab.cell.?.depth);
     // Trails live in the sidebar: the tab bar menu's Trails item turns them on and shows vertical tabs.
-    const menu = send(ui.native.id(w.selected().?.cell.?.button), "menu", Id, .{});
+    const menu = send(w.strip_doc, "menu", Id, .{});
     menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), menu);
     const trails_item = send(menu, "itemWithTitle:", Id, .{str("Trails")});
     try std.testing.expect(trails_item != null);
@@ -1848,6 +2040,17 @@ fn testTabInsertion() !void {
     try std.testing.expect(popup != null and w.tabs.items[8].web == popup);
     try std.testing.expect(w.tabs.items[6] == first and w.tabs.items[9] == next);
     try std.testing.expectEqualStrings(o.text(source.id), o.text(try w.store.db.string("SELECT source_tab_id FROM tabs WHERE id=?", &.{value(w.tabs.items[8].id)})));
+    // A middle click on a link is a Command-click; a plain click stays in its tab.
+    const foreground = w.selected();
+    try std.testing.expect(origami_test_middle_link_policy(source.web, a.url("about:blank#middle"), 0));
+    try std.testing.expectEqualStrings("about:blank#middle", o.text(w.tabs.items[9].url));
+    try std.testing.expect(w.selected() == foreground and w.tabs.items[10] == next);
+    try std.testing.expect(origami_test_middle_link_policy(source.web, a.url("about:blank#middle-foreground"), shift));
+    try std.testing.expectEqualStrings("about:blank#middle-foreground", o.text(w.tabs.items[10].url));
+    try std.testing.expect(w.selected() == w.tabs.items[10] and w.tabs.items[11] == next);
+    try std.testing.expect(!origami_test_link_policy(source.web, a.url("about:blank#plain"), 0));
+    try std.testing.expect(!origami_test_link_policy(source.web, a.url("about:blank#plain"), shift));
+    try std.testing.expect(w.tabs.items[11] == next);
 
     // Keystrokes belong to this window, not the global active-window fallback.
     const other = active().?;
@@ -1882,6 +2085,32 @@ fn testTabInsertion() !void {
 }
 
 extern "c" fn origami_test_link_policy(Id, Id, usize) bool;
+extern "c" fn origami_test_middle_link_policy(Id, Id, usize) bool;
+extern "c" fn origami_test_middle_click(Id, f64, f64) void;
+
+test "a real middle click on a page link opens it in a background tab" {
+    try runIsolated(testMiddleClickLink);
+}
+
+/// The policy tests above name the middle button as WebKit does. This one
+/// holds WebKit to that: a real click, from the page's own link.
+fn testMiddleClickLink() !void {
+    const w = try makeWindow(null, a.url("about:blank"));
+    w.dismissPalette();
+    const source = w.selected().?;
+    const web = source.web;
+    _ = send(web, "loadHTMLString:baseURL:", Id, .{ str("<title>Links</title><a href='about:blank#middle' style='position:fixed;inset:0'>link</a>"), a.url("https://links.origami.test/") });
+    try testWaitScript(web, "document.title === 'Links' && document.readyState === 'complete'");
+    origami_test_middle_click(web, 100, 100);
+    const deadline = model.now() + 8;
+    while (w.tabs.items.len < 2 and model.now() < deadline) pump();
+    try std.testing.expectEqual(@as(usize, 2), w.tabs.items.len);
+    try std.testing.expectEqualStrings("about:blank#middle", o.text(w.tabs.items[1].url));
+    try std.testing.expectEqualStrings(o.text(source.id), o.text(w.tabs.items[1].source));
+    // The page that was clicked keeps its document and the selection.
+    try std.testing.expect(w.selected() == source);
+    try testWaitScript(web, "document.title === 'Links' && location.href === 'https://links.origami.test/'");
+}
 extern "c" fn origami_test_playback_probe(Id) Id;
 extern "c" fn origami_test_playback_ticks(Id) usize;
 
@@ -2158,6 +2387,16 @@ fn pageSilenced(tab: *Tab) bool {
 }
 fn hidden(view: ui.View) bool {
     return send(ui.native.id(view), "isHidden", bool, .{});
+}
+/// What a tab's menu holds while nothing records it and no extension adds
+/// to it. A separator counts as an empty title.
+const tab_menu_titles = [_][]const u8{ "Close Tab", "Close Other Tabs", "", "Move to New Window", "Copy Address", "", "Tab Color" };
+fn expectMenuTitles(menu: Id, titles: []const []const u8) !void {
+    try std.testing.expectEqual(titles.len, send(menu, "numberOfItems", usize, .{}));
+    for (titles, 0..) |title, i| {
+        const item = send(menu, "itemAtIndex:", Id, .{i});
+        try std.testing.expectEqualStrings(title, if (send(item, "isSeparatorItem", bool, .{})) "" else o.text(send(item, "title", Id, .{})));
+    }
 }
 fn tabMenuTitle(tab: *Tab, index: usize) []const u8 {
     const menu = send(ui.native.id(tab.cell.?.button), "menu", Id, .{});
@@ -6645,7 +6884,7 @@ test "internal pages preserve session scope tab identity restore and website iso
         pump();
     }
     o.release(try testInternalRequest(restored.web(), "settings.get", "{}"));
-    try std.testing.expectEqual(@as(i64, 10), try app.database.?.scalar("PRAGMA user_version", &.{}));
+    try std.testing.expectEqual(sql.Database.version, try app.database.?.scalar("PRAGMA user_version", &.{}));
     _ = website;
     try std.testing.expect(origami_test_desktop_isolated());
 }
@@ -7411,7 +7650,7 @@ test "vertical sidebar address opens the full URL and navigation buttons follow 
     try std.testing.expect(origami_test_desktop_isolated());
 }
 
-test "vertical tabs header shares the selected tab menu and palette switches both orientations" {
+test "vertical tabs header shows the bar menu and palette switches both orientations" {
     const pool = o.pool();
     defer o.release(pool);
     try prepareTestApplication();
@@ -7431,10 +7670,12 @@ test "vertical tabs header shares the selected tab menu and palette switches bot
     try w.activateResult(0);
     try std.testing.expect(w.vertical_tabs);
     try std.testing.expectEqualStrings("1", o.text(try w.store.db.setting("tabs.vertical")));
-    const tab_menu = send(ui.native.id(w.selected().?.cell.?.button), "menu", Id, .{});
-    try std.testing.expectEqual(tab_menu, w.verticalHeaderMenu(.{ .x = 100, .y = 20 }));
+    // The header is part of the bar, not of the selected tab.
+    const bar_menu = send(w.strip_doc, "menu", Id, .{});
+    try std.testing.expect(bar_menu != null and bar_menu != send(ui.native.id(w.selected().?.cell.?.button), "menu", Id, .{}));
+    try std.testing.expectEqual(bar_menu, w.verticalHeaderMenu(.{ .x = 100, .y = 20 }));
     try std.testing.expect(w.verticalHeaderMenu(.{ .x = 300, .y = 20 }) == null);
-    try std.testing.expectEqual(tab_menu, w.verticalHeaderMenu(.{ .x = 100, .y = content_top + 15 }));
+    try std.testing.expectEqual(bar_menu, w.verticalHeaderMenu(.{ .x = 100, .y = content_top + 15 }));
     try std.testing.expect(w.verticalHeaderMenu(.{ .x = 100, .y = v(w.strip).frame().origin.y + 15 }) == null);
 
     const other = try makeWindow(null, null);
@@ -7442,8 +7683,10 @@ test "vertical tabs header shares the selected tab menu and palette switches bot
     defer o.release(target_id);
     try other.sync();
     const header_menu = other.verticalHeaderMenu(.{ .x = 100, .y = 20 });
+    try std.testing.expectEqual(send(other.strip_doc, "menu", Id, .{}), header_menu);
     // The second tab's position must not turn Reload Button into Address Bar.
     menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), header_menu);
+    try std.testing.expect(send(header_menu, "itemWithTitle:", Id, .{str("Close Tab")}) == null);
     const reload = send(header_menu, "itemWithTitle:", Id, .{str("Reload Button")});
     try std.testing.expect(reload != null and validateMenuItem(app.delegate, o.sel("validateMenuItem:"), reload));
     send(header_menu, "performActionForItemAtIndex:", void, .{send(header_menu, "indexOfItem:", isize, .{reload})});
@@ -7453,12 +7696,14 @@ test "vertical tabs header shares the selected tab menu and palette switches bot
     try std.testing.expect(send(ui.native.id(toolbar.reload), "isHidden", bool, .{}));
     try std.testing.expectEqualStrings("0", o.text(try other.store.db.setting("tabs.reloadButton")));
 
-    const close = o.retain(send(header_menu, "itemWithTitle:", Id, .{str("Close Tab")}));
+    // A tab's menu keeps to its tab wherever the tab moves and whichever is selected.
+    const close = o.retain(send(send(ui.native.id(other.selected().?.cell.?.button), "menu", Id, .{}), "itemWithTitle:", Id, .{str("Close Tab")}));
     defer o.release(close);
+    try std.testing.expect(close != null);
     _ = try other.store.add(.web, null, true);
     try other.store.dropTab(target_id, 0, 0, null);
     try other.sync();
-    try std.testing.expect(header_menu != other.verticalHeaderMenu(.{ .x = 100, .y = 20 }));
+    try std.testing.expectEqual(header_menu, other.verticalHeaderMenu(.{ .x = 100, .y = 20 }));
     menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), header_menu);
     send(header_menu, "performActionForItemAtIndex:", void, .{send(header_menu, "indexOfItem:", isize, .{reload})});
     try std.testing.expect(other.address_bar and other.navigation_buttons and other.reload_button);
@@ -7592,25 +7837,24 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
     const cell = ui.native.id(tab.cell.?.root);
     const original_content = v(w.content).frame();
     const original_toolbar = v(w.extension_toolbar).frame();
-    const menu = send(ui.native.id(tab.cell.?.button), "menu", Id, .{});
+    // A tab's menu holds what concerns that tab, anywhere in its cell.
+    const tab_menu = send(ui.native.id(tab.cell.?.button), "menu", Id, .{});
+    menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), tab_menu);
+    try expectMenuTitles(tab_menu, &tab_menu_titles);
+    try std.testing.expectEqual(tab_menu, send(cell, "menu", Id, .{}));
+    // The bar's menu, around the tabs, holds their layout.
+    const menu = send(w.strip_doc, "menu", Id, .{});
+    try std.testing.expect(menu != tab_menu);
+    for ([_]Id{ w.strip, w.strip_tabs, w.strip_scroll }) |view| try std.testing.expectEqual(menu, send(view, "menu", Id, .{}));
     menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), menu);
+    try expectMenuTitles(menu, &.{ "Extensions", "", "Vertical Tabs", "Trails" });
     const toggle = send(menu, "itemWithTitle:", Id, .{str("Vertical Tabs")});
-    const extensions_item = send(menu, "itemWithTitle:", Id, .{str("Extensions")});
-    try std.testing.expect(toggle != null and extensions_item != null);
-    for ([_][]const u8{ "Move to New Window", "Extensions", "Vertical Tabs" }) |title| {
-        const index = send(menu, "indexOfItemWithTitle:", isize, .{str(title)});
-        try std.testing.expect(index > 0);
-        try std.testing.expect(send(send(menu, "itemAtIndex:", Id, .{index - 1}), "isSeparatorItem", bool, .{}));
-    }
-    try std.testing.expect(send(menu, "itemWithTitle:", Id, .{str("Address Bar")}) == null);
-    try std.testing.expectEqual(@as(isize, 0), send(toggle, "state", isize, .{}));
     const trails_item = send(menu, "itemWithTitle:", Id, .{str("Trails")});
-    try std.testing.expectEqual(send(menu, "indexOfItem:", isize, .{toggle}) + 1, send(menu, "indexOfItem:", isize, .{trails_item}));
+    try std.testing.expectEqual(@as(isize, 0), send(toggle, "state", isize, .{}));
     try std.testing.expectEqual(@as(isize, 0), send(trails_item, "state", isize, .{}));
-    const background_menu = send(w.strip_doc, "menu", Id, .{});
-    try std.testing.expectEqual(@as(usize, 4), send(background_menu, "numberOfItems", usize, .{}));
 
     const other = try makeWindow(null, null);
+    const other_menu = send(other.strip_doc, "menu", Id, .{});
     const initial_private = try makeWindowMode(null, null, true, .private, null);
     // A menu acts on its owning window even when a different window is active.
     send(menu, "performActionForItemAtIndex:", void, .{send(menu, "indexOfItem:", isize, .{toggle})});
@@ -7622,10 +7866,14 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
     try std.testing.expect(w.selected() == tab and tab.web == web);
     try std.testing.expectEqual(cell, ui.native.id(tab.cell.?.root));
     try std.testing.expectEqual(@as(f64, tab_strip.sidebar_width), v(w.strip).frame().size.width);
-    // Both the tab and the empty strip expose the sidebar controls. A menu
-    // updates the profile that owns it, even with a private window in front.
+    // The bar of every window exposes the sidebar controls, and a tab none
+    // of them. A menu updates the profile that owns it, even with a private
+    // window in front.
+    menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), tab_menu);
+    try expectMenuTitles(tab_menu, &tab_menu_titles);
     menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), menu);
-    menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), background_menu);
+    menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), other_menu);
+    try expectMenuTitles(menu, &.{ "Extensions", "", "Vertical Tabs", "Trails", "", "Back and Forward", "Address Bar", "Reload Button" });
     const buttons = send(menu, "indexOfItemWithTitle:", isize, .{str("Back and Forward")});
     try std.testing.expect(buttons > 0);
     try std.testing.expect(send(send(menu, "itemAtIndex:", Id, .{buttons - 1}), "isSeparatorItem", bool, .{}));
@@ -7633,8 +7881,8 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
     const toolbar = w.sidebar_toolbar.?;
     for ([_][]const u8{ "Back and Forward", "Address Bar", "Reload Button" }) |title| {
         const item = send(menu, "itemWithTitle:", Id, .{str(title)});
-        const background_item = send(background_menu, "itemWithTitle:", Id, .{str(title)});
-        try std.testing.expect(item != null and background_item != null);
+        const other_item = send(other_menu, "itemWithTitle:", Id, .{str(title)});
+        try std.testing.expect(item != null and other_item != null);
         try std.testing.expectEqual(@as(isize, 1), send(item, "state", isize, .{}));
         send(menu, "performActionForItemAtIndex:", void, .{send(menu, "indexOfItem:", isize, .{item})});
         try std.testing.expectEqual(@as(isize, 0), send(item, "state", isize, .{}));
@@ -7652,9 +7900,9 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
             try std.testing.expect(w.reload_button);
             try std.testing.expect(!validateMenuItem(app.delegate, o.sel("validateMenuItem:"), reload_item));
         }
-        menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), background_menu);
-        try std.testing.expectEqual(@as(isize, 0), send(background_item, "state", isize, .{}));
-        send(background_menu, "performActionForItemAtIndex:", void, .{send(background_menu, "indexOfItem:", isize, .{background_item})});
+        menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), other_menu);
+        try std.testing.expectEqual(@as(isize, 0), send(other_item, "state", isize, .{}));
+        send(other_menu, "performActionForItemAtIndex:", void, .{send(other_menu, "indexOfItem:", isize, .{other_item})});
         try std.testing.expect(w.address_bar and w.navigation_buttons and w.reload_button);
         menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), menu);
         try std.testing.expect(validateMenuItem(app.delegate, o.sel("validateMenuItem:"), reload_item));
@@ -7686,9 +7934,9 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
     try std.testing.expect(toolbar_frame.origin.x + toolbar_frame.size.width <= v(w.strip).frame().origin.x + v(w.strip).frame().size.width);
     try std.testing.expectEqual(@as(f64, 0), toolbar_frame.origin.y);
     try std.testing.expectEqual(native_ui.bounds(w.content), v(web).frame());
-    menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), background_menu);
-    const background_toggle = send(background_menu, "itemWithTitle:", Id, .{str("Vertical Tabs")});
-    try std.testing.expectEqual(@as(isize, 1), send(background_toggle, "state", isize, .{}));
+    menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), other_menu);
+    const other_toggle = send(other_menu, "itemWithTitle:", Id, .{str("Vertical Tabs")});
+    try std.testing.expectEqual(@as(isize, 1), send(other_toggle, "state", isize, .{}));
     const later = try makeWindow(null, null);
     try std.testing.expect(later.vertical_tabs);
 
@@ -7777,10 +8025,10 @@ test "vertical tabs menu toggles layout scrolling drag axis and isolated prefere
     try std.testing.expectEqualStrings("1", o.text(try app.database.?.setting("tabs.vertical")));
     const private_child = try private.childWindow(null, true);
     try std.testing.expect(!private_child.vertical_tabs);
-    toggleVerticalTabs(app.delegate, o.sel("toggleVerticalTabs:"), background_toggle);
+    toggleVerticalTabs(app.delegate, o.sel("toggleVerticalTabs:"), other_toggle);
     try std.testing.expect(!w.vertical_tabs and !other.vertical_tabs and !later.vertical_tabs);
-    menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), background_menu);
-    try std.testing.expectEqual(@as(usize, 4), send(background_menu, "numberOfItems", usize, .{}));
+    menuNeedsUpdate(app.delegate, o.sel("menuNeedsUpdate:"), other_menu);
+    try std.testing.expectEqual(@as(usize, 4), send(other_menu, "numberOfItems", usize, .{}));
     try std.testing.expectEqual(original_content, v(w.content).frame());
     try std.testing.expectEqual(original_toolbar, v(w.extension_toolbar).frame());
     try std.testing.expectEqual(@as(f64, 0), send(w.strip_doc, "visibleRect", o.Rect, .{}).origin.y);

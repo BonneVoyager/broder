@@ -21,9 +21,10 @@ below them or press **⌘L** to edit the full URL or search. Click **Reload** at
 the right end of the bar to refresh the page. While the page loads, the same
 button shows **×**. Click it to stop loading.
 
-Right-click a tab or the sidebar header to show or hide the navigation buttons,
-the address bar, or Reload. You can also use **Settings → Tabs → Sidebar controls**.
-When you show the address bar again, Origami restores your Reload preference.
+Right-click the sidebar header or the empty space around the tabs to show or
+hide the navigation buttons, the address bar, or Reload. You can also use
+**Settings → Tabs → Sidebar controls**. When you show the address bar again,
+Origami restores your Reload preference.
 
 Drag the sidebar edge to set its width between 140 and 600 points.
 Double-click to restore the default of 242 points. Origami saves the width
@@ -33,6 +34,22 @@ for all windows. To return to the tab strip, choose **Switch to Horizontal Tabs*
 below the last tab. The window leaves the rest of that column out, so whatever
 is behind it shows there and takes the clicks. The cut follows the tabs as they
 open and close, and goes away in full screen or when the tabs reach the bottom.
+
+### Tab menu and colors
+
+Right-click a tab for what concerns that tab: **Close Tab**, **Close Other
+Tabs**, **Move to New Window**, **Copy Address** and **Tab Color**. Extensions
+that offer actions for the tab add an **Extensions** submenu below them.
+Right-click the empty space around the tabs, or the sidebar header, for the
+bar itself: **Extensions**, **Vertical Tabs**, **Trails** and, with vertical
+tabs, the sidebar controls.
+
+Click a swatch under **Tab Color** to give the tab a color, or the crossed-out
+circle to take it away. In vertical tabs with trails, one tint lies behind the
+tab and every tab nested under it. A nested tab with its own color tints the
+tabs under it instead. In the horizontal strip, or with trails off, only the
+tab that has the color shows it. A tab keeps its color across restarts, in
+another window, and when it is closed and reopened.
 
 ### Opening and restoring tabs
 
@@ -48,6 +65,9 @@ Ambiguous input such as `immiseration.`, `3.14`, or an email address uses the
 default search. Domains, IP addresses, `localhost`, and explicit URLs open directly. Prefix
 input with `? ` to force a search (for example, `? example.com`), or use
 `http://` / `https://` to explicitly navigate to an unusual hostname.
+
+Middle-click or `⌘`-click a link to open it in a new tab behind the current
+one. Hold `⇧` as well to switch to the new tab, or `⌥` to open a new window.
 
 HTTP and JavaScript redirects follow local OAuth callbacks across hosts and
 ports. Top-level links and redirects to app URL schemes open the registered
@@ -329,6 +349,7 @@ and uses WebKit's default persistent website data store. Set
 `ORIGAMI_PROFILE_DIRECTORY` to change the profile directory.
 [Database migrations](../src/database.zig) preserve existing history IDs and
 data. Version 10 stores tab relationships and whether each trail is folded.
+Version 11 stores tab colors.
 
 Origami filters history with a Zig Unicode matcher in SQLite. It stores no
 separate full-text index or normalized copy of the history. Tabs reuse a

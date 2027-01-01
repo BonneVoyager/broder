@@ -447,7 +447,10 @@ pub fn decidePolicy(_: Id, _: o.Sel, web: Id, action: Id, handler: Id) callconv(
     }
     const flags = send(action, "modifierFlags", usize, .{});
     const type_ = send(action, "navigationType", isize, .{});
-    if (type_ == 0 and flags & command != 0) {
+    // A middle click on a link opens it as a Command-click does. WebKit numbers
+    // the buttons of a navigation action 1 (left), 2 (right) and 4 (middle).
+    const middle = send(action, "buttonNumber", isize, .{}) == 4;
+    if (type_ == 0 and (flags & command != 0 or middle)) {
         if (flags & option != 0) {
             _ = found.window.childWindowFrom(url, true, found.tab.visit) catch |e| {
                 report(e);

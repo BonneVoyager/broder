@@ -6,6 +6,7 @@ const ui = @import("ui.zig");
 const palette = @import("palette.zig");
 const palette_chrome = @import("palette_chrome.zig");
 const tab_cell = @import("tab_cell.zig");
+const tab_colors = @import("tab_colors.zig");
 const page_contents = @import("page_contents.zig");
 const tab_strip = @import("tab_strip.zig");
 const sidebar_ui = @import("sidebar_toolbar.zig");
@@ -250,6 +251,8 @@ pub const Tab = struct {
     source: Id = null,
     /// The trail of tabs opened from this one is folded.
     collapsed: bool = false,
+    /// The color the user gave the tab. Its trail shows it too.
+    color: ?tab_colors.Color = null,
     favicon: Id = null,
     icon_candidates: Id = null,
     icon_candidate: usize = 0,
@@ -629,6 +632,7 @@ pub const Window = struct {
                 tab.source = if (rows.isNull(4)) null else o.retain(str(rows.text(4)));
             }
             tab.collapsed = rows.integer(5) != 0;
+            tab.color = if (rows.isNull(6)) null else tab_colors.Color.parse(rows.text(6));
         }
         for (self.tabs.items) |tab| {
             var found = false;
@@ -690,6 +694,15 @@ pub const Window = struct {
         var end = index + 1;
         while (end < self.tabs.items.len and self.trail_tree.node(end).depth > depth) end += 1;
         return end - index - 1;
+    }
+    /// The color a tab shows: its own, or else that of the nearest colored
+    /// tab whose trail it is in.
+    pub fn tabColor(self: *Window, index: usize) ?tab_colors.Color {
+        var at = index;
+        while (true) {
+            if (self.tabs.items[at].color) |color| return color;
+            at = self.trail_tree.node(at).parent orelse return null;
+        }
     }
     fn visibleRowCount(self: *Window) usize {
         var count: usize = 0;
@@ -867,7 +880,10 @@ pub const Window = struct {
                     if (!send(item, "isSeparatorItem", bool, .{})) send(item, "setRepresentedObject:", void, .{tab.id});
                 }
                 menus.separator(menu);
-                self.addTabBarMenuItems(menu);
+                menus.addTabColorRow(menu, tab.id);
+                // The whole cell shows the tab's menu, its close and fold
+                // controls too. The gaps between cells show the bar's.
+                send(ui.native.id(tab.cell.?.root), "setMenu:", void, .{menu});
                 send(ui.native.id(tab.cell.?.button), "setMenu:", void, .{menu});
                 if (tab.cell.?.contents.capture_button) |capture| send(ui.native.id(capture), "setMenu:", void, .{menu});
                 o.release(menu);
@@ -913,10 +929,9 @@ pub const Window = struct {
             origami_tab_drag_bind(ui.native.id(cell.button), self.strip_doc, tab.id, preview_content, tab.title);
             if (self.mode == .private) {
                 cell.setStyle(.classic);
-                if (cell.glass != null) {
-                    send(cell.glass, "setTintColor:", void, .{privateColor(0.10)});
-                } else native_ui.background(ui.native.id(cell.root), if (tab == current) self.contentBackground(current) else privateColor(0.18), 6);
+                if (cell.glass == null) native_ui.background(ui.native.id(cell.root), if (tab == current) self.contentBackground(current) else privateColor(0.18), 6);
             }
+            cell.setCapsuleColor(self.tabColor(index), if (self.mode == .private) privateColor(0.10) else null);
         }
     }
     pub fn updateWindowTitle(self: *Window) void {
@@ -949,6 +964,7 @@ pub const Window = struct {
         if (!std.meta.eql(v(self.strip_doc).frame(), frame)) native_ui.frame(self.strip_doc, frame);
         if (!std.meta.eql(v(self.strip_tabs).frame(), frame)) native_ui.frame(self.strip_tabs, frame);
         for (self.tabs.items) |tab| if (tab.cell) |*cell| cell.layout(geometry, animate);
+        self.layoutTints(geometry, animate);
         if (self.new_tab_button) |button| {
             if (self.new_tab_vertical != self.vertical_tabs) {
                 self.new_tab_vertical = self.vertical_tabs;
@@ -975,6 +991,40 @@ pub const Window = struct {
             native_ui.frame(self.new_tab_hover, native_ui.bounds(ui.native.id(button)));
         }
         self.cutSidebar(animate);
+    }
+    /// A colored tab has one tint behind it and the rows of its trail. With
+    /// no trails on screen it lies behind that tab alone.
+    fn layoutTints(self: *Window, geometry: tab_strip.Layout, animate: bool) void {
+        const tabs = self.tabs.items;
+        for (tabs, 0..) |tab, i| {
+            const cell = if (tab.cell) |*value_| value_ else continue;
+            const own = (if (tab.color != null) cell.place(geometry) else null) orelse {
+                cell.layoutTint(null, .{}, 0, null, false, false);
+                continue;
+            };
+            var left = own.origin.x;
+            var top = own.origin.y;
+            var right = left + own.size.width;
+            var bottom = top + own.size.height;
+            for (tabs[i + 1 ..][0..self.trailLength(i)]) |inner| {
+                const row = (inner.cell orelse continue).place(geometry) orelse continue;
+                left = @min(left, row.origin.x);
+                top = @min(top, row.origin.y);
+                right = @max(right, row.origin.x + row.size.width);
+                bottom = @max(bottom, row.origin.y + row.size.height);
+            }
+            // A colored tab inside a colored trail lies on that trail's tint.
+            var under: Id = null;
+            var above = self.trail_tree.node(i).parent;
+            while (above) |p| : (above = self.trail_tree.node(p).parent) {
+                const outer = tabs[p].cell orelse continue;
+                if (outer.tint == null) continue;
+                under = outer.tint;
+                break;
+            }
+            const margin: f64 = if (geometry.vertical) tab_cell.tint_margin else 0;
+            cell.layoutTint(tab.color, o.rect(left, top - margin, right - left, bottom - top + margin * 2), tab_strip.row_height / 2 + margin, under, animate, self.rendered_tab_count != 0);
+        }
     }
     /// The sidebar ends below its last row and the window leaves the rest of
     /// that column out, so whatever is behind the window shows.
@@ -1041,6 +1091,8 @@ pub const Window = struct {
         const tab = self.selected() orelse return;
         if (tab.cell) |cell| _ = send(self.strip_doc, "scrollRectToVisible:", bool, .{cell.root.frame()});
     }
+    /// What a right-click on the bar shows, away from any tab: the header of
+    /// the sidebar and the space around the tabs.
     fn addTabBarMenuItems(self: *Window, menu: Id) void {
         const extensions_item = menus.menuItem(menu, "Extensions", "tabBarExtensions:", "", 0, 0);
         send(extensions_item, "setIdentifier:", void, .{str("OrigamiExtensionMenu")});
@@ -1088,8 +1140,7 @@ pub const Window = struct {
     }
     pub fn verticalHeaderMenu(self: *Window, point: o.Point) Id {
         if (self.popup or !self.vertical_tabs or self.overlay != null or self.file_panel != null or !tab_drag.contains(point, o.rect(0, 0, content_inset + self.sidebarWidth(), v(self.strip).frame().origin.y))) return null;
-        const tab = self.selected() orelse return null;
-        return if (tab.cell) |cell| send(ui.native.id(cell.button), "menu", Id, .{}) else null;
+        return send(self.strip_doc, "menu", Id, .{});
     }
     pub fn setVerticalTabs(self: *Window, vertical: bool) !void {
         try self.store.db.setSetting("tabs.vertical", if (vertical) "1" else "0");
@@ -3112,6 +3163,13 @@ fn tabHoverChanged(context: ?*anyopaque, host: Id, hovering: bool) callconv(.c) 
         w.updateTrailControls();
         return;
     }
+}
+/// The user picked a swatch of a tab's menu: no color, or a color's place.
+pub export fn origami_tab_color_picked(id: Id, choice: isize) void {
+    const target = tabForDrag(id) orelse return;
+    const w = target.window;
+    w.store.setColor(w.tabs.items[target.index].id, if (tab_colors.chosen(choice)) |color| @tagName(color) else null) catch |e| return report(e);
+    w.sync() catch |e| report(e);
 }
 pub fn closeItem(_: Id, _: o.Sel, sender: Id) callconv(.c) void {
     const target = tabForDrag(send(sender, "representedObject", Id, .{})) orelse return;
