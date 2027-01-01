@@ -418,6 +418,8 @@ pub const Window = struct {
     mode: Mode = .regular,
     popup: bool = false,
     popup_header: ?page_contents.Contents = null,
+    /// "Not Secure" or "Not loaded", before the popup's address.
+    popup_mark: ?sidebar_ui.PopupMark = null,
     session: ?*browser_session.Session = null,
     private_badge: Id = null,
     extension_toolbar: Id = null,
@@ -947,6 +949,7 @@ pub const Window = struct {
             send(ui.native.id(contents.root), "setAccessibilityRole:", void, .{str(if (tab.blocked_popup != null) "AXGroup" else "AXStaticText")});
             const address = o.text(tab.url);
             contents.update(if (address.len > 0) address else "about:blank", tab.favicon, tab.kind.symbol());
+            if (self.popup_mark) |*marked| if (marked.update(tab)) self.layout();
             return;
         }
         if (tab.cell) |*cell| {
@@ -1293,7 +1296,8 @@ pub const Window = struct {
             if (vertical) strip_top = toolbar.layout(self, tabs_width, strip_top) else if (!self.popup) strip_left = toolbar.layoutStrip(self, strip_right);
         }
         if (self.popup_header) |*header| {
-            const frame = o.rect(82, 5, @max(0, strip_right - 82), 30);
+            const left = if (self.popup_mark) |marked| marked.layout(82, strip_right) else 82;
+            const frame = o.rect(left, 5, @max(0, strip_right - left), 30);
             header.root.setFrame(frame);
             header.layout(frame.size.width);
         }
@@ -1456,6 +1460,7 @@ pub const Window = struct {
             self.popup_header = page_contents.Contents.init(v(header), "globe");
             self.popup_header.?.configurePopupAction(&self.ui_scope, v(header), self, openBlockedPopupClicked);
             self.popup_header.?.configureCaptureAction(&self.ui_scope, v(header), self, captureMarkClicked);
+            self.popup_mark = sidebar_ui.PopupMark.init(self.root);
         }
         if (!self.popup) {
             var frame = send(self.native, "frame", o.Rect, .{});
@@ -3821,6 +3826,8 @@ pub fn closeWindow(w: *Window) void {
     w.drag_trail = null;
     if (w.popup_header) |*header| header.root.remove();
     w.popup_header = null;
+    if (w.popup_mark) |marked| marked.root.remove();
+    w.popup_mark = null;
     if (!terminating) {
         const saved = w.store.snapshotWindow() catch |e| blk: {
             report(e);

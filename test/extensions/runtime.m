@@ -302,16 +302,33 @@ static void TestNewPermissions(NSURL *profile, NSURL *fixture) { @autoreleasepoo
     __block NSError *refused=nil; __block id answer=nil; __block BOOL answered=NO;
     [manager answerCompat:query entry:entry reply:^(id result,NSError *error){ answer=result; refused=error; answered=YES; }];
     Check(Until(5,^BOOL{return answered;}) && [refused.localizedDescription containsString:@"not granted"],@"Origami does not answer an API whose permission waits");
+    // The question is on the Extensions page. The toolbar says that there is one.
+    NSWindow *window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,600,400) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:YES];
+    BREToolbar *toolbar=CFBridgingRelease(origami_extensions_toolbar(handle,(__bridge void *)window));
+    [window.contentView addSubview:toolbar]; toolbar.frame=NSMakeRect(0,0,200,40); [toolbar refresh];
+    Check(!toolbar.more.hidden && toolbar.attention && !toolbar.attention.hidden && NSMaxX(toolbar.attention.frame)<=NSMaxX(toolbar.more.frame) && NSMinX(toolbar.attention.frame)>=NSMidX(toolbar.more.frame) && [toolbar.more.toolTip isEqual:@"Extensions: new permissions to review"] && toolbar.more.accessibilityHelp.length,@"the Extensions menu button is marked while permissions wait for an answer");
+    Check(Request(manager,@"extensions.declinePermissions",@{@"id":@"iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii"})[@"error"]!=NSNull.null && Request(manager,@"extensions.declinePermissions",@{@"id":identifier,@"permissions":@[@"cookies"]})[@"error"]!=NSNull.null,@"keeping off needs an installed extension and takes no list from the page");
+    NSDictionary *declined=Request(manager,@"extensions.declinePermissions",@{@"id":identifier});
+    item=[declined[@"result"] isKindOfClass:NSDictionary.class] ? [declined[@"result"][@"items"] firstObject] : nil;
+    Check(declined[@"error"]==NSNull.null && item && ![item[@"newPermissions"] count] && [item[@"declinedPermissions"] isEqual:@[@"cookies",@"idle"]] && !item[@"declined"] && ![entry.context hasPermission:WKWebExtensionPermissionCookies],@"keeping the permissions off answers the question and gives the extension nothing");
+    Check(toolbar.attention.hidden && [toolbar.more.toolTip isEqual:@"Extensions"] && !toolbar.more.accessibilityHelp.length,@"the mark goes once the question is answered");
+    Check(Request(manager,@"extensions.declinePermissions",@{@"id":identifier})[@"error"]!=NSNull.null,@"nothing waits to be kept off a second time");
+    NSDictionary *kept=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:registryURL] options:0 error:nil];
+    Check([[NSSet setWithArray:kept[@"items"][0][@"metadata"][@"declined"]] isEqual:[NSSet setWithArray:@[@"cookies",@"idle"]]] && [kept[@"items"][0][@"metadata"][@"granted"] isEqual:@[@"storage"]],@"the refusal is saved with the extension and grants nothing");
+    answered=NO; refused=nil; answer=nil;
+    [manager answerCompat:query entry:entry reply:^(id result,NSError *error){ answer=result; refused=error; answered=YES; }];
+    Check(Until(5,^BOOL{return answered;}) && [refused.localizedDescription containsString:@"not granted"],@"Origami still does not answer an API whose permission the user kept off");
+    [toolbar removeFromSuperview];
     Check(Request(manager,@"extensions.allowPermissions",@{@"id":@"iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii"})[@"error"]!=NSNull.null && Request(manager,@"extensions.allowPermissions",@{@"id":identifier,@"permissions":@[@"debugger"]})[@"error"]!=NSNull.null,@"allowing needs an installed extension and takes no list from the page");
     NSDictionary *allowed=Request(manager,@"extensions.allowPermissions",@{@"id":identifier});
     item=[allowed[@"result"] isKindOfClass:NSDictionary.class] ? [allowed[@"result"][@"items"] firstObject] : nil;
-    Check(allowed[@"error"]==NSNull.null && item && ![item[@"newPermissions"] count] && [entry.context hasPermission:WKWebExtensionPermissionCookies] && ![entry.context hasPermission:@"debugger"],@"allowing gives the loaded extension what waited and nothing else");
+    Check(allowed[@"error"]==NSNull.null && item && ![item[@"newPermissions"] count] && ![item[@"declinedPermissions"] count] && [entry.context hasPermission:WKWebExtensionPermissionCookies] && ![entry.context hasPermission:@"debugger"],@"permissions kept off can still be allowed: the loaded extension gets them and nothing else");
     answered=NO; refused=nil; answer=nil;
     [manager answerCompat:query entry:entry reply:^(id result,NSError *error){ answer=result; refused=error; answered=YES; }];
     Check(Until(5,^BOOL{return answered;}) && !refused && answer,@"Origami answers the API once its permission is allowed");
     Check(Request(manager,@"extensions.allowPermissions",@{@"id":identifier})[@"error"]!=NSNull.null,@"nothing is left to allow a second time");
     NSDictionary *saved=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:registryURL] options:0 error:nil];
-    Check([[NSSet setWithArray:saved[@"items"][0][@"metadata"][@"granted"]] isEqual:[NSSet setWithArray:@[@"storage",@"cookies",@"idle"]]],@"the answer is saved with the extension");
+    Check([[NSSet setWithArray:saved[@"items"][0][@"metadata"][@"granted"]] isEqual:[NSSet setWithArray:@[@"storage",@"cookies",@"idle"]]] && !saved[@"items"][0][@"metadata"][@"declined"],@"the answer is saved with the extension, and the earlier refusal is gone");
     origami_extensions_destroy(handle);
 }}
 static void TestHostGrantRestoration(NSURL *profile, NSURL *fixture) {
@@ -644,6 +661,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Sync(manager,Snapshot(window,web,page,@"tab",YES));
     NSDictionary *options=Request(manager,@"extensions.options",@{@"id":identifier});
     Check(options[@"error"]==NSNull.null && manager.options[identifier] && !manager.options[identifier].visible,@"options opens isolated hidden extension view");
+    Check([manager.options[identifier].title isEqual:@"Extension: Origami original compatibility fixture"],@"an options window says in its title that it is an extension's page");
     WKWebView *optionsWeb=(WKWebView *)manager.options[identifier].contentView;
     Until(10,^BOOL{return [Eval(optionsWeb,@"typeof browser") isEqual:@"object"];});
     Check([AsyncEval(optionsWeb,@"await browser.action.setPopup({popup:''}); return true;") boolValue],@"fixture switches to popup-free toolbar action");
@@ -797,7 +815,26 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Check(whole(nil),@"pieces of sound join up with nothing lost, doubled or out of place");
     fprintf(stdout,"tab capture sound at %.0f Hz: %s\n",pageRate,Text(heard).UTF8String);
     void (^hush)(BOOL)=^(BOOL quiet) { ToneHushed=quiet ? Tone.due : NSUIntegerMax; };
-    double behind=Behind(optionsWeb,0.25,hush);
+    // How far the track is behind the tab, which must lie between `least` and `most`. After a Mac held sound up,
+    // the track plays what arrived late and lets go of what it cannot catch up on, and a measure taken meanwhile
+    // tells how long the Mac was busy, not how Origami keeps time: the failures seen beside other tests read
+    // 1.1 to 1.3 seconds. So the track is measured once nothing has held sound up for two and a half seconds,
+    // which is longer than it takes to catch up, and again if sound was held up during the measure itself.
+    double (^lag)(double,double)=^double(double least,double most) {
+        double measured=0;
+        for (int look=0;look<4;look++) {
+            NSTimeInterval asked=NSProcessInfo.processInfo.systemUptime;
+            Until(15,^BOOL{return NSProcessInfo.processInfo.systemUptime-MAX(ToneLate,look ? asked : 0)>=2.5;});
+            NSTimeInterval began=NSProcessInfo.processInfo.systemUptime;
+            measured=Behind(optionsWeb,0.25,hush);
+            if (measured>least && measured<most) break;
+            BOOL held=ToneLate>=began;
+            fprintf(stdout,"tab capture sound was %.0f ms behind its source, %s\n",measured*1000,held ? "while the Mac held sound up" : "with every piece in time");
+            if (!held) break;
+        }
+        return measured;
+    };
+    double behind=lag(0.2,0.5);
     fprintf(stdout,"tab capture sound is %.0f ms behind its source\n",behind*1000);
     Check(behind>0.2 && behind<0.5,@"the sound in the track is behind the tab by its head start of a fifth of a second, and by less than half a second");
     Check(whole(^{ usleep(100000); }),@"a Origami held up for a tenth of a second leaves no gap in the sound");
@@ -809,7 +846,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Check(running.unheard==25,@"a page too busy to listen is owed no more than a second of sound");
     Check(Until(10,^BOOL{ heard=AsyncEval(optionsWeb,listen); return Carries(heard,0.25) && !Jumps(heard); }) && running.unheard<25,@"sound flows whole again once that page answers");
     // Sound that was not let go would stay more than a second behind.
-    behind=Behind(optionsWeb,0.25,hush);
+    behind=lag(0.05,0.8);
     fprintf(stdout,"tab capture sound is %.0f ms behind its source after the page was held up\n",behind*1000);
     Check(behind>0.05 && behind<0.8,@"and is well under a second behind the tab again, having let go of what it could not catch up on");
     [clock invalidate];
@@ -1026,6 +1063,7 @@ int main(int argc,const char *argv[]) { @autoreleasepool {
     Check([journal containsString:@"\"identity\""] && ![journal containsString:@"fixture-code"],@"sign-in is journaled without its redirect address");
     id created=AsyncEval(optionsWeb,@"try { return (await browser.tabs.create({url: browser.runtime.getURL('popup.html')})) == null; } catch (error) { return String(error); }");
     Check([created isEqual:@YES] && manager.pages.count==1 && !manager.pages.firstObject.visible && Until(10,^BOOL{return [Eval((WKWebView *)manager.pages.firstObject.contentView,@"typeof browser.runtime.getManifest") isEqual:@"function"];}),@"extension's own page opens in a hidden window of its own, not in a tab");
+    Check([manager.pages.firstObject.title isEqual:@"Extension: Origami original compatibility fixture"],@"a window with an extension's own page says so in its title, before the extension's name");
     [manager.pages.firstObject close];
     Check(!manager.pages.count,@"closing an extension page window releases it");
     Check(Request(manager,@"extensions.setEnabled",@{@"id":identifier,@"enabled":@2})[@"error"]!=NSNull.null,@"enabled requires a real JSON boolean");

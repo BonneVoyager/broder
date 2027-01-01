@@ -37,7 +37,8 @@ Right-click beside these controls, or the empty space around the tabs, to show
 or hide the navigation buttons, the address bar, or Reload. You can also use
 **Settings → Tabs → Navigation controls**. When you show the address bar again,
 Origami restores your Reload preference. Pop-up windows show their full address
-in place of tabs and have none of these controls.
+in place of tabs and have none of these controls. The same two marks stand
+before that address; a pop-up too small for the words keeps the sign.
 
 ### Vertical tabs
 
@@ -190,7 +191,8 @@ the page cancels an unfinished picker.
 Pages requesting a popup through `window.open()` open in a separate compact
 native window with a read-only address and no tab strip. Tabs and popups share
 the same favicon, loading indicator and audio icon. The popup displays these
-alongside the address in its plain header. Only tabs use capsule, selection
+alongside the address in its plain header, after **Not Secure** or **Not
+loaded** when the address field of another window would say so. Only tabs use capsule, selection
 and hover styling. Popups have no command palette or URL editing. Header clicks,
 Open Location (`⌘L`) and Command Palette (`⌘K`) cannot open an editor.
 WebKit distinguishes
@@ -361,7 +363,14 @@ updates, native messaging and optional permission grants are not supported.
 An extension gets the permissions Origami could provide when you reviewed it.
 If a newer Origami can provide another one that it asked for, its card on the
 Extensions page shows it under **New permissions**, and it stays off until you
-choose **Allow**.
+choose **Allow**. Choose **Keep Off** to answer no: the card then lists it under
+**Permissions kept off**, where you can still allow it later. While a question
+waits for an enabled extension, the Extensions menu button in the toolbar shows
+an orange dot and its menu starts with **Review New Permissions…**.
+
+An extension's options and its other pages of its own open in a plain window
+without an address. Its title starts with **Extension:** and then names the
+extension, since everything else in that window is written by the extension.
 
 An extension you install now is served from a `chrome-extension://` address,
 as in Chrome, because store extensions build such addresses themselves. One

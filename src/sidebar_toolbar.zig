@@ -38,11 +38,18 @@ pub const Mark = enum {
             .failed => "Not loaded",
         };
     }
+    /// What the mark tells the user, in a sentence.
+    fn meaning(self: Mark) []const u8 {
+        return switch (self) {
+            .none => "",
+            .insecure => "Not secure: anyone on the network can read or change this page.",
+            .failed => "This page did not load.",
+        };
+    }
     fn tooltip(self: Mark) []const u8 {
         return switch (self) {
             .none => "Open Location (⌘L)",
-            .insecure => "Not secure: anyone on the network can read or change this page. Open Location (⌘L)",
-            .failed => "This page did not load. Open Location (⌘L)",
+            inline else => |marked| comptime marked.meaning() ++ " Open Location (⌘L)",
         };
     }
 };
@@ -92,6 +99,63 @@ fn iconButton(w: *app.Window, parent: ui.View, action: app.Action, x: f64, y: f6
     send(id(button), "setHoverBackground:", void, .{hover});
     return button;
 }
+
+/// The mark of a popup window. A popup shows its whole address where other
+/// windows have tabs, and the sign and the words stand before that address.
+pub const PopupMark = struct {
+    root: ui.View,
+    glyph: ui.Image,
+    note: ui.Label,
+    state: Mark = .none,
+
+    /// The room the address keeps, at the least, before the words give way.
+    const address_min = 120;
+
+    pub fn init(parent: o.Id) PopupMark {
+        const root = native.view("OrigamiView", .{});
+        native.add(parent, root);
+        defer o.release(root);
+        send(root, "setHidden:", void, .{true});
+        send(root, "setAccessibilityElement:", void, .{true});
+        send(root, "setAccessibilityRole:", void, .{str("AXStaticText")});
+        const glyph = ui.image(app.v(root), .{ .symbol = "exclamationmark.triangle", .point_size = 13, .frame = o.rect(0, 7, 16, 16) });
+        const note = ui.label(app.v(root), .{ .font_size = 12, .weight = .medium });
+        inline for (.{ note, glyph }) |part| send(id(part), "setAccessibilityElement:", void, .{false});
+        return .{ .root = app.v(root), .glyph = glyph, .note = note };
+    }
+
+    /// Whether the mark changed, and with it the room left for the address.
+    pub fn update(self: *PopupMark, tab: *app.Tab) bool {
+        const raw = o.text(tab.url);
+        const state: Mark = if (raw.len == 0 or tab.kind != .web) .none else mark(tab, urls.url(raw));
+        if (state == self.state) return false;
+        self.state = state;
+        self.root.setHidden(state == .none);
+        if (state == .none) return true;
+        const color = if (state == .insecure) origami_appearance_warning_color() else native.color("secondaryLabelColor");
+        self.glyph.setSymbol(if (state == .insecure) "exclamationmark.triangle" else "exclamationmark.circle");
+        send(id(self.glyph), "setContentTintColor:", void, .{color});
+        self.note.setText(state.note());
+        send(id(self.note), "setTextColor:", void, .{color});
+        send(id(self.root), "setAccessibilityLabel:", void, .{str(state.note())});
+        send(id(self.root), "setToolTip:", void, .{str(state.meaning())});
+        return true;
+    }
+
+    /// Lays the mark out from `left` in a header that ends at `right`, and
+    /// returns where the address starts.
+    pub fn layout(self: PopupMark, left: f64, right: f64) f64 {
+        if (self.state == .none) return left;
+        const note_width = @ceil(send(id(self.note), "fittingSize", o.Size, .{}).width);
+        // In a small popup the words give way to the address; the sign stays.
+        const worded = right - left - 16 - 4 - note_width - 6 >= address_min;
+        self.note.view().setHidden(!worded);
+        const width = if (worded) 16 + 4 + note_width else 16;
+        self.root.setFrame(o.rect(left, 5, width, 30));
+        self.note.view().setFrame(o.rect(20, 7, note_width, 18));
+        return left + width + 6;
+    }
+};
 
 pub const Toolbar = struct {
     root: ui.View,

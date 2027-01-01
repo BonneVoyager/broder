@@ -220,12 +220,15 @@ button consumes the native review token.
 
 Each installed item has `id`, `name`, `version`, `description`, `enabled`,
 `active`, `restartRequired`, `icon`
-(null or a data image), `permissions`, `granted`, `newPermissions`, `origins`,
-`warnings`, `error`, and `logPath` (absolute display path or null). `permissions`
-is everything the extension asked for at its review and `granted` the part the
-user has allowed. `newPermissions` lists what Origami can provide now and could
-not at the review: it is off until `extensions.allowPermissions`, and the page
-shows it with an Allow button. The top-level `logPath` identifies the
+(null or a data image), `permissions`, `granted`, `newPermissions`,
+`declinedPermissions`, `origins`, `warnings`, `error`, and `logPath` (absolute
+display path or null). `permissions` is everything the extension asked for at
+its review and `granted` the part the user has allowed. `newPermissions` lists
+what Origami can provide now and could not at the review: it is off until
+`extensions.allowPermissions`, and the page shows it with Allow and Keep Off
+buttons. `declinedPermissions` lists what the user kept off with
+`extensions.declinePermissions`: it is off as well, asks for no attention, and
+the page shows it with an Allow button. The top-level `logPath` identifies the
 manager log; each item's `logPath` identifies its extension log. `enabled` is the
 persisted requested state; `active` reports a currently loaded context. Re-enabling
 an existing unloaded extension persists `enabled:true`, `active:false` and
@@ -252,7 +255,8 @@ snapshot without granting the store tab access to it.
 | `extensions.setEnabled` | `{id:string,enabled:boolean}` | Persist requested activation; disable immediately or enable after restart |
 | `extensions.remove` | `{id:string}` | Remove an installed extension |
 | `extensions.options` | `{id:string}` | Open its options in an extension-owned view |
-| `extensions.allowPermissions` | `{id:string}` | Allow everything in that extension's `newPermissions`. The page cannot name permissions |
+| `extensions.allowPermissions` | `{id:string}` | Allow everything in that extension's `newPermissions`, or in its `declinedPermissions` when nothing is new. The page cannot name permissions |
+| `extensions.declinePermissions` | `{id:string}` | Keep everything in that extension's `newPermissions` off and move it to `declinedPermissions`. The page cannot name permissions |
 | `extensions.openStore` | `{}` | Open the Chrome Web Store in an ordinary tab |
 | `extensions.revealLog` | `{}` or `{id:string}` | Reveal the manager log or an installed extension's log in Finder |
 

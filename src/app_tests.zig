@@ -8107,6 +8107,92 @@ test "the address field marks a page that came without encryption" {
     try std.testing.expect(origami_test_desktop_isolated());
 }
 
+test "a popup window marks its address as the address field does" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    var port: c_int = 0;
+    const server = origami_test_private_server_start(&port);
+    try std.testing.expect(server != null);
+    defer origami_test_private_server_stop(server);
+    const w = try makeWindow(null, null);
+    defer closeWindow(w);
+    const popup = try makeWindowConfigured(null, a.url("about:blank#popup"), true, .regular, w, .{ .popup = true });
+    defer closeWindow(popup);
+    send(popup.native, "setContentSize:", void, .{o.Size{ .width = 520, .height = 400 }});
+    const tab = popup.selected().?;
+    const settled = model.now() + 8;
+    while (send(tab.web, "isLoading", bool, .{}) and model.now() < settled) pump();
+    const header = &popup.popup_header.?;
+    const marked = &popup.popup_mark.?;
+    const sign = ui.native.id(marked.glyph);
+    const words = ui.native.id(marked.note);
+    try std.testing.expect(send(ui.native.id(marked.root), "isHidden", bool, .{}));
+    try std.testing.expectEqual(@as(f64, 82), header.root.frame().origin.x);
+    const end = header.root.frame().origin.x + header.root.frame().size.width;
+
+    // Show the popup at addresses no test may load: the mark reads the tab's address.
+    const Shown = struct {
+        fn at(window: *Window, shown: *Tab, text: []const u8) void {
+            o.release(shown.url);
+            shown.url = o.retain(str(text));
+            window.updateTabMetadata(shown);
+        }
+    };
+    Shown.at(popup, tab, "https://example.org/sign-in");
+    try std.testing.expect(send(ui.native.id(marked.root), "isHidden", bool, .{}));
+    try std.testing.expectEqual(@as(f64, 82), header.root.frame().origin.x);
+
+    // Over HTTP from another computer: the sign and the words, then the whole address.
+    Shown.at(popup, tab, "http://example.org/sign-in");
+    try std.testing.expect(!send(ui.native.id(marked.root), "isHidden", bool, .{}) and !send(sign, "isHidden", bool, .{}) and !send(words, "isHidden", bool, .{}));
+    try std.testing.expectEqualStrings("Not Secure", marked.note.text());
+    try std.testing.expectEqualStrings("http://example.org/sign-in", header.title.text());
+    try std.testing.expectEqualStrings("Not Secure", o.text(send(ui.native.id(marked.root), "accessibilityLabel", Id, .{})));
+    try std.testing.expectEqualStrings("Not secure: anyone on the network can read or change this page.", o.text(send(ui.native.id(marked.root), "toolTip", Id, .{})));
+    const mark_frame = marked.root.frame();
+    try std.testing.expectEqual(@as(f64, 82), mark_frame.origin.x);
+    try std.testing.expectEqual(mark_frame.size.width, marked.note.view().frame().origin.x + marked.note.view().frame().size.width);
+    try std.testing.expectEqual(mark_frame.origin.x + mark_frame.size.width + 6, header.root.frame().origin.x);
+    try std.testing.expectEqual(end, header.root.frame().origin.x + header.root.frame().size.width);
+    try stripGolden(popup, "popup-not-secure");
+
+    // A popup as small as a page may ask for keeps the sign and gives the words' room to the address.
+    send(popup.native, "setContentSize:", void, .{o.Size{ .width = 250, .height = 206 }});
+    try std.testing.expect(!send(ui.native.id(marked.root), "isHidden", bool, .{}) and !send(sign, "isHidden", bool, .{}) and send(words, "isHidden", bool, .{}));
+    try std.testing.expectEqual(@as(f64, 82 + 16 + 6), header.root.frame().origin.x);
+    send(popup.native, "setContentSize:", void, .{o.Size{ .width = 520, .height = 400 }});
+    try std.testing.expect(!send(words, "isHidden", bool, .{}));
+
+    // This Mac's own names are not marked, and the address has the header to itself again.
+    inline for (.{ "http://localhost:3000/", "http://127.0.0.2:8080/", "file:///tmp/invoice.html" }) |own| {
+        Shown.at(popup, tab, own);
+        try std.testing.expect(send(ui.native.id(marked.root), "isHidden", bool, .{}));
+        try std.testing.expectEqual(@as(f64, 82), header.root.frame().origin.x);
+    }
+
+    // An address that does not load says so: the test server speaks only HTTP.
+    var buffer: [64]u8 = undefined;
+    const secure = try std.fmt.bufPrint(&buffer, "https://127.0.0.1:{d}/one", .{port});
+    try load(popup, tab, a.url(secure));
+    const failing = model.now() + 8;
+    while ((marked.state != .failed or send(tab.web, "isLoading", bool, .{})) and model.now() < failing) pump();
+    try std.testing.expectEqualStrings("Not loaded", marked.note.text());
+    try std.testing.expect(!send(ui.native.id(marked.root), "isHidden", bool, .{}) and !send(words, "isHidden", bool, .{}));
+    try std.testing.expectEqualStrings(secure, header.title.text());
+    try std.testing.expectEqualStrings("This page did not load.", o.text(send(ui.native.id(marked.root), "toolTip", Id, .{})));
+    // The page that loads takes the mark away.
+    var plain_buffer: [64]u8 = undefined;
+    try load(popup, tab, a.url(try std.fmt.bufPrint(&plain_buffer, "http://127.0.0.1:{d}/one", .{port})));
+    try waitForPath(tab.web, "/one");
+    const arrived = model.now() + 8;
+    while (!send(ui.native.id(marked.root), "isHidden", bool, .{}) and model.now() < arrived) pump();
+    try std.testing.expect(send(ui.native.id(marked.root), "isHidden", bool, .{}));
+    try std.testing.expectEqual(@as(f64, 82), header.root.frame().origin.x);
+    try std.testing.expect(origami_test_desktop_isolated());
+}
+
 test "an address typed without a scheme is offered over HTTP when HTTPS fails for it" {
     const pool = o.pool();
     defer o.release(pool);

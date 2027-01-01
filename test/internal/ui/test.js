@@ -994,6 +994,40 @@ test('an extension card offers permissions that became available after its revie
   env.events.dispatchEvent(new Event('pagehide')); await tick();
 });
 
+test('an extension card keeps new permissions off and still lets them be allowed', async () => {
+  const data = extensionsFixture();
+  data.items = [{ ...extensionFixture(), permissions: ['storage', 'identity'], newPermissions: ['identity'], declinedPermissions: [] }];
+  const messages = [];
+  const env = await environment('extensions', message => {
+    messages.push(message);
+    if (message.method === 'extensions.declinePermissions') { data.items[0].newPermissions = []; data.items[0].declinedPermissions = ['identity']; }
+    if (message.method === 'extensions.allowPermissions') data.items[0].declinedPermissions = [];
+    return reply(message, message.method === 'extensions.get' ? data : {});
+  });
+  const added = env.get('installed').children[0].children[4];
+  const [allow, keepOff] = list(added.querySelectorAll('button'));
+  assert.equal(added.querySelector('h3').textContent, 'New permissions');
+  assert.equal(added.classList.contains('answered'), false);
+  assert.equal(keepOff.textContent, 'Keep Off');
+  assert.equal(keepOff.hidden, false);
+  assert.equal(keepOff.getAttribute('aria-label'), 'Keep new permissions off for Reading Helper');
+  keepOff.click(); await tick();
+  // The answer stays on the card, without the emphasis, and can be changed.
+  assert.equal(env.get('status').textContent, 'Permissions kept off.');
+  assert.equal(added.hidden, false);
+  assert.equal(added.classList.contains('answered'), true);
+  assert.equal(added.querySelector('h3').textContent, 'Permissions kept off');
+  assert.deepEqual(list(added.querySelectorAll('li')).map(item => item.textContent), ['identity']);
+  assert.equal(keepOff.hidden, true);
+  assert.equal(allow.getAttribute('aria-label'), 'Allow the permissions kept off for Reading Helper');
+  allow.click(); await tick();
+  assert.equal(added.hidden, true);
+  const actions = messages.filter(message => message.method !== 'extensions.get');
+  // Both answers name the extension and nothing else.
+  assert.deepEqual(actions.map(message => [message.method, Object.keys(message.params).join()]), [['extensions.declinePermissions', 'id'], ['extensions.allowPermissions', 'id']]);
+  env.events.dispatchEvent(new Event('pagehide')); await tick();
+});
+
 test('history Shift-click checks and unchecks inclusive ranges in either direction across pages', async () => {
   const visits = Array.from({ length: 105 }, (_, i) => historyItem(String(i + 1)));
   const env = await environment('history', message => reply(message, {

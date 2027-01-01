@@ -92,7 +92,7 @@ what the script defined.
 | `idle.queryState` | The system's idle time and screen lock | `onStateChanged` never fires |
 | `system.display.getInfo` | The connected displays, measured from the top left of the primary one | `onDisplayChanged` never fires |
 | `notifications.create`, `update`, `clear`, `getAll`, `getPermissionLevel` | Accepted, tracked, and written to the extension's diagnostic log | Nothing is shown on screen, and no click or close event is reported |
-| `tabs.create` with the extension's own page | Opens the page in a window of its own, as an options page does; the call resolves with `null` because the page is not a tab | Such a page cannot be a regular tab |
+| `tabs.create` with the extension's own page | Opens the page in a window of its own, as an options page does, titled **Extension:** and the extension's name; the call resolves with `null` because the page is not a tab | Such a page cannot be a regular tab |
 
 | `tabCapture.getMediaStreamId`, `capture`, `getCapturedTabs`, `onStatusChanged`; `getUserMedia` with `chromeMediaSource: "tab"` in an extension page | A stream with the tab's picture and sound; see [Recording a tab](#recording-a-tab-tabcapture) | Private tabs and internal pages cannot be recorded. `consumerTabId` is refused, because an extension's own pages are not tabs. `onStatusChanged` fires only in the page that holds the stream |
 
@@ -136,10 +136,15 @@ the script and the new address scheme, before they were removed.
 
 ### Recording a tab (`tabCapture`)
 
-An extension may record a tab only after the user invoked it there, by clicking
-its toolbar button, and only until that tab leaves the site: Chromium's
-`activeTab` rule. `getMediaStreamId` answers with a stream ID that works once,
-for ten seconds, for the same extension. Refusals use Chromium's words.
+An extension may start recording a tab only after the user invoked it there,
+by clicking its toolbar button, and only while that tab is still on the site:
+Chromium's `activeTab` rule. `getMediaStreamId` answers with a stream ID that
+works once, for ten seconds, for the same extension. Refusals use Chromium's
+words. A recording that already runs follows its tab to other sites, as in
+Chromium, with the tab's red recording mark. It ends when the extension or the
+user stops it, when the tab closes or shows a page that is not a website, and
+when the extension is disabled or removed. After the tab left the site, a new recording
+needs a new click.
 
 Origami injects nothing into the recorded page. The stream is put together in
 the extension page that asked for it, from two things Origami sends there:
@@ -188,6 +193,11 @@ the extension had asked for, the extension does not get it by itself. Its card o
 the Extensions page lists it under **New permissions**, and it stays off until
 the user chooses **Allow** there, which takes effect at once. Until then WebKit
 holds the permission as denied and Origami refuses its own answers for that API.
+**Keep Off** answers no: the permission stays off, the card lists it under
+**Permissions kept off** with **Allow**, and the answer is saved with the
+extension until it is reviewed anew. While an enabled extension has a question
+open, the Extensions menu button shows an orange dot, and its menu begins with
+**Review New Permissions…**, which opens the Extensions page.
 Extensions installed before Origami worked this way keep what they had, as
 `identity`, `offscreen` and `tabCapture` reached earlier installs without a new
 review; only later additions wait.
