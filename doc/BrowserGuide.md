@@ -38,7 +38,16 @@ or hide the navigation buttons, the address bar, or Reload. You can also use
 **Settings → Tabs → Navigation controls**. When you show the address bar again,
 Origami restores your Reload preference. Pop-up windows show their full address
 in place of tabs and have none of these controls. The same two marks stand
-before that address; a pop-up too small for the words keeps the sign.
+before that address; a pop-up too small for the words keeps the sign. A long
+address is cut at its end, but never inside the site's name: when the name
+does not fit, it shows alone and is cut at its start, so the end of the name
+is always in view. A user name written before the site's is left out.
+
+A tab or pop-up window that a page opens stays empty, and says where it is
+going, until a page arrives there. If that navigation ends without one, or the
+page that opened it writes into it instead, it says `about:blank`. Until a
+page has arrived, nothing in it can show a message, ask for a permission or
+open a file picker.
 
 ### Vertical tabs
 
@@ -209,7 +218,9 @@ hide the address/close controls or enter native fullscreen. New script-created
 windows require WebKit's user-gesture authorization. Page-load scripts cannot
 open unsolicited windows. A blocked request briefly shows “Pop-up Window Blocked”
 in its source tab, then leaves an Open Blocked Pop-up icon. Clicking it opens the
-most recent blocked request once, including download requests. Navigating away
+most recent blocked request once, including download requests. The icon keeps
+only what the page could have opened itself: a web address, or a local file
+when the page is a local file. A `data:` address is not kept. Navigating away
 or closing the source tab discards that request. Switching or moving the tab
 preserves it. Named windows, `window.opener`,
 `postMessage` and script-driven closing retain their WebKit browsing context.
@@ -459,6 +470,18 @@ Allow and Block save the site's decision, while Not Now dismisses only that
 request. A site appears in Settings once a decision is saved for it, not when
 it asks. Navigating, switching tabs, or closing the page cancels an unfinished
 prompt. Private windows keep these decisions in their temporary profile.
+
+A page chooses the moment its prompt appears, so the prompt guards against a
+click meant for something else. Allow stands alone at the left of the dialog,
+away from where the buttons of a page's own messages stand; Block and Not Now
+take those places. Allow does nothing for the first half second, and Return
+never answers a permission prompt. Escape answers Not Now.
+
+Messages a page shows with `alert()`, `confirm()` and `prompt()` name the site
+of the frame that asked, and say **Embedded page at** before it when another
+site's frame inside the page asked. A tab in the background cannot show a
+message, a permission prompt or a file picker over the tab you are looking at:
+the page gets the answer it would get if you had dismissed it.
 
 Websites can check these permissions with `navigator.permissions.query()`.
 WebKit may report `prompt` before a feature has been requested, to limit

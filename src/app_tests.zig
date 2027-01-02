@@ -3555,11 +3555,22 @@ test "WebKit location and website permission checks" {
         origami_test_permission_call(web, a.url(origin), null, 3, &background, permissionReplied);
         try background.expect(2);
         try std.testing.expect(w.dialog == null);
+        // The new tab asks once its page has arrived: a view that has shown
+        // nothing yet is refused without a prompt.
+        var early = PermissionReply{};
+        if (w.selected().?.awaitsPage()) {
+            origami_test_permission_call(w.web(), a.url(origin), null, 3, &early, permissionReplied);
+            try early.expect(2);
+            try std.testing.expect(w.dialog == null);
+        }
+        try testWaitScript(w.web(), "document.readyState === 'complete'");
+        try std.testing.expect(!w.selected().?.awaitsPage());
         var insecure = PermissionReply{};
         origami_test_permission_call(w.web(), a.url("http://insecure.origami.test"), null, 3, &insecure, permissionReplied);
         try insecure.expect(2);
         var closed = PermissionReply{};
         origami_test_permission_call(w.web(), a.url(origin), null, 3, &closed, permissionReplied);
+        try std.testing.expect(w.dialog != null);
         origami_test_permission_visibility(w.native, false);
         closeWindow(w);
         try closed.expect(2);
@@ -3596,7 +3607,10 @@ fn permissionReplied(context: ?*anyopaque, decision: isize) callconv(.c) void {
     reply.calls += 1;
     reply.decision = decision;
 }
+/// Clicks a button of a permission prompt that has stood long enough for
+/// Allow to count, without waiting that long.
 fn triggerPermissionButton(w: *Window, title: []const u8) !void {
+    if (w.dialog) |*d| d.shown -= app.permission_delay;
     if (w.dialog_ui) |*dialog_ui| {
         if (dialog_ui.click(title)) return;
     }
@@ -3609,6 +3623,22 @@ fn testPermissionPrompt(w: *Window, origin: []const u8, request_type: isize, but
     try std.testing.expectEqual(@as(usize, 0), reply.calls);
     try std.testing.expect(w.dialog != null);
     try std.testing.expectEqualStrings(origin, o.text(w.dialog.?.origin));
+    if (std.mem.eql(u8, button, "Allow")) {
+        // The page chooses when the prompt comes up, so at first Allow does
+        // nothing: a click aimed at what stood there a moment before grants
+        // nothing, and nothing is saved.
+        try std.testing.expect(w.dialog_ui.?.click("Allow"));
+        try std.testing.expectEqual(@as(usize, 0), reply.calls);
+        try std.testing.expect(w.dialog != null and w.dialog.?.kind == .permission);
+        try std.testing.expectEqual(@as(i64, 0), try w.store.db.scalar("SELECT count(*) FROM permission_overrides WHERE origin=?", &.{.{ .text = origin }}));
+        // Return answers a page's message. It never grants a permission,
+        // however long the prompt has stood.
+        w.dialog.?.shown -= app.permission_delay;
+        try std.testing.expect(try testShortcut(w, "\r", 0, 36));
+        try std.testing.expectEqual(@as(usize, 0), reply.calls);
+        try std.testing.expect(w.dialog != null and w.dialog.?.kind == .permission);
+        w.dialog.?.shown += app.permission_delay;
+    }
     try triggerPermissionButton(w, button);
     try reply.expect(expected);
     try std.testing.expect(w.dialog == null);
@@ -3647,6 +3677,91 @@ fn testPermissionResult(web: Id, expected: []const u8) !void {
         pump();
     }
     try std.testing.expectEqualStrings(expected, o.text(result));
+}
+
+extern "c" fn origami_test_message_call(Id, Id, bool, isize, ?*anyopaque, *const fn (?*anyopaque, isize) callconv(.c) void) void;
+/// Whether one of the dialog panel's own labels reads `text`.
+fn panelShows(panel: Id, text: []const u8) bool {
+    const views = send(panel, "subviews", Id, .{});
+    for (0..send(views, "count", usize, .{})) |i| {
+        const view = send(views, "objectAtIndex:", Id, .{i});
+        if (send(view, "isKindOfClass:", bool, .{o.cls("NSTextField")}) and eqText(send(view, "stringValue", Id, .{}), text)) return true;
+    }
+    return false;
+}
+
+test "a page's message shows only over its own tab and names the frame that asked" {
+    const p = o.pool();
+    defer o.release(p);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    const w = try makeWindow(null, a.url("about:blank"));
+    defer closeWindow(w);
+    w.dismissPalette();
+    const tab = w.selected().?;
+    try testPermissionPage(tab.web);
+    const page = "https://permissions.origami.test/page";
+    const site = "https://permissions.origami.test";
+    try std.testing.expectEqualStrings(page, o.text(tab.url));
+
+    // The dialog names the site of the frame that asked. The tab's address
+    // would lend the page's name to another site's frame embedded in it.
+    for ([_]struct { frame: []const u8, main: bool, named: []const u8 }{
+        .{ .frame = page, .main = true, .named = site },
+        .{ .frame = "https://permissions.origami.test/inner", .main = false, .named = site },
+        .{ .frame = "https://ads.origami.test:8443/banner", .main = false, .named = "Embedded page at https://ads.origami.test:8443" },
+        // A frame of no website is named by its own address.
+        .{ .frame = "file:///tmp/origami-message.html", .main = true, .named = "file:///tmp/origami-message.html" },
+        .{ .frame = "file:///tmp/origami-message.html", .main = false, .named = "Embedded page at file:///tmp/origami-message.html" },
+    }) |case| {
+        for ([_]isize{ 0, 1, 2 }) |kind| {
+            var reply = PermissionReply{};
+            origami_test_message_call(tab.web, a.url(case.frame), case.main, kind, &reply, permissionReplied);
+            try std.testing.expectEqual(@as(usize, 0), reply.calls);
+            const d = w.dialog orelse return error.MissingDialog;
+            try std.testing.expect(d.tab == tab and d.kind == @as(@FieldType(Dialog, "kind"), switch (kind) {
+                0 => .alert,
+                1 => .confirm,
+                else => .prompt,
+            }));
+            try std.testing.expectEqualStrings(case.named, o.text(d.origin));
+            // A prompt is laid out in labels, which can be read back.
+            if (kind == 2) {
+                try std.testing.expect(panelShows(w.surface, case.named));
+                try std.testing.expect(!panelShows(w.surface, page));
+            }
+            // Return answers a message; see the permission prompt for what it does not.
+            if (kind == 2) w.finishDialog(true) else try std.testing.expect(try testShortcut(w, "\r", 0, 36));
+            try reply.expect(if (kind == 0) 0 else 1);
+            try std.testing.expect(w.dialog == null);
+        }
+    }
+
+    // A message covers the window. From a tab the user is not looking at it
+    // would appear over the one they are, so it is refused, unanswered.
+    _ = try w.store.add(.web, a.url("about:blank"), true);
+    try w.sync();
+    try std.testing.expect(w.selected() != tab);
+    for ([_]isize{ 0, 1, 2 }) |kind| {
+        var refused = PermissionReply{};
+        origami_test_message_call(tab.web, a.url(page), true, kind, &refused, permissionReplied);
+        try refused.expect(0);
+        try std.testing.expect(w.dialog == null);
+    }
+    // The page's own script gets the same answer, and is not left waiting.
+    const answer = try testJavaScript(tab.web, "[String(confirm('From the tab behind')), String(prompt('From the tab behind')), String(alert('From the tab behind'))].join()");
+    defer o.release(answer);
+    try std.testing.expectEqualStrings("false,null,undefined", o.text(answer));
+    try std.testing.expect(w.dialog == null);
+    // Selected again, it can speak.
+    try w.store.select(tab.id);
+    try w.sync();
+    var heard = PermissionReply{};
+    origami_test_message_call(tab.web, a.url(page), true, 1, &heard, permissionReplied);
+    try std.testing.expect(w.dialog != null and w.dialog.?.tab == tab);
+    w.finishDialog(false);
+    try heard.expect(0);
+    try std.testing.expect(origami_test_desktop_isolated());
 }
 
 fn testNavigationMenu(web: Id, back: bool, forward: bool) !Id {
@@ -6141,6 +6256,25 @@ test "popup policy blocks unsolicited page scripts while user gestures can open 
         try testWaitScript(web, "window.blocked === true");
         try std.testing.expectEqual(before, app.windows.items.len);
         try std.testing.expectEqual(@as(usize, 1), source.tabs.items.len);
+        // The icon of a blocked window opens only what the page's own
+        // window.open would have. Origami's own load of the address would
+        // reach a file on this Mac or a data: page, which WebKit refuses a
+        // website, so neither is kept for the icon; a local file that a local
+        // file asked for is, and so is a web address.
+        const tab = source.selected().?;
+        inline for (.{
+            .{ "https://popup-policy.origami.test/", "file:///etc/hosts", false },
+            .{ "https://popup-policy.origami.test/", "data:text/html,<p>page", false },
+            .{ "file:///tmp/origami-popup-policy.html", "file:///etc/hosts", true },
+            .{ "file:///tmp/origami-popup-policy.html", "data:text/html,<p>page", false },
+            .{ "https://popup-policy.origami.test/", "https://popup-policy.origami.test/next", true },
+        }, 0..) |case, index| {
+            _ = send(web, "loadHTMLString:baseURL:", Id, .{ str(std.fmt.comptimePrint("<!doctype html><script>window.blocked{d} = window.open('{s}') === null;</script>", .{ index, case[1] })), a.url(case[0]) });
+            try testWaitScript(web, std.fmt.comptimePrint("window.blocked{d} === true", .{index}));
+            try std.testing.expectEqual(before, app.windows.items.len);
+            try std.testing.expectEqual(@as(usize, 1), source.tabs.items.len);
+            try std.testing.expectEqual(case[2], tab.blocked_popup != null);
+        }
         // evaluateJavaScript runs with WebKit's user-gesture indicator. Keep the
         // native popup policy active while exercising a permitted open.
         o.release(try testJavaScript(web, "window.child=window.open('about:blank', '_blank', 'popup,width=420,height=300'); true"));
@@ -8030,6 +8164,66 @@ test "a tab shows where it is going only when the user sent it there" {
     try std.testing.expectEqualStrings(try std.fmt.bufPrint(&buffer, "http://localhost:{d}/opened", .{silent}), o.text(opened.url));
     try std.testing.expectEqual(@as(f64, 0), send(opened.web, "alphaValue", f64, .{}));
     try std.testing.expect(send(opened.web, "_committedURL", Id, .{}) == null);
+    // While it says where it is going, nothing in it may ask the user
+    // anything: the document in it is the opener's, not that address's.
+    try w.store.select(opened.id);
+    try w.sync();
+    try std.testing.expect(w.selected() == opened and opened.awaitsPage());
+    try std.testing.expectEqualStrings(silent_site, toolbar.label.text());
+    var early = PermissionReply{};
+    origami_test_permission_call(opened.web, a.url("https://permissions.origami.test"), null, 0, &early, permissionReplied);
+    try early.expect(2);
+    for ([_]isize{ 0, 1, 2 }) |kind| {
+        var refused = PermissionReply{};
+        origami_test_message_call(opened.web, a.url(home), true, kind, &refused, permissionReplied);
+        try refused.expect(0);
+    }
+    try std.testing.expect(w.dialog == null);
+
+    // The opener can end that navigation. The tab stops saying where it was
+    // going as soon as it is not going there.
+    o.release(try testJavaScript(tab.web, "direct.stop(); 1"));
+    const ended = model.now() + 8;
+    while (!eqText(opened.url, "about:blank") and model.now() < ended) pump();
+    try std.testing.expectEqualStrings("about:blank", o.text(opened.url));
+    try std.testing.expectEqualStrings("about:blank", toolbar.label.text());
+    try std.testing.expectEqualStrings("about:blank", o.text(try w.store.db.string("SELECT url FROM tabs WHERE id=?", &.{value(opened.id)})));
+
+    // It can also write a page of its own into a tab it opened and stopped,
+    // which brings the tab on screen: as the empty page the opener wrote
+    // into, not as the address it was opened onto.
+    @memcpy(known[0..w.tabs.items.len], w.tabs.items);
+    o.release(try testJavaScript(tab.web, try std.fmt.bufPrint(&script, "window.taken=window.open('http://localhost:{d}/taken'); 1", .{silent})));
+    const taken = try openedTab(w, known[0..3]);
+    try waitForDeparture(taken, "/taken");
+    try w.store.select(taken.id);
+    try w.sync();
+    try std.testing.expectEqualStrings(try std.fmt.bufPrint(&buffer, "http://localhost:{d}/taken", .{silent}), o.text(taken.url));
+    o.release(try testJavaScript(tab.web, "taken.stop(); 1"));
+    const halted = model.now() + 8;
+    while (!eqText(taken.url, "about:blank") and model.now() < halted) pump();
+    try std.testing.expectEqualStrings("about:blank", o.text(taken.url));
+    try std.testing.expectEqual(@as(f64, 0), send(taken.web, "alphaValue", f64, .{}));
+    // Enough of a page for WebKit to count it as one worth showing.
+    o.release(try testJavaScript(tab.web, "taken.document.body.innerHTML='<h1>Sign in</h1><div style=\"width:400px;height:300px;background:teal\"></div><p>'+'written by the opener '.repeat(40)+'</p>'; 1"));
+    const presented = model.now() + 8;
+    while (send(taken.web, "alphaValue", f64, .{}) == 0 and model.now() < presented) pump();
+    try std.testing.expectEqual(@as(f64, 1), send(taken.web, "alphaValue", f64, .{}));
+    try std.testing.expectEqualStrings("about:blank", o.text(taken.url));
+    try std.testing.expectEqualStrings("about:blank", toolbar.label.text());
+    // What it asks now is asked in the name of the page that wrote it.
+    o.release(try testJavaScript(tab.web, "taken.setTimeout(() => taken.prompt('Enter your password'), 0); 1"));
+    const asked = try testDialog(w, taken, .prompt);
+    try std.testing.expectEqualStrings(try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}", .{port}), o.text(asked.origin));
+    try std.testing.expect(panelShows(w.surface, o.text(asked.origin)));
+    w.finishDialog(false);
+    // Sent on to an address that never answers, it is on screen already and
+    // keeps saying what it shows.
+    o.release(try testJavaScript(tab.web, try std.fmt.bufPrint(&script, "taken.location.href='http://localhost:{d}/again'; 1", .{silent})));
+    try waitForDeparture(taken, "/again");
+    try std.testing.expectEqualStrings("about:blank", o.text(taken.url));
+    try std.testing.expectEqualStrings("about:blank", toolbar.label.text());
+    try std.testing.expect(send(taken.web, "_committedURL", Id, .{}) == null);
 }
 
 test "the controls stand before horizontal tabs and give way as the window narrows" {
@@ -8299,6 +8493,84 @@ test "a popup window marks its address as the address field does" {
     while (!send(ui.native.id(marked.root), "isHidden", bool, .{}) and model.now() < arrived) pump();
     try std.testing.expect(send(ui.native.id(marked.root), "isHidden", bool, .{}));
     try std.testing.expectEqual(@as(f64, 82), header.root.frame().origin.x);
+    try std.testing.expect(origami_test_desktop_isolated());
+}
+
+test "a popup window shows the end of its site's name however long the address" {
+    const pool = o.pool();
+    defer o.release(pool);
+    try prepareTestApplication();
+    defer finishTestApplication();
+    // Where the site's name stands in an address, and which addresses have one.
+    const Site = page_contents.Site;
+    try std.testing.expectEqual(@as(?Site, .{ .authority = 8, .start = 8, .end = 19 }), page_contents.site("https://example.org/sign-in"));
+    try std.testing.expectEqual(@as(?Site, .{ .authority = 7, .start = 7, .end = 23 }), page_contents.site("HTTP://example.org:8080?next=/"));
+    try std.testing.expectEqual(@as(?Site, .{ .authority = 8, .start = 31, .end = 44 }), page_contents.site("https://accounts.example.com:x@attacker.test/"));
+    try std.testing.expectEqual(@as(?Site, .{ .authority = 13, .start = 13, .end = 24 }), page_contents.site("blob:https://example.org/0b1f"));
+    for ([_][]const u8{ "about:blank", "file:///tmp/invoice.html", "data:text/html,https://example.org/", "https:///path", "" }) |none|
+        try std.testing.expectEqual(@as(?Site, null), page_contents.site(none));
+
+    const w = try makeWindow(null, null);
+    defer closeWindow(w);
+    const popup = try makeWindowConfigured(null, a.url("about:blank#popup"), true, .regular, w, .{ .popup = true });
+    defer closeWindow(popup);
+    send(popup.native, "setContentSize:", void, .{o.Size{ .width = 520, .height = 400 }});
+    const tab = popup.selected().?;
+    const settled = model.now() + 8;
+    while (send(tab.web, "isLoading", bool, .{}) and model.now() < settled) pump();
+    const header = &popup.popup_header.?;
+    const label = ui.native.id(header.title);
+    const Shown = struct {
+        fn at(window: *Window, shown: *Tab, text: []const u8) void {
+            o.release(shown.url);
+            shown.url = o.retain(str(text));
+            window.updateTabMetadata(shown);
+        }
+    };
+    const tail: usize = 4;
+    const head: usize = 3;
+
+    // An address whose site's name fits shows whole, and is cut at its end if at all.
+    const long_path = "https://example.org/sign-in/with/a/path/that/is/far/too/long/to/show/in/the/header/of/a/popup/window";
+    Shown.at(popup, tab, long_path);
+    try std.testing.expectEqualStrings(long_path, header.title.text());
+    try std.testing.expectEqual(tail, send(label, "lineBreakMode", usize, .{}));
+    try std.testing.expectEqual(header.title_room, header.title.view().frame().size.width);
+
+    // A name too long for the header would lose its end to that cut, and the
+    // start that stayed would read as another site's. The name shows alone
+    // and is cut at its start, within the part of the title that does not fade.
+    const name = "accounts.example.com." ++ @as([80]u8, @splat('a')) ++ ".attacker.test";
+    for ([_][]const u8{ "https://" ++ name ++ "/sign-in", "http://" ++ name, "blob:https://" ++ name ++ "/0b1f" }) |address| {
+        Shown.at(popup, tab, address);
+        try std.testing.expectEqualStrings(name, header.title.text());
+        try std.testing.expectEqual(head, send(label, "lineBreakMode", usize, .{}));
+        const width = header.title.view().frame().size.width;
+        try std.testing.expect(width > 0 and width <= header.title_room and width <= 0.85 * (header.title_room + 40));
+        // The whole address stays a pointer's rest away, and VoiceOver reads it.
+        try std.testing.expectEqualStrings(address, o.text(send(ui.native.id(header.root), "toolTip", Id, .{})));
+        try std.testing.expectEqualStrings(address, o.text(send(ui.native.id(header.root), "accessibilityLabel", Id, .{})));
+    }
+    // It stays so as the header's room changes, and a wide enough window shows the address whole again.
+    send(popup.native, "setContentSize:", void, .{o.Size{ .width = 250, .height = 206 }});
+    try std.testing.expectEqualStrings(name, header.title.text());
+    try std.testing.expectEqual(head, send(label, "lineBreakMode", usize, .{}));
+    const short = "https://example.org/sign-in";
+    Shown.at(popup, tab, short);
+    send(popup.native, "setContentSize:", void, .{o.Size{ .width = 520, .height = 400 }});
+    try std.testing.expectEqualStrings(short, header.title.text());
+    try std.testing.expectEqual(tail, send(label, "lineBreakMode", usize, .{}));
+    try std.testing.expectEqual(header.title_room, header.title.view().frame().size.width);
+
+    // A user name before the site's reads as a site's name too, and is left out.
+    Shown.at(popup, tab, "https://accounts.example.com@attacker.test/sign-in");
+    try std.testing.expectEqualStrings("https://attacker.test/sign-in", header.title.text());
+    try std.testing.expectEqual(tail, send(label, "lineBreakMode", usize, .{}));
+    // An address of no website is shown as it is, from its start.
+    const data = "data:text/html,https://accounts.example.com/" ++ @as([120]u8, @splat('a'));
+    Shown.at(popup, tab, data);
+    try std.testing.expectEqualStrings(data, header.title.text());
+    try std.testing.expectEqual(tail, send(label, "lineBreakMode", usize, .{}));
     try std.testing.expect(origami_test_desktop_isolated());
 }
 

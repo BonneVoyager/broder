@@ -277,6 +277,15 @@ pub const Tab = struct {
     pending_app_link: ?PendingAppLink = null,
     /// The load that replaces a navigation whose response WebKit lost.
     recovery: Id = null,
+    /// A page opened this tab's view, and no page of its own has arrived in
+    /// it: the view holds the empty document its opener can write into.
+    page_opened: bool = false,
+    /// The view has shown nothing yet: no page has arrived in it, and it is
+    /// still hidden. Such a tab can say where it is going, so nothing in it
+    /// may ask the user anything under that address.
+    pub fn awaitsPage(self: *Tab) bool {
+        return self.web != null and send(self.web, "_committedURL", Id, .{}) == null and send(self.web, "alphaValue", f64, .{}) == 0;
+    }
     pub fn clearBlockedPopup(self: *Tab) void {
         if (self.blocked_popup) |popup| popup.deinit();
         self.blocked_popup = null;
@@ -403,7 +412,17 @@ const BookmarkPrompt = struct {
         o.release(self.url);
     }
 };
-pub const Dialog = struct { tab: *Tab, block: Id, kind: enum { alert, confirm, prompt, permission, app_link, notice, bookmark }, origin: Id = null, permission_kinds: []const policies.Kind = &.{}, app_link: ?AppLink = null, bookmark: ?BookmarkPrompt = null };
+/// `origin` is who asks: the site for a permission or an app link, and the
+/// frame a page's message or prompt came from. `shown` is the system uptime at
+/// which the dialog appeared.
+pub const Dialog = struct { tab: *Tab, block: Id, kind: enum { alert, confirm, prompt, permission, app_link, notice, bookmark }, origin: Id = null, permission_kinds: []const policies.Kind = &.{}, app_link: ?AppLink = null, bookmark: ?BookmarkPrompt = null, shown: f64 = 0 };
+/// How long a permission prompt ignores Allow after it appears, in seconds. A
+/// page decides when the prompt comes up, so a click or a key the user aimed
+/// at whatever stood there a moment before must not grant anything.
+pub const permission_delay: f64 = 0.5;
+fn uptime() f64 {
+    return send(send(o.cls("NSProcessInfo"), "processInfo", Id, .{}), "systemUptime", f64, .{});
+}
 const FilePanel = struct { tab: *Tab, session: Id };
 const WindowAction = struct { window: *Window, action: Action };
 fn commandClicked(context: WindowAction, _: ui.Button) void {
@@ -561,6 +580,7 @@ pub const Window = struct {
         std.debug.assert(tab.web == null and tab.kind == .web);
         self.configureWeb(config);
         tab.web = web_host.create(native_ui.bounds(self.content), config, delegate, self.mode == .private, userAgent());
+        tab.page_opened = false;
         self.iconCache().attach(tab.web);
         tab.observeNewPage();
         self.syncCapture(tab);
@@ -948,7 +968,7 @@ pub const Window = struct {
         if (self.popup) {
             send(ui.native.id(contents.root), "setAccessibilityRole:", void, .{str(if (tab.blocked_popup != null) "AXGroup" else "AXStaticText")});
             const address = o.text(tab.url);
-            contents.update(if (address.len > 0) address else "about:blank", tab.favicon, tab.kind.symbol());
+            contents.updateAddress(if (address.len > 0) address else "about:blank", tab.favicon, tab.kind.symbol());
             if (self.popup_mark) |*marked| if (marked.update(tab)) self.layout();
             return;
         }
@@ -1882,6 +1902,7 @@ pub const Window = struct {
         self.dismissPalette();
         self.ensurePanelSpace();
         self.dialog = dialog;
+        self.dialog.?.shown = uptime();
         const size = native_ui.bounds(self.root).size;
         const overlay = self.dim();
         const w = @min(520, size.width - 48);
@@ -1904,7 +1925,7 @@ pub const Window = struct {
                 .permission => .permission,
                 else => unreachable,
             };
-            const dialog_ui = rui_dialogs.webDialog(self, dialog_kind, o.text(message), o.text(if (kind == .permission) origin else tab.url));
+            const dialog_ui = rui_dialogs.webDialog(self, dialog_kind, o.text(message), o.text(origin));
             dialog_ui.setFrame(native_ui.bounds(panel));
             native_ui.add(panel, dialog_ui.view());
             self.dialog_ui = dialog_ui;
@@ -1913,7 +1934,7 @@ pub const Window = struct {
         }
         _ = ui.label(v(panel), .{ .text = "Website Message", .frame = o.rect(24, 24, w - 48, 26), .font_size = 20, .color = .primary });
         _ = ui.label(v(panel), .{ .text = o.text(message), .frame = o.rect(24, 66, w - 48, 100), .font_size = 14, .color = .primary });
-        _ = ui.label(v(panel), .{ .text = o.text(tab.url), .frame = o.rect(24, h - 84, w - 48, 18), .font_size = 11, .color = .secondary });
+        _ = ui.label(v(panel), .{ .text = o.text(origin), .frame = o.rect(24, h - 84, w - 48, 18), .font_size = 11, .color = .secondary });
         self.dialog_input = ui.native.id(self.ui_scope.textField(v(panel), .{ .placeholder = "Response", .frame = o.rect(24, 160, w - 48, 28), .on_change = ui.onChange(ui.TextField, self, textChanged), .on_command = ui.onCommand(self, textCommand) }));
         ui.native.textField(self.dialog_input).setText(o.text(default_text));
         _ = self.ui_scope.button(v(panel), .{ .title = "Cancel", .frame = o.rect(w - 210, h - 54, 88, 32), .tag = 0, .on_click = ui.onClick(self, dialogCancel) });
@@ -2028,6 +2049,7 @@ pub const Window = struct {
     }
     pub fn finishDialog(self: *Window, accepted: bool) void {
         const d = self.dialog orelse return;
+        if (accepted and d.kind == .permission and uptime() - d.shown < permission_delay) return;
         const text = if (accepted and self.dialog_input != null) str(ui.native.textField(self.dialog_input).text()) else null;
         if (d.kind == .permission and accepted) savePermission(self, d, .allow);
         if (d.app_link) |link| {
@@ -2872,6 +2894,9 @@ fn keyEquivalent(self: Id, _: o.Sel, event: Id) callconv(.c) bool {
         }
     }
     if ((key == 36 or key == 76) and flags == 0 and w.dialog_ui != null) {
+        // Return answers a page's message, so it must not also grant a
+        // permission that comes up in the message's place.
+        if (w.dialog) |d| if (d.kind == .permission) return true;
         w.finishDialog(true);
         return true;
     }
@@ -3571,7 +3596,7 @@ fn requestPermission(web: Id, origin: Id, kinds: []const policies.Kind, message:
         origami_permission(handler, permissionValue(decision));
         return;
     }
-    if (found.window.selected() != found.tab) {
+    if (!mayAsk(found.window, found.tab)) {
         origami_permission(handler, 2);
         return;
     }
@@ -3638,26 +3663,49 @@ fn appOpened(context: ?*anyopaque, failure: Id) callconv(.c) void {
         return;
     };
 }
-fn alert(_: Id, _: o.Sel, web: Id, message: Id, _: Id, handler: Id) callconv(.c) void {
+/// Whether a tab's page may put a message, a prompt or a file panel before the
+/// user. Each covers the window, so only the page the user is looking at may:
+/// one from another tab would appear over this one. A view that has shown
+/// nothing yet may not either. It can say where it is going, and the empty
+/// document in it belongs to the page that opened it.
+fn mayAsk(w: *Window, tab: *Tab) bool {
+    return w.selected() == tab and !tab.awaitsPage();
+}
+/// Who a page's message or prompt is from: the site of the frame that asked.
+/// The tab's address does not say. It is the address of the page, which can
+/// embed another site's frame, and it can be where the tab is going. A frame
+/// of no website, such as a file, is named by its own address.
+fn asker(web: Id, frame: Id) Id {
+    const origin = a.origin(policies.originURL(send(frame, "securityOrigin", Id, .{})));
+    const address = a.absolute(send(send(frame, "request", Id, .{}), "URL", Id, .{}));
+    const source = origin orelse str(if (address.len > 0) address else "about:blank");
+    if (frame == null or send(frame, "isMainFrame", bool, .{})) return source;
+    if (origin != null and eq(origin, a.origin(send(web, "_committedURL", Id, .{})))) return source;
+    return send(str("Embedded page at "), "stringByAppendingString:", Id, .{source});
+}
+fn alert(_: Id, _: o.Sel, web: Id, message: Id, frame: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
         origami_alert_done(handler);
         return;
     };
-    found.window.showDialog(found.tab, message, null, handler, null, .alert);
+    if (!mayAsk(found.window, found.tab)) return origami_alert_done(handler);
+    found.window.showDialog(found.tab, message, null, handler, asker(web, frame), .alert);
 }
-fn confirm(_: Id, _: o.Sel, web: Id, message: Id, _: Id, handler: Id) callconv(.c) void {
+fn confirm(_: Id, _: o.Sel, web: Id, message: Id, frame: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
         origami_confirm_done(handler, false);
         return;
     };
-    found.window.showDialog(found.tab, message, null, handler, null, .confirm);
+    if (!mayAsk(found.window, found.tab)) return origami_confirm_done(handler, false);
+    found.window.showDialog(found.tab, message, null, handler, asker(web, frame), .confirm);
 }
-fn prompt(_: Id, _: o.Sel, web: Id, message: Id, default_text: Id, _: Id, handler: Id) callconv(.c) void {
+fn prompt(_: Id, _: o.Sel, web: Id, message: Id, default_text: Id, frame: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
         origami_prompt_done(handler, null);
         return;
     };
-    found.window.showDialog(found.tab, message, default_text, handler, null, .prompt);
+    if (!mayAsk(found.window, found.tab)) return origami_prompt_done(handler, null);
+    found.window.showDialog(found.tab, message, default_text, handler, asker(web, frame), .prompt);
 }
 fn openPanel(_: Id, _: o.Sel, web: Id, parameters: Id, _: Id, handler: Id) callconv(.c) void {
     const found = forWeb(web) orelse {
@@ -3665,7 +3713,7 @@ fn openPanel(_: Id, _: o.Sel, web: Id, parameters: Id, _: Id, handler: Id) callc
         return;
     };
     const w = found.window;
-    if (w.selected() != found.tab or w.overlay != null) {
+    if (!mayAsk(w, found.tab) or w.overlay != null) {
         origami_open_panel_done(handler, null);
         return;
     }
@@ -3827,7 +3875,10 @@ pub fn closeWindow(w: *Window) void {
     w.trail_tree = .{};
     o.release(w.drag_trail);
     w.drag_trail = null;
-    if (w.popup_header) |*header| header.root.remove();
+    if (w.popup_header) |*header| {
+        header.root.remove();
+        header.deinit();
+    }
     w.popup_header = null;
     if (w.popup_mark) |marked| marked.root.remove();
     w.popup_mark = null;

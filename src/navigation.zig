@@ -154,6 +154,7 @@ fn commitVisit(w: *Window, tab: *Tab) !void {
 }
 pub fn didCommit(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
     const found = forWeb(web) orelse return;
+    found.tab.page_opened = false;
     // Once a page has arrived, the address the user typed is behind the tab.
     // Origami's error page for it is no arrival: reloading it asks again.
     if (found.tab.assumed != null and send(web, "_unreachableURL", Id, .{}) == null) found.tab.assume(null);
@@ -200,6 +201,9 @@ export fn origami_page_presented(web: Id, navigation: Id) void {
     const found = forWeb(web) orelse return;
     if (found.tab.navigation != navigation or found.tab.awaiting_response) return;
     send(web, "setAlphaValue:", void, .{@as(f64, 1)});
+    // A view that comes on screen without a page of its own shows what its
+    // opener wrote, and no longer says where it was going.
+    if (found.tab.kind == .web) updateMetadata(found.window, found.tab) catch |e| report(e);
     if (found.window.selected() == found.tab) found.window.layout();
 }
 pub fn didFinish(_: Id, _: o.Sel, web: Id, navigation: Id) callconv(.c) void {
@@ -300,10 +304,25 @@ pub fn iconsChanged() void {
 /// shows only for a navigation the user started through Origami, for a view
 /// that has no page yet and stays hidden until it has one, and for Origami's
 /// own error page for an address that failed.
+///
+/// A view a page opened holds, until a page of its own arrives, the empty
+/// document its opener can write into. It says where it is going only while
+/// it is hidden and on its way there. Once the navigation has ended, or the
+/// opener's writing has brought the view on screen, it says about:blank,
+/// whatever address it was opened onto or is sent to next.
 fn shownURL(tab: *Tab) Id {
     const active = send(tab.web, "URL", Id, .{});
+    if (tab.direction != null) return active;
     const committed = send(tab.web, "_committedURL", Id, .{});
-    if (tab.direction != null or committed == null) return active;
+    if (committed == null) {
+        // A view of the user's own has nothing to show but what it was sent
+        // for, and keeps that address when the load stops or its page is lost.
+        if (!tab.page_opened) return active;
+        if (!tab.awaitsPage()) return a.url("about:blank");
+        // Still hidden. Before WebKit starts the request the view was opened
+        // for, there is nothing to say yet.
+        return active orelse if (tab.navigation != null) a.url("about:blank") else null;
+    }
     const failed = send(tab.web, "_unreachableURL", Id, .{});
     return if (failed != null and send(failed, "isEqual:", bool, .{active})) active else committed;
 }
@@ -386,6 +405,20 @@ pub fn websiteURL(url: Id) bool {
         if (std.ascii.eqlIgnoreCase(scheme, allowed)) return true;
     }
     return false;
+}
+/// Whether the icon of a blocked window may open `url` for the frame that
+/// asked. Origami loads that address itself, and WebKit lets such a load reach
+/// what it refuses a page: a file on this Mac, or a `data:` page that stands
+/// under no site's name. The icon opens only what the page's own window.open
+/// would have: web addresses, and a local file for a page that is one itself.
+fn opensFromIcon(action: Id, url: Id) bool {
+    const scheme = o.text(send(url, "scheme", Id, .{}));
+    inline for (.{ "https", "http", "about", "blob" }) |allowed| {
+        if (std.ascii.eqlIgnoreCase(scheme, allowed)) return true;
+    }
+    if (!std.ascii.eqlIgnoreCase(scheme, "file")) return false;
+    const source = send(action, "sourceFrame", Id, .{});
+    return source != null and std.ascii.eqlIgnoreCase(o.text(send(send(source, "securityOrigin", Id, .{}), "protocol", Id, .{})), "file");
 }
 fn userInitiated(action: Id) bool {
     return send(action, "respondsToSelector:", bool, .{o.sel("_isUserInitiated")}) and send(action, "_isUserInitiated", bool, .{});
@@ -510,7 +543,7 @@ pub fn createWeb(_: Id, _: o.Sel, web: Id, configuration: Id, action: Id, featur
         // requests. Block here before external handoff or any UI allocation.
         const previous_notice = if (found.tab.blocked_popup) |popup| popup.notice_until else null;
         found.tab.clearBlockedPopup();
-        if (requested != null and websiteURL(requested)) {
+        if (requested != null and opensFromIcon(action, requested)) {
             found.tab.blocked_popup = .{ .configuration = o.retain(configuration), .request = o.retain(send(action, "request", Id, .{})), .features = o.retain(features), .notice_until = previous_notice orelse model.now() + 4 };
             // Repeated requests replace the pending request without queuing a
             // timer for every blocked window or extending the notice forever.
@@ -555,6 +588,7 @@ pub fn createRequestedWeb(source: *Window, opener: *Tab, configuration: Id, requ
     try destination.syncTabs();
     for (destination.tabs.items) |tab| if (eq(tab.id, id)) {
         destination.createWebView(tab, configuration);
+        tab.page_opened = true;
         // WebKit starts this request after the delegate returns. Use its known
         // destination now so target=_blank tabs never begin with a cached globe.
         if (requested != null) destination.navigationIcon(tab, requested);

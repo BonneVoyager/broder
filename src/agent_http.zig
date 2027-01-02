@@ -5,7 +5,8 @@
 //!
 //! The socket accepts only what an agent tab sends: the exact loopback Host
 //! (so a rebound DNS name cannot reach it), nothing a browser says another
-//! site's page asked for, GET and POST, and bounded heads and bodies.
+//! site's page asked for, GET and POST, and bounded heads and bodies of a
+//! stated length.
 const std = @import("std");
 const Io = std.Io;
 const net = Io.net;
@@ -211,6 +212,12 @@ pub const Server = struct {
         const method = request.head.method;
         const target = request.head.target;
         if (!self.trusted(request)) return plain(request, .forbidden, "Forbidden\n");
+        // Refused before anything answers with the connection kept open, which
+        // discards an unread body by reading it. std.http's chunked reader adds
+        // to the chunk size a client names without checking for overflow, so
+        // one chunk near the largest integer would take the browser down. The
+        // agent's pages give every body a length.
+        if (request.head.transfer_encoding != .none) return plain(request, .length_required, "Length required\n");
         if (method != .GET and method != .POST) return plain(request, .method_not_allowed, "Method not allowed\n");
         if (target.len == 0 or target[0] != '/' or target.len > 2048) return plain(request, .bad_request, "Bad request\n");
         const path = target[0 .. std.mem.indexOfAny(u8, target, "?#") orelse target.len];
@@ -235,7 +242,7 @@ pub const Server = struct {
         var iterator = request.iterateHeaders();
         while (iterator.next()) |header| try headers.append(arena, .{ .name = try arena.dupe(u8, header.name), .value = try arena.dupe(u8, header.value) });
         exchange.headers = headers.items;
-        if (method == .POST and (request.head.content_length != null or request.head.transfer_encoding != .none)) {
+        if (method == .POST and request.head.content_length != null) {
             // Reading the body invalidates the head's strings, copied above.
             var transfer: [4096]u8 = undefined;
             const body = try request.readerExpectContinue(&transfer);
@@ -463,6 +470,12 @@ test "agent http serves assets bridges API requests and refuses foreign hosts or
         .{ "GET /api/chats/x/stream HTTP/1.1\r\nHost: {s}\r\nSec-Fetch-Site: same-origin\r\nConnection: close\r\n\r\n", "200 OK" },
         .{ "GET /ui/app.js HTTP/1.1\r\nHost: {s}\r\nSec-Fetch-Site: none\r\nConnection: close\r\n\r\n", "200 OK" },
         .{ "POST /api/chats/x/messages HTTP/1.1\r\nHost: {s}\r\nContent-Length: 1048577\r\nConnection: close\r\n\r\n", "413 Payload Too Large" },
+        // A chunked body is refused unread, whether the request would have
+        // read it or discarded it to keep the connection: this chunk size
+        // overflows std.http's reader once a byte of the chunk has arrived.
+        .{ "POST /api/chats/x/messages HTTP/1.1\r\nHost: {s}\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nx", "411 Length Required" },
+        .{ "GET /ui/app.js HTTP/1.1\r\nHost: {s}\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nx", "411 Length Required" },
+        .{ "GET /api/chats/x/stream HTTP/1.1\r\nHost: {s}\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nx", "411 Length Required" },
     };
     for (answers) |case| {
         var text: [512]u8 = undefined;
